@@ -74,12 +74,8 @@ fn render_status_message_line(
     pixels
 }
 
-fn status_message_y(quickslots_visible: bool) -> f32 {
-    if quickslots_visible {
-        QUICKSLOT_PANEL_Y - STATUS_MESSAGE_HEIGHT as f32 - 2.0
-    } else {
-        STATUS_MESSAGE_Y
-    }
+fn status_message_y(_quickslots_visible: bool) -> f32 {
+    STATUS_MESSAGE_Y
 }
 
 fn composite_scaled_nx_icon(

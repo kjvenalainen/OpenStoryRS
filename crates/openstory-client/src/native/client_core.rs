@@ -2287,7 +2287,8 @@ impl ClientApp {
         if !self.show_quickslots {
             return None;
         }
-        ui_foundation::QUICKSLOT_GRID.hit(cursor.x - 865.0, cursor.y - 615.0)
+        ui_foundation::QUICKSLOT_GRID
+            .hit(cursor.x - QUICKSLOT_PANEL_X, cursor.y - QUICKSLOT_PANEL_Y)
     }
 
     pub(super) fn current_quickslot_binding(
@@ -3913,7 +3914,7 @@ impl ClientApp {
                     self.inventory_hover_slot = None;
                 }
             } else {
-                self.open_quit_confirmation();
+                self.toggle_game_menu();
             }
             return true;
         }

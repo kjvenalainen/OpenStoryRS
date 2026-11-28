@@ -1000,8 +1000,8 @@ pub(super) fn run(
                         CANVAS_WIDTH,
                         CANVAS_HEIGHT,
                         SpriteRect {
-                            x: 872.0 + (slot % 4) as f32 * 35.0,
-                            y: 623.0 + (slot / 4) as f32 * 34.0,
+                            x: QUICKSLOT_PANEL_X + ui_foundation::QUICKSLOT_GRID.cell(slot).x,
+                            y: QUICKSLOT_PANEL_Y + ui_foundation::QUICKSLOT_GRID.cell(slot).y,
                             width: 32.0,
                             height: 30.0,
                             blend_mode: BlendMode::Alpha,
@@ -1806,7 +1806,7 @@ fn build_scene(
                 sprites.push(DecodedSprite {
                     texture_key: "quickslots:gain-feed-preview".to_owned(),
                     rect: SpriteRect {
-                        x: 865.0,
+                        x: QUICKSLOT_PANEL_X,
                         y: QUICKSLOT_PANEL_Y,
                         width: 151.0,
                         height: 80.0,
@@ -5345,8 +5345,8 @@ fn build_native_window_scene(
         sprites.push(DecodedSprite {
             texture_key: "quickslots:preview".to_owned(),
             rect: SpriteRect {
-                x: 865.0,
-                y: 615.0,
+                x: QUICKSLOT_PANEL_X,
+                y: QUICKSLOT_PANEL_Y,
                 width: 151.0,
                 height: 80.0,
                 blend_mode: BlendMode::Alpha,
@@ -5358,8 +5358,8 @@ fn build_native_window_scene(
         });
         let hovered_cell = ui_foundation::QUICKSLOT_GRID.cell(1);
         let cursor = Point {
-            x: 865.0 + hovered_cell.x + hovered_cell.width * 0.5,
-            y: 615.0 + hovered_cell.y + hovered_cell.height * 0.5,
+            x: QUICKSLOT_PANEL_X + (hovered_cell.x + hovered_cell.width * 0.5),
+            y: QUICKSLOT_PANEL_Y + (hovered_cell.y + hovered_cell.height * 0.5),
         };
         if name == "hud-quickslot-item-tooltip"
             && let Some(item) = inventory.items.first()

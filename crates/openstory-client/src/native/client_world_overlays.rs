@@ -1302,27 +1302,8 @@ impl ClientApp {
     }
 
     pub(super) fn escape_world_map(&mut self) {
-        if self.world_map.search_open {
-            self.world_map.search_open = false;
-            self.world_map.search_focused = false;
-            self.world_map.hovered_link = None;
-            self.world_map.hovered_marker = None;
+        if self.world_map.escape() {
             self.refresh_world_map_texture();
-            return;
-        }
-        if let Some(parent) = self
-            .world_map
-            .parent_map
-            .clone()
-            .filter(|parent| !parent.is_empty())
-        {
-            self.world_map.map_path = Some(parent);
-            self.world_map.hovered_link = None;
-            self.world_map.hovered_marker = None;
-            self.world_map.last_marker_click = None;
-            self.refresh_world_map_texture();
-        } else {
-            self.world_map.open = false;
         }
     }
 

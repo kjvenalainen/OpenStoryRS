@@ -269,7 +269,8 @@ impl ClientApp {
 
     pub(super) fn has_open_dialog_window(&self) -> bool {
         self.dialog_window_order().into_iter().any(|window| {
-            window != DialogWindow::Minimap && self.dialog_window_rect(window).is_some()
+            !matches!(window, DialogWindow::QuestHelper | DialogWindow::Minimap)
+                && self.dialog_window_rect(window).is_some()
         }) || self.cash_shop.is_some()
             || self.chat_open
             || self.active_whisper.is_some()

@@ -2882,7 +2882,7 @@ impl ApplicationHandler for ClientApp {
                             self.world_map_key_text_for_ime_dedup = None;
                             self.refresh_world_map_texture();
                         }
-                        PhysicalKey::Code(KeyCode::Escape) => {
+                        PhysicalKey::Code(KeyCode::Escape) if !event.repeat => {
                             self.world_map_key_text_for_ime_dedup = None;
                             self.escape_world_map();
                         }
@@ -3094,17 +3094,17 @@ impl ApplicationHandler for ClientApp {
                     }
                     return;
                 }
-                // If gameplay is active but a transient state declined the key,
-                // keep Escape as a reliable way to reach the quit confirmation.
-                // The normal gameplay handler gets first refusal so its open
-                // panels can still consume Escape according to their behavior.
+                // Let gameplay panels consume Escape before opening the game menu.
                 if event.state == ElementState::Pressed
                     && !event.repeat
                     && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
                     && self.current_field.is_some()
                     && self.map_scene.is_some()
                 {
-                    self.open_quit_confirmation();
+                    self.toggle_game_menu();
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
                     return;
                 }
                 if event.state != ElementState::Pressed {
@@ -3640,25 +3640,25 @@ impl ApplicationHandler for ClientApp {
                                 .iter()
                                 .find(|background| background.sprites.contains(&draw_index))
                         });
-                        // Extend repeated tiles one logical pixel into the next tile so
+                        // Extend repeated tiles one logical pixel on each tiled edge so
                         // camera movement cannot expose a flashing seam between quads.
                         let (horizontal_tiled, vertical_tiled) = background
                             .map(|background| {
                                 (background.horizontal_tiled, background.vertical_tiled)
                             })
                             .unwrap_or((false, false));
-                        let width = rect.width + if horizontal_tiled { 1.0 } else { 0.0 };
-                        let height = rect.height + if vertical_tiled { 1.0 } else { 0.0 };
+                        let width = rect.width + if horizontal_tiled { 2.0 } else { 0.0 };
+                        let height = rect.height + if vertical_tiled { 2.0 } else { 0.0 };
                         // Keep tiled edges on logical pixel boundaries as camera offsets move.
                         let (x, y) = background.map_or((rect.x, rect.y), |background| {
                             (
                                 if background.horizontal_tiled {
-                                    rect.x.round()
+                                    rect.x.round() - 1.0
                                 } else {
                                     rect.x
                                 },
                                 if background.vertical_tiled {
-                                    rect.y.round()
+                                    rect.y.round() - 1.0
                                 } else {
                                     rect.y
                                 },
@@ -3974,7 +3974,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: 865.0,
+                        x: QUICKSLOT_PANEL_X,
                         y: QUICKSLOT_PANEL_Y,
                         width: 151.0,
                         height: 80.0,

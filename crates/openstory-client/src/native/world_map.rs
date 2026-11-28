@@ -190,6 +190,21 @@ impl Default for State {
 }
 
 impl State {
+    pub fn escape(&mut self) -> bool {
+        if self.search_open && (self.search_focused || !self.search_query.is_empty()) {
+            self.search_query.clear();
+            self.schedule_search();
+            self.search_focused = false;
+            self.hovered_link = None;
+            self.hovered_marker = None;
+            self.last_marker_click = None;
+            true
+        } else {
+            self.open = false;
+            false
+        }
+    }
+
     pub fn schedule_search(&mut self) {
         self.search_scroll = 0;
         self.search_applied_query.clear();
@@ -1521,4 +1536,29 @@ fn draw_shadowed_text_color(
         [0, 0, 0],
     );
     draw_text_color(canvas, width, height, font, text, x, y, color);
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::State;
+
+    #[test]
+    fn escape_cancels_search_then_closes_map() {
+        let mut state = State {
+            open: true,
+            search_focused: true,
+            search_query: "ell".into(),
+            parent_map: Some("WorldMap".into()),
+            ..State::default()
+        };
+        state.schedule_search();
+        assert!(state.escape());
+        assert!(state.open && state.search_open);
+        assert!(!state.search_focused);
+        assert!(state.search_query.is_empty());
+        assert!(state.search_applied_query.is_empty());
+        assert!(state.search_due_at.is_none());
+        assert!(!state.escape());
+        assert!(!state.open);
+    }
 }
