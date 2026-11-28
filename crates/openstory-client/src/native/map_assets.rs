@@ -377,7 +377,7 @@ fn append_map_art_sprite_with_culling(
     let x = anchor_x - origin.0;
     let y = anchor_y - origin.1;
     if cull_offscreen {
-        const CAMERA_CULL_MARGIN: f32 = 512.0;
+        const CAMERA_CULL_MARGIN: f32 = 1024.0;
         if x + width as f32 <= -CAMERA_CULL_MARGIN
             || y + height as f32 <= -CAMERA_CULL_MARGIN
             || x >= 1024.0 + CAMERA_CULL_MARGIN

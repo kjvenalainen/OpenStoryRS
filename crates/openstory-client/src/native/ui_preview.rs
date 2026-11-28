@@ -124,10 +124,20 @@ pub(super) fn run(
     };
 
     for name in screens {
+        if *name == "hud-widescreen-layout" {
+            write_widescreen_layout_preview(output_dir, map, legacy_ui, characters, font)?;
+            continue;
+        }
         if *name == "panel-menu-comparison" {
             write_menu_comparison_preview(
                 output_dir, map, legacy_ui, ui, characters, npcs, skills, etc, items, mobs, quests,
                 strings, font,
+            )?;
+            continue;
+        }
+        if *name == "page-cash-shop-widescreen" {
+            write_widescreen_cash_shop_preview(
+                output_dir, ui, etc, items, characters, strings, font,
             )?;
             continue;
         }
@@ -1642,6 +1652,7 @@ fn build_scene(
                 InputSettings { mouse_speed: 50 },
                 GameplaySettings::default(),
                 SocialSettings::default(),
+                DisplaySettings::default(),
                 OptionControl::Music,
                 None,
             );
@@ -2813,7 +2824,23 @@ fn gameplay_backdrop_for_map(
     font: &fontdue::Font,
     map_id: i32,
 ) -> Result<Vec<DecodedSprite>, String> {
-    let mut map_scene = load_map_scene(map_archive, None, map_id, 0, None, font)?;
+    gameplay_backdrop_for_map_at_width(
+        map_archive,
+        character_archive,
+        font,
+        map_id,
+        LogicalSize::LEGACY_1024X768.width,
+    )
+}
+
+fn gameplay_backdrop_for_map_at_width(
+    map_archive: &NxArchive,
+    character_archive: &NxArchive,
+    font: &fontdue::Font,
+    map_id: i32,
+    logical_width: f32,
+) -> Result<Vec<DecodedSprite>, String> {
+    let mut map_scene = load_map_scene(map_archive, None, map_id, 0, None, font, logical_width)?;
     let map_label = format!("label:15:Map {map_id}");
     map_scene
         .sprites
@@ -2829,6 +2856,202 @@ fn gameplay_backdrop_for_map(
         &mut MapArtCache::default(),
     )?;
     Ok(map_scene.sprites)
+}
+
+fn write_widescreen_layout_preview(
+    output_dir: &Path,
+    map_archive: &NxArchive,
+    legacy_ui_archive: &NxArchive,
+    character_archive: &NxArchive,
+    font: &fontdue::Font,
+) -> Result<(), String> {
+    const WIDTH: u32 = 1365;
+    const HEIGHT: u32 = 768;
+    const HUD_CENTER_OFFSET: f32 = (WIDTH as f32 - 1024.0) * 0.5;
+    const QUEST_RIGHT_INSET: f32 = 16.0;
+
+    let mut sprites = gameplay_backdrop_for_map_at_width(
+        map_archive,
+        character_archive,
+        font,
+        101_000_000,
+        WIDTH as f32,
+    )?;
+
+    let quest_entries = [
+        QuestHelperDisplayEntry {
+            name: "Mr. Thunder in Need of an Apprentice".to_owned(),
+            objectives: vec![
+                "1 / 1 Bronze Ingot".to_owned(),
+                "0 / 1 Iron Ingot".to_owned(),
+            ],
+        },
+        QuestHelperDisplayEntry {
+            name: "I Need to Find My Daughter 1".to_owned(),
+            objectives: vec!["1 / 1 Ayan's Toy Sword".to_owned()],
+        },
+        QuestHelperDisplayEntry {
+            name: "Asking Peron for Help".to_owned(),
+            objectives: vec!["1 / 1 Eres Letter".to_owned()],
+        },
+        QuestHelperDisplayEntry {
+            name: "Shumi's Request".to_owned(),
+            objectives: vec!["4 / 5 Leaf".to_owned(), "0 / 25 Dark Stump".to_owned()],
+        },
+    ];
+    let (quest_width, quest_height, quest_pixels) =
+        render_quest_helper_panel(font, &quest_entries, legacy_ui_archive);
+    sprites.push(DecodedSprite {
+        texture_key: "nx-window:rendered-v83-quest-helper".to_owned(),
+        rect: SpriteRect {
+            x: WIDTH as f32 - quest_width as f32 - QUEST_RIGHT_INSET,
+            y: QUEST_HELPER_PANEL_Y,
+            width: quest_width as f32,
+            height: quest_height as f32,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 0,
+        texture_width: quest_width,
+        texture_height: quest_height,
+        pixels: Arc::from(quest_pixels),
+    });
+
+    let (mut status_bar, _, _) = build_status_bar_sprites(legacy_ui_archive)?;
+    for sprite in &mut status_bar {
+        sprite.rect.x += HUD_CENTER_OFFSET;
+    }
+    sprites.extend(status_bar);
+
+    let lines = (0..9)
+        .map(|index| ChatLine {
+            text: if index % 3 == 0 {
+                "The fairy's Gifts is now level 2 - 1WATK"
+            } else {
+                "The scroll lights up, and then its mysterious power has been transferred to the item."
+            }
+            .to_owned(),
+            color: if index % 3 == 0 {
+                [80, 200, 255]
+            } else {
+                [245, 170, 95]
+            },
+        })
+        .collect::<VecDeque<_>>();
+    let chat_pixels = render_chat_panel(
+        legacy_ui_archive,
+        font,
+        &lines,
+        "",
+        true,
+        0,
+        false,
+        ChatTarget::Public,
+        None,
+    );
+    sprites.push(DecodedSprite {
+        texture_key: "rendered-window:chat-panel".to_owned(),
+        rect: SpriteRect {
+            x: HUD_CENTER_OFFSET,
+            y: CHAT_Y,
+            width: CHAT_WIDTH as f32,
+            height: CHAT_HEIGHT as f32,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 0,
+        texture_width: CHAT_WIDTH,
+        texture_height: CHAT_HEIGHT,
+        pixels: Arc::from(chat_pixels),
+    });
+
+    let image = compose_scene(&sprites, WIDTH, HEIGHT);
+    let preview = preview_path(output_dir, "hud-widescreen-layout", WIDTH, HEIGHT);
+    write_png(&preview, WIDTH, HEIGHT, &image)
+        .map_err(|error| format!("could not write {}: {error}", preview.display()))?;
+    let quest_x = WIDTH as f32 - quest_width as f32 - QUEST_RIGHT_INSET;
+    let report = format!(
+        "Screen: hud-widescreen-layout\nCanvas: {WIDTH}x{HEIGHT}\nCentered HUD range: {HUD_CENTER_OFFSET:.1}..{:.1}\nChat panel: {HUD_CENTER_OFFSET:.1},{CHAT_Y:.1} {CHAT_WIDTH}x{CHAT_HEIGHT}\nQuest helper: {quest_x:.1},{QUEST_HELPER_PANEL_Y:.1} {quest_width}x{quest_height} (right inset {QUEST_RIGHT_INSET:.0})\n",
+        HUD_CENTER_OFFSET + 1024.0,
+    );
+    let report_path = output_dir.join("hud-widescreen-layout-layout.txt");
+    fs::write(&report_path, report.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", report_path.display()))?;
+    print!("{report}");
+    println!("UI preview saved in {}", preview.display());
+    Ok(())
+}
+
+fn write_widescreen_cash_shop_preview(
+    output_dir: &Path,
+    ui_archive: &NxArchive,
+    etc_archive: &NxArchive,
+    item_archive: &NxArchive,
+    character_archive: &NxArchive,
+    string_archive: &NxArchive,
+    font: &fontdue::Font,
+) -> Result<(), String> {
+    const WIDTH: u32 = 1365;
+    const HEIGHT: u32 = 768;
+    const SHOP_X: f32 = (WIDTH as f32 - 1024.0) * 0.5;
+
+    let scene = cash_shop_ui::render_preview(
+        "catalog",
+        ui_archive,
+        font,
+        etc_archive,
+        item_archive,
+        character_archive,
+        string_archive,
+    )?;
+    let right_x = SHOP_X + 1024.0;
+    let side_background = |x: f32, width: f32| DecodedSprite {
+        texture_key: "solid:cash-shop-edge-blue".to_owned(),
+        rect: SpriteRect {
+            x,
+            y: 0.0,
+            width,
+            height: HEIGHT as f32,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 0,
+        texture_width: 1,
+        texture_height: 1,
+        pixels: Arc::from(cash_shop_ui::EDGE_BACKGROUND_BGRA),
+    };
+    let shop = DecodedSprite {
+        texture_key: "rendered-window:cash-shop".to_owned(),
+        rect: SpriteRect {
+            x: SHOP_X,
+            y: 0.0,
+            width: 1024.0,
+            height: HEIGHT as f32,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 1,
+        texture_width: 1024,
+        texture_height: HEIGHT,
+        pixels: Arc::from(scene.pixels),
+    };
+    let image = compose_scene(
+        &[
+            side_background(0.0, SHOP_X),
+            side_background(right_x, WIDTH as f32 - right_x),
+            shop,
+        ],
+        WIDTH,
+        HEIGHT,
+    );
+    let preview = preview_path(output_dir, "page-cash-shop-widescreen", WIDTH, HEIGHT);
+    write_png(&preview, WIDTH, HEIGHT, &image)
+        .map_err(|error| format!("could not write {}: {error}", preview.display()))?;
+    let report = format!(
+        "Screen: page-cash-shop-widescreen\nCanvas: {WIDTH}x{HEIGHT}\nCash Shop: {SHOP_X:.1},0 1024x{HEIGHT}\nSide fill: #002255 to x=0..{SHOP_X:.1} and x={right_x:.1}..{WIDTH}\n"
+    );
+    let report_path = output_dir.join("page-cash-shop-widescreen-layout.txt");
+    fs::write(&report_path, report.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", report_path.display()))?;
+    print!("{report}");
+    println!("UI preview saved in {}", preview.display());
+    Ok(())
 }
 
 fn build_map_name_tags_preview(

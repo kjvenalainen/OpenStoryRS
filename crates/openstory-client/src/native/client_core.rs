@@ -1,6 +1,30 @@
 use super::*;
 
 impl ClientApp {
+    pub(super) fn logical_size(&self) -> LogicalSize {
+        self.active_display_settings.logical_size()
+    }
+
+    pub(super) fn logical_width(&self) -> f32 {
+        self.logical_size().width
+    }
+
+    pub(super) fn viewport_center_offset_x(&self) -> f32 {
+        (self.logical_width() - 1024.0) * 0.5
+    }
+
+    pub(super) fn right_dock_offset_x(&self) -> f32 {
+        self.logical_width() - 1024.0
+    }
+
+    pub(super) fn chat_panel_left(&self) -> f32 {
+        CHAT_X + self.viewport_center_offset_x()
+    }
+
+    pub(super) fn quest_helper_panel_left(&self) -> f32 {
+        (self.logical_width() - QUEST_HELPER_PANEL_WIDTH as f32 - 16.0).max(0.0)
+    }
+
     pub(super) fn effective_music_volume(&self) -> u8 {
         if self.window_focused {
             self.settings.effective_music_volume()
@@ -84,7 +108,10 @@ impl ClientApp {
                 SKILL_BOOK_PANEL_WIDTH as f32,
                 SKILL_BOOK_PANEL_HEIGHT as f32,
             )
-            .clamped_to_canvas();
+            .clamped_to_canvas_size(
+                display_settings.logical_size().width,
+                display_settings.logical_size().height,
+            );
             dialog_window_offsets.insert(
                 DialogWindow::SkillBook,
                 (
@@ -354,6 +381,8 @@ impl ClientApp {
             settings,
             settings_original: settings,
             display_settings,
+            display_settings_original: display_settings,
+            active_display_settings: display_settings,
             input_settings,
             input_settings_original: input_settings,
             gameplay_settings,
@@ -2287,8 +2316,10 @@ impl ClientApp {
         if !self.show_quickslots {
             return None;
         }
-        ui_foundation::QUICKSLOT_GRID
-            .hit(cursor.x - QUICKSLOT_PANEL_X, cursor.y - QUICKSLOT_PANEL_Y)
+        ui_foundation::QUICKSLOT_GRID.hit(
+            cursor.x - QUICKSLOT_PANEL_X - self.viewport_center_offset_x(),
+            cursor.y - QUICKSLOT_PANEL_Y,
+        )
     }
 
     pub(super) fn current_quickslot_binding(

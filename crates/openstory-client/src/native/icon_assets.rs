@@ -293,6 +293,7 @@ fn append_map_background(
     entry: &openstory_assets::NxNode,
     camera_x: f32,
     camera_y: f32,
+    view_width: f32,
     cache: &mut MapArtCache,
     animations: &mut Vec<MapArtAnimationAsset>,
 ) -> Result<(usize, usize), String> {
@@ -342,6 +343,7 @@ fn append_map_background(
             &frame_path,
             camera_x,
             camera_y,
+            view_width,
             cache,
         )?;
         tile_counts.0 = tile_counts.0.max(frame_tile_counts.0);
@@ -372,6 +374,7 @@ fn append_map_background_frame(
     path: &str,
     camera_x: f32,
     camera_y: f32,
+    view_width: f32,
     cache: &mut MapArtCache,
 ) -> Result<(usize, usize), String> {
     let Some(bitmap) = art.bitmap().map_err(|error| error.to_string())? else {
@@ -412,7 +415,9 @@ fn append_map_background_frame(
     let anchor_x = if horizontal_mobile {
         camera_x + number_property(entry, "x").unwrap_or(0.0)
     } else {
-        512.0 + number_property(entry, "x").unwrap_or(0.0) + rx * (512.0 - camera_x) / 100.0
+        view_width * 0.5
+            + number_property(entry, "x").unwrap_or(0.0)
+            + rx * (view_width * 0.5 - camera_x) / 100.0
     };
     let anchor_y = if vertical_mobile {
         camera_y + number_property(entry, "y").unwrap_or(0.0)
@@ -445,7 +450,8 @@ fn append_map_background_frame(
     let start_y = base_y - cache_entry.2.1;
     // Account for the NX origin when reserving the tiled copies. Two spare
     // copies keep the viewport covered while the background scrolls.
-    let (count_x, count_y) = map_background_tile_counts(kind, tile_x, tile_y, start_x, start_y);
+    let (count_x, count_y) =
+        map_background_tile_counts(kind, tile_x, tile_y, start_x, start_y, view_width);
     let opacity = integer_property(entry, "a").unwrap_or(255).clamp(0, 255) as u8;
     let flipped = integer_property(entry, "f").unwrap_or(0) != 0;
     let texture_key = map_texture_key(&path, opacity, flipped);

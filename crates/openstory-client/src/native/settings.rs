@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use openstory_core::viewport::LogicalSize;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AudioSettings {
     pub music_volume: u8,
@@ -72,11 +74,30 @@ pub(super) struct DisplaySettings {
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
+    pub widescreen: bool,
 }
 
 impl DisplaySettings {
+    pub(super) fn logical_size(self) -> LogicalSize {
+        if self.widescreen {
+            LogicalSize::new(1365.0, 768.0)
+        } else {
+            LogicalSize::LEGACY_1024X768
+        }
+    }
+
+    pub(super) fn is_widescreen(self) -> bool {
+        self.widescreen
+    }
+
+    pub(super) fn set_widescreen(&mut self, widescreen: bool) {
+        self.widescreen = widescreen;
+        (self.width, self.height) = if widescreen { (1365, 768) } else { (1024, 768) };
+    }
+
     pub(super) fn load() -> Self {
         let mut settings = Self::default();
+        let mut widescreen = None;
         let Some(path) = settings_path() else {
             return settings;
         };
@@ -103,8 +124,13 @@ impl DisplaySettings {
                         settings.fullscreen = fullscreen;
                     }
                 }
+                "Widescreen" => widescreen = parse_bool(value.trim()),
                 _ => {}
             }
+        }
+        settings.widescreen = widescreen.unwrap_or(true);
+        if widescreen.is_none() && (settings.width, settings.height) == (1024, 768) {
+            settings.set_widescreen(true);
         }
         settings
     }
@@ -113,9 +139,10 @@ impl DisplaySettings {
 impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
-            width: 1024,
+            width: 1365,
             height: 768,
             fullscreen: false,
+            widescreen: true,
         }
     }
 }
@@ -423,6 +450,7 @@ pub(super) fn save(
             ("Width", display.width.to_string()),
             ("Height", display.height.to_string()),
             ("Fullscreen", display.fullscreen.to_string()),
+            ("Widescreen", display.widescreen.to_string()),
             ("MouseSpeed", input.mouse_speed.min(100).to_string()),
             ("ScreenShake", gameplay.screen_shake_enabled.to_string()),
             (

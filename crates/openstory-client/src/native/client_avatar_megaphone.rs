@@ -42,7 +42,7 @@ impl ClientApp {
             &mut avatar_sprites,
             &self.character_archive,
             &update.sender_look,
-            1024.0 - avatar_megaphone::PANEL_WIDTH as f32 + 4.0 + 70.0,
+            self.logical_width() - avatar_megaphone::PANEL_WIDTH as f32 + 4.0 + 70.0,
             4.0 + 92.0,
             1.0,
             false,

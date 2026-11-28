@@ -1,6 +1,10 @@
 use super::*;
 
 impl ClientApp {
+    pub(super) fn settings_panel_left(&self) -> f32 {
+        SETTINGS_PANEL_X + self.viewport_center_offset_x()
+    }
+
     pub(super) fn refresh_settings_texture(&mut self) {
         if !self.show_settings {
             return;
@@ -12,6 +16,7 @@ impl ClientApp {
             self.input_settings,
             self.gameplay_settings,
             self.social_settings,
+            self.display_settings,
             self.settings_selected_slider,
             self.settings_notice.as_deref(),
         );
@@ -37,6 +42,7 @@ impl ClientApp {
         self.input_settings_original = self.input_settings;
         self.gameplay_settings_original = self.gameplay_settings;
         self.social_settings_original = self.social_settings;
+        self.display_settings_original = self.display_settings;
         self.settings_selected_slider = OptionControl::Music;
         self.settings_dragging = None;
         self.settings_notice = None;
@@ -78,6 +84,7 @@ impl ClientApp {
         self.input_settings = self.input_settings_original;
         self.gameplay_settings = self.gameplay_settings_original;
         self.social_settings = self.social_settings_original;
+        self.display_settings = self.display_settings_original;
         self.audio.set_music_volume(self.effective_music_volume());
         self.audio
             .set_sound_volume(self.settings.effective_effects_volume());
@@ -100,6 +107,7 @@ impl ClientApp {
                 self.input_settings_original = self.input_settings;
                 self.gameplay_settings_original = self.gameplay_settings;
                 self.social_settings_original = self.social_settings;
+                self.display_settings_original = self.display_settings;
                 apply_mouse_speed(self.input_settings.mouse_speed);
                 self.show_settings = false;
                 self.settings_dragging = None;
@@ -251,7 +259,7 @@ impl ClientApp {
     }
 
     pub(super) fn set_option_setting_from_cursor(&mut self, slider: OptionControl, x: f32) {
-        let track_left = SETTINGS_PANEL_X + slider.track_left() as f32;
+        let track_left = self.settings_panel_left() + slider.track_left() as f32;
         if slider.track_y().is_none() {
             return;
         }
@@ -263,16 +271,23 @@ impl ClientApp {
     }
 
     pub(super) fn click_settings(&mut self, cursor: Point) {
-        if !(SETTINGS_PANEL_X..SETTINGS_PANEL_X + SETTINGS_PANEL_WIDTH as f32).contains(&cursor.x)
+        let panel_left = self.settings_panel_left();
+        if !(panel_left..panel_left + SETTINGS_PANEL_WIDTH as f32).contains(&cursor.x)
             || !(SETTINGS_PANEL_Y..SETTINGS_PANEL_Y + SETTINGS_PANEL_HEIGHT as f32)
                 .contains(&cursor.y)
         {
             return;
         }
-        let local_x = cursor.x - SETTINGS_PANEL_X;
+        let local_x = cursor.x - panel_left;
         let local_y = cursor.y - SETTINGS_PANEL_Y;
         if SETTINGS_CLOSE_BUTTON.contains(local_x, local_y) {
             self.cancel_settings();
+            return;
+        }
+        if (121.0..151.0).contains(&local_y) && (158.0..288.0).contains(&local_x) {
+            self.display_settings.set_widescreen(local_x >= 218.0);
+            self.settings_notice = Some("Restart the client to apply the resolution.".to_owned());
+            self.refresh_settings_texture();
             return;
         }
         if let Some(slider) = [

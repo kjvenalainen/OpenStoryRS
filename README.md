@@ -18,7 +18,11 @@ from the closest lower multiple of five through the next multiple (levels 15–2
 Item and meso balances change only when confirmed by server updates.
 
 The native client opens v83 login and world/channel artwork in a resizable GPU-backed
-window, keeps a 1024x768 logical canvas, and scales with letterboxing. Frames render at a 2x or 3x integer scale with sharp bilinear sprite sampling, then
+window, uses a 1365x768 logical canvas by default, and offers a 1024x768 classic mode
+in System Options. Widescreen mode widens the gameplay view while keeping sprites and
+UI at their authored size; the bottom HUD stays centered and docked HUD elements move
+toward the outer edges. A resolution change takes effect after restarting the client.
+Both modes scale with letterboxing. Frames render at a 2x or 3x integer scale with sharp bilinear sprite sampling, then
 use linear-light Lanczos-2 filtering to fit the window while keeping bitmap text and
 sprite edges crisp. The
 account and password fields accept text; the password is masked. The selected world and channel

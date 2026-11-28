@@ -46,10 +46,7 @@ impl ApplicationHandler for ClientApp {
         debug_ui_stage("window created; initializing renderer");
         window.set_ime_allowed(true);
 
-        match pollster::block_on(GpuRenderer::new(
-            window.clone(),
-            LogicalSize::LEGACY_1024X768,
-        )) {
+        match pollster::block_on(GpuRenderer::new(window.clone(), self.logical_size())) {
             Ok(renderer) => {
                 debug_ui_stage("renderer initialized; loading HUD assets");
                 let (damage_texture, damage_glyphs) =
@@ -111,6 +108,7 @@ impl ApplicationHandler for ClientApp {
                     [255, 255, 255, 255],
                     [144, 238, 144, 255],
                     [79, 168, 0, 255],
+                    cash_shop_ui::EDGE_BACKGROUND_BGRA,
                 ]
                 .into_iter()
                 .filter_map(|pixels| match renderer.upload_bgra(1, 1, &pixels) {
@@ -122,7 +120,7 @@ impl ApplicationHandler for ClientApp {
                     }
                 })
                 .collect();
-                if self.solid_textures.len() != 4 {
+                if self.solid_textures.len() != 5 {
                     return;
                 }
                 self.window = Some(window.clone());
@@ -227,7 +225,7 @@ impl ApplicationHandler for ClientApp {
                     .expect("window is present for its own event")
                     .inner_size();
                 self.cursor = Viewport::fit(
-                    LogicalSize::LEGACY_1024X768,
+                    self.logical_size(),
                     PhysicalSize {
                         width: size.width,
                         height: size.height,
@@ -589,7 +587,7 @@ impl ApplicationHandler for ClientApp {
                 let cursor = self.dialog_window_input_cursor(cursor);
                 if self.dialog_window_hit_test(DialogWindow::QuestHelper, screen_cursor) {
                     let (offset_x, offset_y) = self.dialog_window_offset(DialogWindow::QuestHelper);
-                    let local_x = screen_cursor.x - QUEST_HELPER_PANEL_X - offset_x;
+                    let local_x = screen_cursor.x - self.quest_helper_panel_left() - offset_x;
                     let local_y = screen_cursor.y - QUEST_HELPER_PANEL_Y - offset_y;
                     if (QUEST_HELPER_PANEL_WIDTH as f32 - 14.0
                         ..QUEST_HELPER_PANEL_WIDTH as f32 - 2.0)
@@ -620,7 +618,9 @@ impl ApplicationHandler for ClientApp {
                     && self.dialog_window_hit_test(DialogWindow::Wedding, screen_cursor)
                 {
                     let close = SpriteRect {
-                        x: (1024.0 - WEDDING_INVITATION_WIDTH as f32) * 0.5 + 88.0,
+                        x: self.viewport_center_offset_x()
+                            + (1024.0 - WEDDING_INVITATION_WIDTH as f32) * 0.5
+                            + 88.0,
                         y: (768.0 - WEDDING_PANEL_HEIGHT as f32) * 0.5 + 220.0,
                         width: 57.0,
                         height: 23.0,
@@ -1029,7 +1029,7 @@ impl ApplicationHandler for ClientApp {
                     return;
                 }
                 if self.current_field.is_some() {
-                    let x = screen_cursor.x - CHAT_X;
+                    let x = screen_cursor.x - self.chat_panel_left();
                     let y = screen_cursor.y - CHAT_Y;
                     let max_scroll = self.chat_lines.len().saturating_sub(CHAT_ROWS);
                     if (CHAT_TOGGLE_X as f32..(CHAT_TOGGLE_X + 12) as f32).contains(&x)
@@ -1222,7 +1222,8 @@ impl ApplicationHandler for ClientApp {
                     && self.chat_open
                     && self.cursor.is_some_and(|p| {
                         self.topmost_dialog_window_at(p).is_none()
-                            && (CHAT_X..CHAT_X + CHAT_WIDTH as f32).contains(&p.x)
+                            && (self.chat_panel_left()..self.chat_panel_left() + CHAT_WIDTH as f32)
+                                .contains(&p.x)
                             && (CHAT_Y..STATUS_BAR_TOP).contains(&p.y)
                     })
                 {
@@ -3511,7 +3512,7 @@ impl ApplicationHandler for ClientApp {
                 }
                 self.cursor = self.cursor_physical.and_then(|(x, y)| {
                     Viewport::fit(
-                        LogicalSize::LEGACY_1024X768,
+                        self.logical_size(),
                         PhysicalSize {
                             width: size.width,
                             height: size.height,
@@ -3790,7 +3791,7 @@ impl ApplicationHandler for ClientApp {
                                 texture: white,
                                 x: 0.0,
                                 y: 0.0,
-                                width: 1024.0,
+                                width: self.logical_width(),
                                 height: 768.0,
                                 uv: [0.0, 0.0, 1.0, 1.0],
                                 tint,
@@ -3810,7 +3811,7 @@ impl ApplicationHandler for ClientApp {
                             texture: background,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 23.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -3838,7 +3839,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: 302.0,
+                        x: 302.0 + self.viewport_center_offset_x(),
                         y: 12.0,
                         width: 420.0,
                         height: 56.0,
@@ -3850,13 +3851,14 @@ impl ApplicationHandler for ClientApp {
                     });
                 }
                 if self.current_field.is_some() && !self.status_bar_draw_indices.is_empty() {
+                    let hud_center_offset = self.viewport_center_offset_x();
                     for (texture_index, rect) in
                         self.status_bar_draw_indices.iter().take(3).copied()
                     {
                         if let Some(texture) = self.sprite_textures.get(texture_index) {
                             draws.push(SpriteDraw {
                                 texture,
-                                x: rect.x,
+                                x: rect.x + hud_center_offset,
                                 y: rect.y,
                                 width: rect.width,
                                 height: rect.height,
@@ -3890,7 +3892,7 @@ impl ApplicationHandler for ClientApp {
                             if let Some(texture) = self.sprite_textures.get(gauge.texture_index) {
                                 draws.push(SpriteDraw {
                                     texture,
-                                    x: gauge.x,
+                                    x: gauge.x + hud_center_offset,
                                     y: gauge.y,
                                     width: gauge.width * fraction,
                                     height: gauge.height,
@@ -3906,7 +3908,7 @@ impl ApplicationHandler for ClientApp {
                             {
                                 draws.push(SpriteDraw {
                                     texture,
-                                    x: gauge.x,
+                                    x: gauge.x + hud_center_offset,
                                     y: gauge.y,
                                     width: 1.0,
                                     height: 13.0,
@@ -3922,7 +3924,7 @@ impl ApplicationHandler for ClientApp {
                             {
                                 draws.push(SpriteDraw {
                                     texture,
-                                    x: gauge.x + gauge.width * fraction,
+                                    x: gauge.x + hud_center_offset + gauge.width * fraction,
                                     y: gauge.y,
                                     width: 2.0,
                                     height: 13.0,
@@ -3941,7 +3943,7 @@ impl ApplicationHandler for ClientApp {
                         if let Some(texture) = self.sprite_textures.get(texture_index) {
                             draws.push(SpriteDraw {
                                 texture,
-                                x: rect.x,
+                                x: rect.x + hud_center_offset,
                                 y: rect.y,
                                 width: rect.width,
                                 height: rect.height,
@@ -3956,7 +3958,7 @@ impl ApplicationHandler for ClientApp {
                     if let Some(texture) = self.map_hud_texture.as_ref() {
                         draws.push(SpriteDraw {
                             texture,
-                            x: 0.0,
+                            x: hud_center_offset,
                             y: self.status_bar_layout.top(),
                             width: 1024.0,
                             height: self.status_bar_layout.height() as f32,
@@ -3974,7 +3976,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: QUICKSLOT_PANEL_X,
+                        x: QUICKSLOT_PANEL_X + self.viewport_center_offset_x(),
                         y: QUICKSLOT_PANEL_Y,
                         width: 151.0,
                         height: 80.0,
@@ -4009,7 +4011,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: COMBO_COUNTER_X,
+                        x: COMBO_COUNTER_X + self.right_dock_offset_x(),
                         y: COMBO_COUNTER_Y,
                         width: COMBO_COUNTER_WIDTH as f32,
                         height: COMBO_COUNTER_HEIGHT as f32,
@@ -4025,7 +4027,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: CHAT_X,
+                        x: self.chat_panel_left(),
                         y: CHAT_Y,
                         width: CHAT_WIDTH as f32,
                         height: CHAT_HEIGHT as f32,
@@ -4292,7 +4294,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: QUEST_HELPER_PANEL_X,
+                        x: self.quest_helper_panel_left(),
                         y: QUEST_HELPER_PANEL_Y,
                         width: QUEST_HELPER_PANEL_WIDTH as f32,
                         height: height as f32,
@@ -4368,10 +4370,35 @@ impl ApplicationHandler for ClientApp {
                     });
                 }
                 if self.cash_shop.is_some() {
+                    if self.logical_width() > 1024.0
+                        && let Some(background) = self.solid_textures.get(4)
+                    {
+                        let side_width = self.viewport_center_offset_x();
+                        for (x, width) in [
+                            (0.0, side_width),
+                            (
+                                side_width + 1024.0,
+                                self.logical_width() - side_width - 1024.0,
+                            ),
+                        ] {
+                            draws.push(SpriteDraw {
+                                texture: background,
+                                x,
+                                y: 0.0,
+                                width,
+                                height: 768.0,
+                                uv: [0.0, 0.0, 1.0, 1.0],
+                                tint: [1.0, 1.0, 1.0],
+                                blend_mode: BlendMode::Alpha,
+                                flip_x: false,
+                                opacity: 1.0,
+                            });
+                        }
+                    }
                     if let Some(texture) = self.cash_shop_texture.as_ref() {
                         draws.push(SpriteDraw {
                             texture,
-                            x: 0.0,
+                            x: self.viewport_center_offset_x(),
                             y: 0.0,
                             width: 1024.0,
                             height: 768.0,
@@ -4392,7 +4419,7 @@ impl ApplicationHandler for ClientApp {
                             texture: background,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 32.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -4585,7 +4612,7 @@ impl ApplicationHandler for ClientApp {
                             texture: black,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 768.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -4643,7 +4670,7 @@ impl ApplicationHandler for ClientApp {
                             texture: black,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 768.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -4655,7 +4682,7 @@ impl ApplicationHandler for ClientApp {
                     if let Some(texture) = self.settings_texture.as_ref() {
                         draws.push(SpriteDraw {
                             texture,
-                            x: SETTINGS_PANEL_X,
+                            x: self.settings_panel_left(),
                             y: SETTINGS_PANEL_Y,
                             width: SETTINGS_PANEL_WIDTH as f32,
                             height: SETTINGS_PANEL_HEIGHT as f32,
@@ -4672,7 +4699,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: 0.0,
+                        x: self.viewport_center_offset_x(),
                         y: 0.0,
                         width: 1024.0,
                         height: 768.0,
@@ -4852,7 +4879,7 @@ impl ApplicationHandler for ClientApp {
                             texture: black,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 768.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -4884,7 +4911,7 @@ impl ApplicationHandler for ClientApp {
                             texture: black,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 768.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -4948,7 +4975,7 @@ impl ApplicationHandler for ClientApp {
                     });
                 }
                 if let Some(banner) = self.avatar_megaphone.as_ref() {
-                    let x = 1024.0 - avatar_megaphone::PANEL_WIDTH as f32 + 4.0;
+                    let x = self.logical_width() - avatar_megaphone::PANEL_WIDTH as f32 + 4.0;
                     let y = 4.0;
                     if let Some(frame) = banner.animation.current() {
                         draws.push(SpriteDraw {
@@ -4998,7 +5025,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: 0.0,
+                        x: self.right_dock_offset_x(),
                         y: BUFF_LIST_Y,
                         width: 1024.0,
                         height: 32.0,
@@ -5015,7 +5042,7 @@ impl ApplicationHandler for ClientApp {
                             texture: black,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 768.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -5042,7 +5069,8 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: (1024.0 - WEDDING_INVITATION_WIDTH as f32) * 0.5,
+                        x: self.viewport_center_offset_x()
+                            + (1024.0 - WEDDING_INVITATION_WIDTH as f32) * 0.5,
                         y: (768.0 - WEDDING_PANEL_HEIGHT as f32) * 0.5,
                         width: WEDDING_PANEL_WIDTH as f32,
                         height: WEDDING_PANEL_HEIGHT as f32,
@@ -5134,7 +5162,8 @@ impl ApplicationHandler for ClientApp {
                         .clamp(0.0, 1.0);
                         draws.push(SpriteDraw {
                             texture,
-                            x: STATUS_MESSAGE_RIGHT - texture.width() as f32,
+                            x: STATUS_MESSAGE_RIGHT + self.right_dock_offset_x()
+                                - texture.width() as f32,
                             y: status_message_y(self.show_quickslots)
                                 - index as f32 * STATUS_MESSAGE_ROW_STEP,
                             width: texture.width() as f32,
@@ -5233,7 +5262,7 @@ impl ApplicationHandler for ClientApp {
                             texture: black,
                             x: 0.0,
                             y: 0.0,
-                            width: 1024.0,
+                            width: self.logical_width(),
                             height: 768.0,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [0.0, 0.0, 0.0],
@@ -5255,7 +5284,8 @@ impl ApplicationHandler for ClientApp {
                             let size = 6.0 + fade * 2.0;
                             draws.push(SpriteDraw {
                                 texture: white,
-                                x: 512.0 + angle.cos() * 27.0 - size * 0.5,
+                                x: 512.0 + self.viewport_center_offset_x() + angle.cos() * 27.0
+                                    - size * 0.5,
                                 y: 354.0 + angle.sin() * 27.0 - size * 0.5,
                                 width: size,
                                 height: size,
@@ -5270,7 +5300,7 @@ impl ApplicationHandler for ClientApp {
                     if let Some(texture) = self.map_loading_texture.as_ref() {
                         draws.push(SpriteDraw {
                             texture,
-                            x: 512.0
+                            x: 512.0 + self.viewport_center_offset_x()
                                 - ui_foundation::measure_text(&self.font, "Loading map...", 18.0)
                                     / 2.0,
                             y: 397.0,

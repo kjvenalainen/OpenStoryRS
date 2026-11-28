@@ -213,6 +213,158 @@ fn draw_option_checkbox(
     );
 }
 
+fn copy_bitmap_rect(
+    destination: &mut [u8],
+    destination_width: usize,
+    destination_height: usize,
+    source: &[u8],
+    source_width: usize,
+    source_height: usize,
+    source_x: usize,
+    source_y: usize,
+    width: usize,
+    height: usize,
+    destination_x: usize,
+    destination_y: usize,
+) {
+    let width = width
+        .min(source_width.saturating_sub(source_x))
+        .min(destination_width.saturating_sub(destination_x));
+    let height = height
+        .min(source_height.saturating_sub(source_y))
+        .min(destination_height.saturating_sub(destination_y));
+    for row in 0..height {
+        let source_start = ((source_y + row) * source_width + source_x) * 4;
+        let destination_start = ((destination_y + row) * destination_width + destination_x) * 4;
+        let byte_count = width * 4;
+        destination[destination_start..destination_start + byte_count]
+            .copy_from_slice(&source[source_start..source_start + byte_count]);
+    }
+}
+
+fn draw_resolution_bitmap_label(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    ui_archive: &NxArchive,
+    label: &str,
+    x: usize,
+    y: usize,
+    color: [u8; 3],
+) {
+    let mut cursor_x = x;
+    for character in label.chars() {
+        if let Some(digit) = character.to_digit(10) {
+            cursor_x += draw_tinted_nx_number(
+                pixels, width, height, ui_archive, digit, cursor_x, y, color,
+            );
+        } else if character == 'x' {
+            const X_GLYPH: [&str; 5] = ["10001", "01010", "00100", "01010", "10001"];
+            for (row, pattern) in X_GLYPH.iter().enumerate() {
+                for (column, pixel) in pattern.bytes().enumerate() {
+                    if pixel != b'1' {
+                        continue;
+                    }
+                    let x = cursor_x + column;
+                    let y = y + 1 + row;
+                    if x < width && y < height {
+                        let index = (y * width + x) * 4;
+                        blend_tinted_text_pixel(pixels, index, color, 255);
+                    }
+                }
+            }
+            cursor_x += 5;
+        }
+    }
+}
+
+fn draw_tinted_nx_number(
+    destination: &mut [u8],
+    width: usize,
+    height: usize,
+    ui_archive: &NxArchive,
+    digit: u32,
+    x: usize,
+    y: usize,
+    color: [u8; 3],
+) -> usize {
+    let path = format!("StatusBar.img/number/{digit}");
+    let Some(bitmap) = ui_archive
+        .root()
+        .resolve(&path)
+        .ok()
+        .flatten()
+        .and_then(|node| node.bitmap().ok().flatten())
+    else {
+        return 5;
+    };
+    let Ok(source) = bitmap.decode_bgra_shared() else {
+        return 5;
+    };
+    let source_width = usize::from(bitmap.width());
+    let source_height = usize::from(bitmap.height());
+    for source_y in 0..source_height {
+        for source_x in 0..source_width {
+            let source_index = (source_y * source_width + source_x) * 4;
+            let alpha = source[source_index + 3];
+            if alpha == 0 {
+                continue;
+            }
+            let destination_x = x + source_x;
+            let destination_y = y + source_y;
+            if destination_x >= width || destination_y >= height {
+                continue;
+            }
+            let destination_index = (destination_y * width + destination_x) * 4;
+            blend_tinted_text_pixel(destination, destination_index, color, alpha);
+        }
+    }
+    source_width
+}
+
+fn blend_tinted_text_pixel(destination: &mut [u8], index: usize, color: [u8; 3], alpha: u8) {
+    let alpha = u32::from(alpha);
+    let destination_alpha = u32::from(destination[index + 3]);
+    let inverse = 255 - alpha;
+    let output_alpha = alpha + destination_alpha * inverse / 255;
+    for (channel, foreground) in [color[2], color[1], color[0]].into_iter().enumerate() {
+        let premultiplied = u32::from(foreground) * alpha
+            + u32::from(destination[index + channel]) * destination_alpha * inverse / 255;
+        destination[index + channel] = (premultiplied / output_alpha.max(1)) as u8;
+    }
+    destination[index + 3] = output_alpha as u8;
+}
+
+fn system_options_text_color(source: &[u8], source_width: usize) -> [u8; 3] {
+    let mut colors = Vec::<([u8; 3], usize)>::new();
+    for y in 190..210 {
+        for x in 250..286 {
+            let index = (y * source_width + x) * 4;
+            if source[index + 3] == 0 {
+                continue;
+            }
+            let color = [source[index + 2], source[index + 1], source[index]];
+            let luminance = (u32::from(color[0]) * 77
+                + u32::from(color[1]) * 150
+                + u32::from(color[2]) * 29)
+                / 256;
+            if luminance > 120 {
+                continue;
+            }
+            if let Some((_, count)) = colors.iter_mut().find(|(candidate, _)| *candidate == color)
+            {
+                *count += 1;
+            } else {
+                colors.push((color, 1));
+            }
+        }
+    }
+    colors
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .map_or([30, 56, 83], |(color, _)| color)
+}
+
 fn maple_key_from_physical(key: PhysicalKey) -> Option<u8> {
     let PhysicalKey::Code(key) = key else {
         return None;
@@ -618,6 +770,7 @@ fn render_options_panel(
     input_settings: InputSettings,
     gameplay_settings: GameplaySettings,
     social_settings: SocialSettings,
+    display_settings: DisplaySettings,
     selected: OptionControl,
     notice: Option<&str>,
 ) -> Vec<u8> {
@@ -627,9 +780,12 @@ fn render_options_panel(
     const GAME_Y: usize = 0;
     let mut pixels = vec![0_u8; WIDTH * HEIGHT * 4];
 
-    // Keep the rows above Monster Info and join the original footer below them.
-    let mut dialog = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive);
-    if let Some((source_width, _, source)) = dialog.frame_bitmap("UIWindow.img/SysOpt/backgrnd") {
+    // Keep the original panel size and join the footer after the last authored row.
+    let resolution_header_source = {
+        let mut dialog = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive);
+        if let Some((source_width, source_height, source)) =
+            dialog.frame_bitmap("UIWindow.img/SysOpt/backgrnd")
+        {
         let _ = dialog.frame_rows(
             &source,
             source_width,
@@ -644,16 +800,47 @@ fn render_options_panel(
             "System Options",
             ui_foundation::UiRect::new(7.0, 5.0, 163.0, 12.0),
         );
-    }
-    // Move the baked Mute labels and Scroll Lock badge inward. The blank
-    // pixels to their left wrap around to fill the space along the row edge.
+            Some((source_width, source_height, source))
+        } else {
+            None
+        }
+    };
+    let resolution_label_color = resolution_header_source.as_ref().map_or(
+        [30, 56, 83],
+        |(source_width, _, source)| system_options_text_color(source, *source_width),
+    );
+    // Move the baked Mute labels inward and place the screenshot key at the
+    // left of the resolution controls. Blank pixels wrap to the far end.
     for (x, first_y, end_y, inset) in [
         (SYSTEM_OPTIONS_MUTE_CELL_X, 63, 117, 12),
-        (248, 121, 150, 8),
+        (72, 121, 150, 182),
     ] {
         for row in pixels.chunks_exact_mut(WIDTH * 4).take(end_y).skip(first_y) {
             row[x * 4..SYSTEM_OPTIONS_ROW_RIGHT * 4].rotate_left(inset * 4);
         }
+    }
+    // The existing VIEWING MODE label supplies an exact NX pink header and font.
+    if let Some((source_width, source_height, source)) = resolution_header_source {
+        const HEADER_X: usize = 108;
+        const HEADER_Y: usize = 122;
+        const HEADER_SOURCE_X: usize = 8;
+        const HEADER_SOURCE_Y: usize = 302;
+        const HEADER_WIDTH: usize = 48;
+        const HEADER_HEIGHT: usize = 29;
+        copy_bitmap_rect(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            &source,
+            source_width,
+            source_height,
+            HEADER_SOURCE_X,
+            HEADER_SOURCE_Y,
+            HEADER_WIDTH,
+            HEADER_HEIGHT,
+            HEADER_X,
+            HEADER_Y,
+        );
     }
     let mut dialog = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive);
     let _ = dialog.authored_window(
@@ -726,6 +913,31 @@ fn render_options_panel(
         );
     }
 
+    for (x, label, checked) in [
+        (158, "1024x768", !display_settings.is_widescreen()),
+        (218, "1365x768", display_settings.is_widescreen()),
+    ] {
+        draw_option_checkbox(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            ui_archive,
+            x,
+            121,
+            false,
+            checked,
+        );
+        draw_resolution_bitmap_label(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            ui_archive,
+            label,
+            x + 18,
+            128,
+            resolution_label_color,
+        );
+    }
     // GameOpt owns the social labels. A checkbox replaces its baked ALLOW cell
     // with the current state while leaving every authored label visible.
     let permissions = [

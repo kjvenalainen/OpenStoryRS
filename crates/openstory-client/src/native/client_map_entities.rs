@@ -3606,7 +3606,8 @@ impl ClientApp {
 
         match loaded {
             Ok((path, texture)) => {
-                self.weather_overlay.start(&path, 1024, 768);
+                self.weather_overlay
+                    .start(&path, self.logical_width().round() as u32, 768);
                 self.weather_texture = Some(texture);
                 if !update.message.trim().is_empty() {
                     self.set_scrolling_notice(update.message.trim());
@@ -3641,7 +3642,7 @@ impl ClientApp {
                 self.scrolling_notice = Some(ScrollingNoticeState {
                     texture,
                     width: width as f32,
-                    x: 1024.0,
+                    x: self.logical_width(),
                 });
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();

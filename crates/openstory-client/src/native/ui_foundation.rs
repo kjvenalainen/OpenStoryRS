@@ -67,12 +67,14 @@ impl UiRect {
         )
     }
 
-    pub fn clamped_to_canvas(self) -> Self {
+    pub fn clamped_to_canvas_size(self, canvas_width: f32, canvas_height: f32) -> Self {
+        let canvas_width = canvas_width.max(0.0);
+        let canvas_height = canvas_height.max(0.0);
         let width = self.width.max(0.0).min(LOGICAL_WIDTH);
         let height = self.height.max(0.0).min(LOGICAL_HEIGHT);
         Self::new(
-            self.x.clamp(0.0, LOGICAL_WIDTH - width),
-            self.y.clamp(0.0, LOGICAL_HEIGHT - height),
+            self.x.clamp(0.0, canvas_width - width),
+            self.y.clamp(0.0, canvas_height - height),
             width,
             height,
         )

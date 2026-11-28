@@ -261,6 +261,7 @@ struct ForcedEquipmentStats {
 
 struct MapSceneData {
     map_id: i32,
+    view_width: f32,
     underwater: bool,
     footholds: Option<FootholdTree>,
     spawn: (f64, f64),
@@ -290,10 +291,10 @@ struct MapCameraBounds {
 }
 
 impl MapCameraBounds {
-    fn offset_for(self, world_x: f64, world_y: f64) -> (f32, f32) {
-        let mut x = 512.0 - world_x as f32;
+    fn offset_for(self, world_x: f64, world_y: f64, view_width: f32) -> (f32, f32) {
+        let mut x = view_width * 0.5 - world_x as f32;
         let mut y = GAMEPLAY_CAMERA_CENTER_Y - world_y as f32;
-        let width = 1024.0;
+        let width = view_width;
         let height = GAMEPLAY_VIEW_HEIGHT;
         if self.right - self.left < width {
             x = -self.left;
@@ -884,6 +885,7 @@ fn mob_frames_runtime(
 
 struct MapSceneRuntime {
     map_id: i32,
+    view_width: f32,
     underwater: bool,
     energy: Option<i32>,
     gm_account: bool,
@@ -4631,6 +4633,7 @@ impl MapSceneRuntime {
             .collect();
         let runtime = Self {
             map_id: scene.map_id,
+            view_width: scene.view_width,
             underwater: scene.underwater,
             energy: None,
             gm_account: false,
@@ -4725,10 +4728,10 @@ impl MapSceneRuntime {
     fn update_camera(&mut self) -> (f32, f32) {
         let old = self.camera_offset;
         if let Some(bounds) = self.camera_bounds {
-            self.camera_offset = bounds.offset_for(self.player.x, self.player.y);
+            self.camera_offset = bounds.offset_for(self.player.x, self.player.y, self.view_width);
         } else {
             self.camera_offset = (
-                512.0 - self.player.x as f32,
+                self.view_width * 0.5 - self.player.x as f32,
                 GAMEPLAY_CAMERA_CENTER_Y - self.player.y as f32,
             );
         }
@@ -5419,7 +5422,7 @@ impl MapSceneRuntime {
                     if background.horizontal_tiled {
                         let period = background.tile_width * background.tile_count_x as f32;
                         let left_bound = -background.tile_width;
-                        let right_bound = 1024.0 + background.tile_width;
+                        let right_bound = self.view_width + background.tile_width;
                         if period > 0.0 && rect.x + rect.width <= left_bound {
                             let wraps =
                                 ((left_bound - (rect.x + rect.width)) / period).floor() + 1.0;

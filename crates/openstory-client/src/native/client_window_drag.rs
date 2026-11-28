@@ -38,7 +38,7 @@ impl ClientApp {
                     && let Some((width, height)) = self.quest_helper_texture_size =>
             {
                 (
-                    QUEST_HELPER_PANEL_X,
+                    self.quest_helper_panel_left(),
                     QUEST_HELPER_PANEL_Y,
                     width as f32,
                     height as f32,
@@ -61,7 +61,7 @@ impl ClientApp {
                 STATUS_PANEL_HEIGHT as f32,
             ),
             DialogWindow::Settings if self.show_settings => (
-                SETTINGS_PANEL_X,
+                self.settings_panel_left(),
                 SETTINGS_PANEL_Y,
                 SETTINGS_PANEL_WIDTH as f32,
                 SETTINGS_PANEL_HEIGHT as f32,
@@ -507,7 +507,7 @@ impl ClientApp {
             self.dialog_window_clamp_width(window, base.width),
             base.height,
         )
-        .clamped_to_canvas();
+        .clamped_to_canvas_size(self.logical_width(), self.logical_size().height);
         (position.x - base.x, position.y - base.y)
     }
 
@@ -667,7 +667,7 @@ impl ClientApp {
         let origin_y = cursor.y - drag.grab_y;
         let clamp_width = self.dialog_window_clamp_width(drag.window, base.width);
         let clamped = ui_foundation::UiRect::new(origin_x, origin_y, clamp_width, base.height)
-            .clamped_to_canvas();
+            .clamped_to_canvas_size(self.logical_width(), self.logical_size().height);
         self.dialog_window_offsets
             .insert(drag.window, (clamped.x - base.x, clamped.y - base.y));
         true

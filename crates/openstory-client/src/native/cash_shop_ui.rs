@@ -12,6 +12,7 @@ use openstory_assets::{NodeValue, NxArchive};
 
 const WIDTH: usize = 1024;
 const HEIGHT: usize = 768;
+pub(super) const EDGE_BACKGROUND_BGRA: [u8; 4] = [85, 34, 0, 255];
 const CASH_SHOP_X: usize = 112;
 const CASH_SHOP_Y: usize = 84;
 const CASH_SHOP_WIDTH: usize = 800;

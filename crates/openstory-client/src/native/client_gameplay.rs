@@ -272,7 +272,7 @@ impl ClientApp {
             .iter()
             .enumerate()
             .find_map(|(index, skill_id)| {
-                let left = 1024.0 - 35.0 - 32.0 * index as f32;
+                let left = self.logical_width() - 35.0 - 32.0 * index as f32;
                 (cursor.x >= left
                     && cursor.x < left + 32.0
                     && (BUFF_LIST_Y..BUFF_LIST_Y + 32.0).contains(&cursor.y))
@@ -881,7 +881,7 @@ impl ClientApp {
             Some(minimap::WorldViewport {
                 left: -scene.camera_offset.0,
                 top: -scene.camera_offset.1,
-                width: 1024.0,
+                width: self.logical_width(),
                 height: GAMEPLAY_VIEW_HEIGHT,
             }),
             &markers,

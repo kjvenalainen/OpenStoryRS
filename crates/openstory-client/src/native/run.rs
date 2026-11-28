@@ -223,7 +223,15 @@ pub fn run() -> Result<(), String> {
     }
     if let Some(map_id) = inspect_map {
         let font = load_system_font()?;
-        let scene = load_map_scene(&map_archive, None, map_id, 0, None, &font)?;
+        let scene = load_map_scene(
+            &map_archive,
+            None,
+            map_id,
+            0,
+            None,
+            &font,
+            LogicalSize::LEGACY_1024X768.width,
+        )?;
         let (animation_count, animation_frame_count) = scene
             .map_scene
             .as_ref()

@@ -276,6 +276,8 @@ struct ClientApp {
     settings: AudioSettings,
     settings_original: AudioSettings,
     display_settings: DisplaySettings,
+    display_settings_original: DisplaySettings,
+    active_display_settings: DisplaySettings,
     input_settings: InputSettings,
     input_settings_original: InputSettings,
     gameplay_settings: GameplaySettings,

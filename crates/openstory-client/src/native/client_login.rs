@@ -145,6 +145,7 @@ impl ClientApp {
         let character_archive = self.character_archive.clone();
         let character = self.active_character.clone();
         let font = self.font.clone();
+        let view_width = self.logical_width();
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::Builder::new()
             .name(format!("map-load-{map_id}"))
@@ -157,6 +158,7 @@ impl ClientApp {
                     portal,
                     character.as_ref(),
                     &font,
+                    view_width,
                 );
                 let _ = sender.send((map_id, portal, music_path, scene));
             });
@@ -630,6 +632,7 @@ impl ClientApp {
         let map_archive = self.map_archive.clone();
         let character_archive = self.character_archive.clone();
         let font = self.font.clone();
+        let view_width = self.logical_width();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -650,6 +653,7 @@ impl ClientApp {
                         portal_id,
                         Some(&character),
                         &font,
+                        view_width,
                     ) else {
                         continue;
                     };

@@ -5,6 +5,7 @@ fn load_map_scene(
     portal_id: u8,
     character: Option<&openstory_protocol::CharacterInfo>,
     font: &fontdue::Font,
+    view_width: f32,
 ) -> Result<LoginSceneAssets, String> {
     if map_id < 0 {
         return Err(format!("unsupported special map id {map_id}"));
@@ -38,8 +39,8 @@ fn load_map_scene(
         .unwrap_or(spawn.1);
     let camera_bounds = map_camera_bounds(&map, footholds.as_ref());
     let camera_offset = camera_bounds.map_or(
-        (512.0 - spawn.0, GAMEPLAY_CAMERA_CENTER_Y - spawn_y),
-        |bounds| bounds.offset_for(f64::from(spawn.0), f64::from(spawn_y)),
+        (view_width * 0.5 - spawn.0, GAMEPLAY_CAMERA_CENTER_Y - spawn_y),
+        |bounds| bounds.offset_for(f64::from(spawn.0), f64::from(spawn_y), view_width),
     );
     let camera_x = camera_offset.0;
     let camera_y = camera_offset.1;
@@ -64,6 +65,7 @@ fn load_map_scene(
                 entry,
                 camera_x,
                 camera_y,
+                view_width,
                 &mut cache,
                 &mut map_art_animations,
             )?;
@@ -150,6 +152,7 @@ fn load_map_scene(
                 entry,
                 camera_x,
                 camera_y,
+                view_width,
                 &mut cache,
                 &mut map_art_animations,
             )?;
@@ -177,6 +180,7 @@ fn load_map_scene(
                 &entry,
                 camera_x,
                 camera_y,
+                view_width,
                 &mut cache,
                 &mut map_art_animations,
             )?;
@@ -223,6 +227,7 @@ fn load_map_scene(
         actions: Vec::new(),
         map_scene: Some(MapSceneData {
             map_id,
+            view_width,
             underwater,
             footholds,
             spawn: (f64::from(spawn.0), f64::from(spawn_y)),
@@ -343,11 +348,12 @@ fn map_background_tile_counts(
     tile_height: f32,
     first_x: f32,
     first_y: f32,
+    view_width: f32,
 ) -> (usize, usize) {
     let horizontal = matches!(kind, 1 | 3 | 4 | 6);
     let vertical = matches!(kind, 2 | 3 | 5 | 7);
     let count_x = if horizontal {
-        (((1024.0 - first_x) / tile_width.max(1.0)).ceil() as usize + 2).clamp(1, 32)
+        (((view_width - first_x) / tile_width.max(1.0)).ceil() as usize + 2).clamp(1, 32)
     } else {
         1
     };

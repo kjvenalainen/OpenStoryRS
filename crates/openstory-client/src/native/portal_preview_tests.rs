@@ -50,7 +50,16 @@ fn check_portal(map_id: i32, anchor: (f64, f64), floor_y: f64, destination: i32)
     let characters = archive("Character.nx");
     let ui = archive("UI.nx");
     let font = load_system_font().unwrap();
-    let mut assets = load_map_scene(&maps, None, map_id, 0, None, &font).unwrap();
+    let mut assets = load_map_scene(
+        &maps,
+        None,
+        map_id,
+        0,
+        None,
+        &font,
+        LogicalSize::LEGACY_1024X768.width,
+    )
+    .unwrap();
     let data = assets.map_scene.take().unwrap();
     let mut draws = assets
         .sprites
@@ -249,7 +258,16 @@ fn orbis_boat_cabin_ladder_exits_are_touch_portals() {
     let font = load_system_font().unwrap();
     for (map_id, destination) in [(200_090_001, 200_090_000), (200_090_011, 200_090_010)] {
         for (name, ladder_x) in [("out00", -291), ("out01", 61)] {
-            let mut assets = load_map_scene(&maps, None, map_id, 0, None, &font).unwrap();
+            let mut assets = load_map_scene(
+                &maps,
+                None,
+                map_id,
+                0,
+                None,
+                &font,
+                LogicalSize::LEGACY_1024X768.width,
+            )
+            .unwrap();
             let data = assets.map_scene.take().unwrap();
             let mut draws = assets
                 .sprites

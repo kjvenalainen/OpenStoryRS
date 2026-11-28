@@ -362,7 +362,7 @@ impl ClientApp {
                     .iter()
                     .enumerate()
                     .find(|(index, _)| {
-                        let x = 1024.0 - 35.0 - 32.0 * *index as f32;
+                        let x = self.logical_width() - 35.0 - 32.0 * *index as f32;
                         (x..x + 32.0).contains(&cursor.x)
                     })
                     .map(|(_, skill_id)| *skill_id)
