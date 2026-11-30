@@ -34,6 +34,8 @@ struct PrefetchedMapScene {
 
 struct ClientApp {
     window: Option<Arc<Window>>,
+    window_placement: WindowPlacement,
+    window_placement_changed: Option<Instant>,
     renderer: Option<GpuRenderer>,
     next_frame: Instant,
     pending_sprites: Option<Vec<DecodedSprite>>,

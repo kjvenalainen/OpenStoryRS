@@ -214,12 +214,10 @@ impl ClientApp {
             | openstory_protocol::OPCODE_CS_CASH_GACHAPON_RESULT => {
                 match openstory_protocol::parse_server_feedback(packet) {
                     Ok(openstory_protocol::ServerFeedback::WeekEventMessage(mut message)) => {
-                        if !self.update_visited_towns_from_message(&message) {
-                            if !message.starts_with("[MapleTip]") {
-                                message = format!("[Notice] {message}");
-                            }
-                            self.push_chat_line(message, [255, 255, 0]);
+                        if !message.starts_with("[MapleTip]") {
+                            message = format!("[Notice] {message}");
                         }
+                        self.push_chat_line(message, [255, 255, 0]);
                     }
                     Ok(openstory_protocol::ServerFeedback::BlockedMap(code)) => {
                         let message = match code {
@@ -746,9 +744,6 @@ impl ClientApp {
             openstory_protocol::OPCODE_CHAT_RECEIVED => {
                 match openstory_protocol::parse_chat_received(packet) {
                     Ok(chat) => {
-                        if self.update_visited_towns_from_message(&chat.message) {
-                            return;
-                        }
                         let message = self.unfurl_chat_mob_references(&chat.message);
                         let name = self
                             .active_character
@@ -3009,18 +3004,6 @@ impl ClientApp {
     fn apply_server_message(&mut self, message: openstory_protocol::ServerMessage) {
         use openstory_protocol::{ServerMessage as Message, ServerMessageStyle as Style};
 
-        let is_visited_town_reply = match &message {
-            Message::Notice { message, .. }
-            | Message::ChatLine { message, .. }
-            | Message::ScrollNotice { message } => self.update_visited_towns_from_message(message),
-            Message::NpcBroadcast { .. }
-            | Message::ItemMegaphone { .. }
-            | Message::TripleMegaphone { .. } => false,
-        };
-        if is_visited_town_reply {
-            return;
-        }
-
         match message {
             Message::Notice { message, popup } => {
                 if popup {
@@ -3034,6 +3017,9 @@ impl ClientApp {
                 self.push_chat_line(format!("[Notice] {message}"), color);
             }
             Message::ChatLine { message, style } => {
+                if style == Style::Pink && self.update_visited_towns_from_message(&message) {
+                    return;
+                }
                 let color = match style {
                     Style::Yellow => [255, 222, 112],
                     Style::Megaphone => [135, 195, 255],

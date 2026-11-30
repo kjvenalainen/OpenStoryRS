@@ -1518,14 +1518,14 @@ impl ClientApp {
 
     pub(super) fn focus_at(&mut self, point: Point) -> bool {
         let account = SpriteRect {
-            x: FIELD_X,
+            x: FIELD_X + self.login_scene_offset_x(),
             y: ACCOUNT_Y,
             width: FIELD_WIDTH as f32,
             height: 24.0,
             blend_mode: BlendMode::Alpha,
         };
         let password = SpriteRect {
-            x: FIELD_X,
+            x: FIELD_X + self.login_scene_offset_x(),
             y: PASSWORD_Y,
             width: FIELD_WIDTH as f32,
             height: 24.0,

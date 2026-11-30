@@ -376,13 +376,31 @@ fn draw_family_nx_background(
 }
 
 const GUILD_VISIBLE_ROWS: usize = 10;
+const GUILD_CLOSE: ui_foundation::UiRect = ui_dialog::inventory_close(GUILD_PANEL_WIDTH as f32);
+const GUILD_CREATE: ui_foundation::UiRect = ui_foundation::UiRect::new(16.0, 104.0, 110.0, 18.0);
+const GUILD_EDIT_RANKS: ui_foundation::UiRect = ui_foundation::UiRect::new(158.0, 60.0, 72.0, 18.0);
+const GUILD_EDIT_EMBLEM: ui_foundation::UiRect =
+    ui_foundation::UiRect::new(236.0, 60.0, 72.0, 18.0);
+const GUILD_EDITOR_BUTTONS: [ui_foundation::UiRect; 2] = ui_dialog::right_aligned_footer(
+    GUILD_PANEL_WIDTH as f32 - 8.0,
+    GUILD_PANEL_HEIGHT as f32,
+    [64.0, 64.0],
+);
+const GUILD_ROSTER_TOP: i32 = 140;
+const GUILD_ROSTER_HEIGHT: usize = 240;
 
 fn guild_scrollbar_position(x: f32, y: f32, count: usize, offset: usize) -> Option<usize> {
-    if !(306.0..318.0).contains(&x) || !(92.0..332.0).contains(&y) { return None; }
+    if !(302.0..317.0).contains(&x) || !(140.0..380.0).contains(&y) {
+        return None;
+    }
     let maximum = count.saturating_sub(GUILD_VISIBLE_ROWS);
-    let next = if y < 104.0 { offset.saturating_sub(1) }
-        else if y >= 320.0 { offset.saturating_add(1) }
-        else { (((y - 110.0) / 204.0).clamp(0.0, 1.0) * maximum as f32).round() as usize };
+    let next = if y < 153.0 {
+        offset.saturating_sub(1)
+    } else if y >= 367.0 {
+        offset.saturating_add(1)
+    } else {
+        (((y - 172.0) / 189.0).clamp(0.0, 1.0) * maximum as f32).round() as usize
+    };
     Some(next.min(maximum))
 }
 
@@ -392,12 +410,72 @@ mod guild_roster_layout_tests {
 
     #[test]
     fn scrollbar_exposes_every_member_without_entering_the_footer() {
-        assert_eq!(guild_scrollbar_position(306.0, 92.0, 12, 0), Some(0));
-        assert_eq!(guild_scrollbar_position(306.0, 331.0, 12, 0), Some(1));
-        assert_eq!(guild_scrollbar_position(306.0, 314.0, 12, 0), Some(2));
-        assert_eq!(guild_scrollbar_position(306.0, 332.0, 12, 0), None);
-        assert!(92 + (GUILD_VISIBLE_ROWS - 1) * 24 + 23 < 344);
+        assert_eq!(guild_scrollbar_position(306.0, 140.0, 12, 0), Some(0));
+        assert_eq!(guild_scrollbar_position(306.0, 379.0, 12, 0), Some(1));
+        assert_eq!(guild_scrollbar_position(306.0, 361.0, 12, 0), Some(2));
+        assert_eq!(guild_scrollbar_position(306.0, 380.0, 12, 0), None);
+        assert!(GUILD_ROSTER_TOP + (GUILD_VISIBLE_ROWS as i32 - 1) * 24 + 23 < 390);
+        assert!(!GUILD_CLOSE.contains(GUILD_EDIT_EMBLEM.x, GUILD_EDIT_EMBLEM.y));
     }
+}
+
+fn guild_field(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    bounds: ui_foundation::UiRect,
+    focused: bool,
+) {
+    let (x, y, w, h) = (
+        bounds.x as usize,
+        bounds.y as usize,
+        bounds.width as usize,
+        bounds.height as usize,
+    );
+    fill_dialogue_rect(
+        pixels,
+        width,
+        height,
+        x,
+        y,
+        w,
+        h,
+        if focused {
+            [178, 137, 85, 255]
+        } else {
+            [204, 195, 181, 255]
+        },
+    );
+    fill_dialogue_rect(
+        pixels,
+        width,
+        height,
+        x + 1,
+        y + 1,
+        w - 2,
+        h - 2,
+        [255, 255, 255, 255],
+    );
+}
+
+fn guild_action(
+    dialog: &mut NxDialog<'_>,
+    font: &fontdue::Font,
+    bounds: ui_foundation::UiRect,
+    label: &str,
+    cancel: bool,
+) {
+    let art = if cancel {
+        "Basic.img/BtNo2"
+    } else {
+        "Basic.img/BtYes2"
+    };
+    let _ = dialog.labeled_button(
+        bounds,
+        ui_dialog::NxButton::new(art, ui_dialog::ButtonState::Normal),
+        font,
+        label,
+    );
 }
 
 fn render_guild_panel(
@@ -411,209 +489,220 @@ fn render_guild_panel(
     background_preview: Option<&Bitmap>,
     mark_preview: Option<&Bitmap>,
 ) -> Vec<u8> {
+    use ui_foundation::{UiRect, UiTextRole, draw_text_role};
     let width = GUILD_PANEL_WIDTH as usize;
     let height = GUILD_PANEL_HEIGHT as usize;
     let mut pixels = vec![0; width * height * 4];
-    draw_family_nx_background(
-        &mut pixels,
-        width,
-        height,
-        ui_archive,
-        "UIWindow.img/UserList/Guild/backgrnd",
-        height as f32 / 304.0,
-    );
-    draw_dialogue_text(
+    let title = match mode {
+        GuildPanelMode::Overview => "Guild",
+        GuildPanelMode::Create { .. } => "Create Guild",
+        GuildPanelMode::RankTitles { .. } => "Guild Ranks",
+        GuildPanelMode::Emblem { .. } => "Guild Emblem",
+    };
+    let _ = NxDialog::new(&mut pixels, width, height, ui_archive).inventory_window(
+        UiRect::new(0.0, 0.0, width as f32, height as f32),
         font,
-        &mut pixels,
-        width,
-        height,
-        "Guild",
-        12,
-        7,
-        15.0,
-        width - 24,
-        18,
-        [80, 65, 42],
+        title,
+        GUILD_CLOSE,
     );
     match mode {
         GuildPanelMode::Create { name, notice } => {
-            draw_dialogue_text(
+            draw_text_role(
                 font,
                 &mut pixels,
                 width,
                 height,
                 "Create a guild",
-                14,
-                56,
-                14.0,
-                width - 28,
-                20,
-                [70, 60, 45],
-            );
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                "Choose a 3–12 letter name. Nearby players will confirm.",
-                14,
-                88,
-                9.0,
-                width - 28,
-                28,
-                [92, 83, 69],
-            );
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                if name.is_empty() { "Guild name" } else { name },
-                24,
-                150,
-                12.0,
-                width - 48,
+                16,
+                38,
+                UiTextRole::Title,
+                width - 32,
                 18,
+                None,
+            );
+            draw_dialogue_text(
+                font,
+                &mut pixels,
+                width,
+                height,
+                "Choose a name using 3–12 English letters. Nearby players will be asked to confirm.",
+                16,
+                62,
+                11.0,
+                width - 32,
+                34,
+                [82, 79, 74],
+            );
+            draw_text_role(
+                font,
+                &mut pixels,
+                width,
+                height,
+                "Guild name",
+                16,
+                116,
+                UiTextRole::Label,
+                200,
+                14,
+                None,
+            );
+            let field = UiRect::new(16.0, 136.0, 290.0, 28.0);
+            guild_field(&mut pixels, width, height, field, true);
+            draw_text_role(
+                font,
+                &mut pixels,
+                width,
+                height,
                 if name.is_empty() {
-                    [120, 112, 98]
+                    "Enter a guild name"
                 } else {
-                    [45, 38, 29]
+                    name
+                },
+                24,
+                143,
+                UiTextRole::Value,
+                272,
+                14,
+                if name.is_empty() {
+                    Some([135, 135, 135])
+                } else {
+                    None
                 },
             );
+            draw_text_role(
+                font,
+                &mut pixels,
+                width,
+                height,
+                &format!("{} / 12", name.len()),
+                264,
+                171,
+                UiTextRole::Small,
+                42,
+                12,
+                Some([110, 108, 104]),
+            );
             if let Some(notice) = notice {
-                draw_dialogue_text(
+                draw_text_role(
                     font,
                     &mut pixels,
                     width,
                     height,
                     notice,
-                    14,
-                    195,
-                    9.0,
-                    width - 28,
-                    36,
-                    [255, 148, 130],
+                    16,
+                    194,
+                    UiTextRole::Small,
+                    width - 32,
+                    28,
+                    Some([150, 35, 35]),
                 );
             }
-            draw_guild_button(
-                font,
-                &mut pixels,
-                ui_archive,
-                width,
-                height,
-                (34, 344, 112, 34),
-                "Create",
-            );
-            draw_guild_button(
-                font,
-                &mut pixels,
-                ui_archive,
-                width,
-                height,
-                (190, 344, 112, 34),
-                "Cancel",
-            );
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                "Enter creates · Esc cancels",
-                14,
-                390,
-                8.0,
-                width - 28,
-                12,
-                [75, 70, 60],
-            );
-            return pixels;
+            let [cancel, create] = GUILD_EDITOR_BUTTONS;
+            let mut dialog = NxDialog::new(&mut pixels, width, height, ui_archive);
+            guild_action(&mut dialog, font, cancel, "Cancel", true);
+            guild_action(&mut dialog, font, create, "Create", false);
         }
         GuildPanelMode::RankTitles {
             titles,
             selected,
             notice,
         } => {
-            draw_dialogue_text(
+            draw_text_role(
                 font,
                 &mut pixels,
                 width,
                 height,
-                "Edit guild rank titles",
-                14,
-                50,
-                13.0,
-                width - 28,
+                "Edit rank titles",
+                16,
+                38,
+                UiTextRole::Title,
+                width - 32,
                 18,
-                [70, 60, 45],
+                None,
+            );
+            draw_text_role(
+                font,
+                &mut pixels,
+                width,
+                height,
+                "Select a title to edit it. Each title can have up to 13 characters.",
+                16,
+                61,
+                UiTextRole::Small,
+                width - 32,
+                25,
+                Some([92, 89, 82]),
             );
             for (index, title) in titles.iter().enumerate() {
                 let y = 88 + index as i32 * 46;
-                draw_dialogue_text(
+                draw_text_role(
                     font,
                     &mut pixels,
                     width,
                     height,
                     &format!("Rank {}", index + 1),
-                    22,
-                    y + 3,
-                    8.0,
+                    18,
+                    y + 10,
+                    UiTextRole::Label,
                     70,
-                    12,
-                    if index == *selected { [20, 104, 174] } else { [92, 83, 69] },
+                    14,
+                    None,
                 );
-                draw_dialogue_text(
+                guild_field(
+                    &mut pixels,
+                    width,
+                    height,
+                    UiRect::new(94.0, y as f32, 212.0, 30.0),
+                    index == *selected,
+                );
+                let value = ui_foundation::ellipsize(font, title, 11.0, 194.0);
+                draw_text_role(
                     font,
                     &mut pixels,
                     width,
                     height,
-                    if title.is_empty() { "(empty)" } else { title },
-                    98,
-                    y + 9,
-                    11.0,
-                    width - 124,
-                    16,
-                    if index == *selected { [20, 104, 174] } else { [45, 38, 29] },
+                    &value,
+                    102,
+                    y + 8,
+                    UiTextRole::Value,
+                    194,
+                    14,
+                    None,
                 );
             }
             if let Some(notice) = notice {
-                draw_dialogue_text(
+                draw_text_role(
                     font,
                     &mut pixels,
                     width,
                     height,
                     notice,
+                    16,
+                    329,
+                    UiTextRole::Small,
+                    width - 32,
+                    26,
+                    Some([150, 35, 35]),
+                );
+            } else {
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    "Tab moves to the next rank.",
+                    16,
+                    330,
+                    UiTextRole::Small,
+                    width - 32,
                     14,
-                    322,
-                    8.0,
-                    width - 28,
-                    14,
-                    [255, 148, 130],
+                    Some([110, 108, 104]),
                 );
             }
-            draw_guild_button(font, &mut pixels, ui_archive, width, height, (34, 350, 112, 34), "Save");
-            draw_guild_button(
-                font,
-                &mut pixels,
-                ui_archive,
-                width,
-                height,
-                (190, 350, 112, 34),
-                "Cancel",
-            );
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                "Click a row or use Tab; type to edit",
-                14,
-                394,
-                8.0,
-                width - 28,
-                12,
-                [75, 70, 60],
-            );
-            return pixels;
+            let [cancel, save] = GUILD_EDITOR_BUTTONS;
+            let mut dialog = NxDialog::new(&mut pixels, width, height, ui_archive);
+            guild_action(&mut dialog, font, cancel, "Cancel", true);
+            guild_action(&mut dialog, font, save, "Save", false);
         }
         GuildPanelMode::Emblem {
             emblem,
@@ -621,18 +710,31 @@ fn render_guild_panel(
             backgrounds,
             marks,
         } => {
-            draw_dialogue_text(
+            draw_text_role(
                 font,
                 &mut pixels,
                 width,
                 height,
                 "Edit guild emblem",
-                14,
-                50,
-                13.0,
-                width - 28,
+                16,
+                38,
+                UiTextRole::Title,
+                width - 32,
                 18,
-                [70, 60, 45],
+                None,
+            );
+            draw_text_role(
+                font,
+                &mut pixels,
+                width,
+                height,
+                "Choose a background and mark.",
+                16,
+                61,
+                UiTextRole::Small,
+                width - 32,
+                14,
+                Some([92, 89, 82]),
             );
             let _ = composite_nx_ui_bitmap(
                 &mut pixels,
@@ -649,27 +751,14 @@ fn render_guild_panel(
             if let Some(bitmap) = mark_preview {
                 draw_guild_bitmap(&mut pixels, width, height, 137, 83, 4, bitmap);
             }
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                &format!("{} / {}", emblem.background, emblem.logo),
-                150,
-                149,
-                8.0,
-                40,
-                12,
-                [40, 35, 30],
-            );
             let fields = [
                 (
                     format!(
                         "Background · {}",
                         backgrounds
                             .iter()
-                            .find(|choice| choice.id == emblem.background)
-                            .map_or("None", |choice| choice.label.as_str())
+                            .find(|c| c.id == emblem.background)
+                            .map_or("None", |c| c.label.as_str())
                     ),
                     emblem.background.to_string(),
                 ),
@@ -682,8 +771,8 @@ fn render_guild_panel(
                         "Mark · {}",
                         marks
                             .iter()
-                            .find(|choice| choice.id == emblem.logo)
-                            .map_or("None", |choice| choice.label.as_str())
+                            .find(|c| c.id == emblem.logo)
+                            .map_or("None", |c| c.label.as_str())
                     ),
                     emblem.logo.to_string(),
                 ),
@@ -691,329 +780,372 @@ fn render_guild_panel(
             ];
             for (index, (label, value)) in fields.iter().enumerate() {
                 let y = 176 + index as i32 * 38;
-                draw_dialogue_text(
+                if index == *selected {
+                    fill_dialogue_rect(
+                        &mut pixels,
+                        width,
+                        height,
+                        15,
+                        y as usize,
+                        292,
+                        30,
+                        [240, 246, 250, 255],
+                    );
+                }
+                let label = ui_foundation::ellipsize(font, label, 11.0, 185.0);
+                draw_text_role(
                     font,
                     &mut pixels,
                     width,
                     height,
-                    label,
-                    22,
+                    &label,
+                    21,
                     y + 8,
-                    9.0,
-                    150,
+                    UiTextRole::Value,
+                    185,
                     14,
-                    if index == *selected { [20, 104, 174] } else { [92, 83, 69] },
+                    None,
                 );
-                draw_guild_button(font, &mut pixels, ui_archive, width, height, (220, y + 3, 28, 24), "−");
-                draw_dialogue_text(
+                let mut dialog = NxDialog::new(&mut pixels, width, height, ui_archive);
+                let _ = dialog.button(
+                    UiRect::new(220.0, y as f32 + 3.0, 28.0, 24.0),
+                    ui_dialog::NxButton::new(
+                        "UIWindow.img/UserList/Guild/GuildRank/BtLeft",
+                        ui_dialog::ButtonState::Normal,
+                    ),
+                );
+                let _ = dialog.button(
+                    UiRect::new(280.0, y as f32 + 3.0, 28.0, 24.0),
+                    ui_dialog::NxButton::new(
+                        "UIWindow.img/UserList/Guild/GuildRank/BtRight",
+                        ui_dialog::ButtonState::Normal,
+                    ),
+                );
+                draw_text_role(
                     font,
                     &mut pixels,
                     width,
                     height,
                     value,
-                    255,
+                    253,
                     y + 8,
-                    10.0,
-                    34,
+                    UiTextRole::Value,
+                    26,
                     14,
-                    if index == *selected { [20, 104, 174] } else { [45, 38, 29] },
+                    None,
                 );
-                draw_guild_button(font, &mut pixels, ui_archive, width, height, (290, y + 3, 28, 24), "+");
             }
-            draw_guild_button(font, &mut pixels, ui_archive, width, height, (34, 350, 112, 34), "Save");
-            draw_guild_button(
-                font,
-                &mut pixels,
-                ui_archive,
-                width,
-                height,
-                (190, 350, 112, 34),
-                "Cancel",
-            );
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                "Choose a field and adjust with ←/→",
-                14,
-                394,
-                8.0,
-                width - 28,
-                12,
-                [75, 70, 60],
-            );
-            return pixels;
+            let [cancel, save] = GUILD_EDITOR_BUTTONS;
+            let mut dialog = NxDialog::new(&mut pixels, width, height, ui_archive);
+            guild_action(&mut dialog, font, cancel, "Cancel", true);
+            guild_action(&mut dialog, font, save, "Save", false);
         }
-        GuildPanelMode::Overview => {}
-    }
-    if let Some(guild) = guild {
-        draw_guild_button(font, &mut pixels, ui_archive, width, height, (128, 5, 80, 21), "Edit");
-        draw_guild_button(
-            font,
-            &mut pixels,
-            ui_archive,
-            width,
-            height,
-            (216, 5, 102, 21),
-            "Emblem",
-        );
-        let online = guild.members.iter().filter(|member| member.online).count();
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            &format!(
-                "{}  ·  {online}/{} online  ·  GP {}",
-                guild.name,
-                guild.members.len(),
-                guild.gp
-            ),
-            12,
-            28,
-            10.0,
-            width - 24,
-            15,
-            [48, 48, 48],
-        );
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            &format!(
-                "Capacity: {}/{}",
-                guild.members.len(),
-                guild.capacity.max(0)
-            ),
-            12,
-            46,
-            10.0,
-            width - 24,
-            15,
-            [72, 68, 60],
-        );
-        if !guild.notice.trim().is_empty() {
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                &format!("Notice: {}", guild.notice),
-                12,
-                64,
-                10.0,
-                width - 24,
-                28,
-                [128, 83, 0],
-            );
-        }
-        let rows = GUILD_VISIBLE_ROWS;
-        let max_scroll = guild.members.len().saturating_sub(rows);
-        if max_scroll > 0 {
-            for (path, y) in [("Basic.img/VScr/enabled/prev0", 92), ("Basic.img/VScr/enabled/next0", 320)] {
-                let _ = composite_nx_ui_bitmap(&mut pixels, width, height, ui_archive, path, 306, y);
-            }
-            let thumb_y = 104 + 204 * scroll.min(max_scroll) / max_scroll;
-            let _ = composite_nx_ui_bitmap(&mut pixels, width, height, ui_archive, "Basic.img/VScr/enabled/thumb0", 306, thumb_y as i32);
-        }
-        for (row, member) in guild
-            .members
-            .iter()
-            .skip(scroll.min(max_scroll))
-            .take(rows)
-            .enumerate()
-        {
-            let y = 92 + row as i32 * 24;
-            let rank_index = member.rank.saturating_sub(1).clamp(0, 4) as usize;
-            let rank = guild.rank_titles[rank_index].as_str();
-            let status = if member.online { "Online" } else { "Offline" };
-            let color = if member.online {
-                [38, 70, 38]
-            } else {
-                [90, 90, 90]
-            };
-            let member_line = ui_foundation::ellipsize(font, &format!("{}  Lv.{}  Job {}", member.name, member.level, member.job), 10.0, (width - 40) as f32);
-            let rank_line = ui_foundation::ellipsize(font, &format!("{rank}  ·  {status}"), 8.0, (width - 50) as f32);
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                &member_line,
-                12,
-                y,
-                10.0,
-                width - 40,
-                14,
-                color,
-            );
-            draw_dialogue_text(
-                font,
-                &mut pixels,
-                width,
-                height,
-                &rank_line,
-                24,
-                y + 11,
-                8.0,
-                width - 50,
-                12,
-                if member.online {
-                    [55, 100, 55]
+        GuildPanelMode::Overview => {
+            if let Some(guild) = guild {
+                let online = guild.members.iter().filter(|member| member.online).count();
+                let name = ui_foundation::ellipsize(font, &guild.name, 13.0, 180.0);
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    &name,
+                    16,
+                    34,
+                    UiTextRole::Title,
+                    180,
+                    18,
+                    None,
+                );
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    &format!("GP {}", guild.gp),
+                    224,
+                    37,
+                    UiTextRole::Small,
+                    80,
+                    14,
+                    Some([92, 89, 82]),
+                );
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    &format!(
+                        "{online} online · {}/{} members",
+                        guild.members.len(),
+                        guild.capacity.max(0)
+                    ),
+                    16,
+                    62,
+                    UiTextRole::Small,
+                    136,
+                    16,
+                    Some([92, 89, 82]),
+                );
+                let mut dialog = NxDialog::new(&mut pixels, width, height, ui_archive);
+                guild_action(&mut dialog, font, GUILD_EDIT_RANKS, "Ranks", false);
+                guild_action(&mut dialog, font, GUILD_EDIT_EMBLEM, "Emblem", false);
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    "Notice",
+                    16,
+                    88,
+                    UiTextRole::Label,
+                    50,
+                    14,
+                    None,
+                );
+                let notice = if guild.notice.trim().is_empty() {
+                    "No guild notice"
                 } else {
-                    [100, 100, 100]
-                },
-            );
-        }
-        if guild.members.is_empty() {
-            draw_dialogue_text(
+                    guild.notice.trim()
+                };
+                let notice = wrap_dialogue_text(
+                    font,
+                    &notice.replace(['\n', '\r'], " "),
+                    11.0,
+                    238,
+                    &EMPTY_NPC_INLINE_ICONS,
+                );
+                let lines: Vec<_> = notice.lines().collect();
+                for (line, text) in lines.iter().take(2).enumerate() {
+                    let text = if line == 1 && lines.len() > 2 {
+                        ui_foundation::ellipsize(font, &format!("{text}…"), 11.0, 238.0)
+                    } else {
+                        (*text).to_owned()
+                    };
+                    draw_text_role(
+                        font,
+                        &mut pixels,
+                        width,
+                        height,
+                        &text,
+                        68,
+                        88 + line as i32 * 12,
+                        UiTextRole::Value,
+                        238,
+                        14,
+                        Some([92, 83, 69]),
+                    );
+                }
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    "Members",
+                    16,
+                    119,
+                    UiTextRole::Label,
+                    180,
+                    14,
+                    None,
+                );
+                let max_scroll = guild.members.len().saturating_sub(GUILD_VISIBLE_ROWS);
+                for (row, member) in guild
+                    .members
+                    .iter()
+                    .skip(scroll.min(max_scroll))
+                    .take(GUILD_VISIBLE_ROWS)
+                    .enumerate()
+                {
+                    let y = GUILD_ROSTER_TOP + row as i32 * 24;
+                    if row % 2 == 0 {
+                        fill_dialogue_rect(
+                            &mut pixels,
+                            width,
+                            height,
+                            12,
+                            y as usize,
+                            288,
+                            24,
+                            [247, 246, 242, 255],
+                        );
+                    }
+                    let rank_index = member.rank.saturating_sub(1).clamp(0, 4) as usize;
+                    let line = ui_foundation::ellipsize(
+                        font,
+                        &format!("{}  Lv.{}  Job {}", member.name, member.level, member.job),
+                        11.0,
+                        270.0,
+                    );
+                    draw_text_role(
+                        font,
+                        &mut pixels,
+                        width,
+                        height,
+                        &line,
+                        16,
+                        y + 1,
+                        UiTextRole::Value,
+                        270,
+                        14,
+                        Some(if member.online {
+                            [38, 70, 38]
+                        } else {
+                            [90, 90, 90]
+                        }),
+                    );
+                    let detail = ui_foundation::ellipsize(
+                        font,
+                        &format!(
+                            "{} · {}",
+                            guild.rank_titles[rank_index],
+                            if member.online { "Online" } else { "Offline" }
+                        ),
+                        9.0,
+                        260.0,
+                    );
+                    draw_text_role(
+                        font,
+                        &mut pixels,
+                        width,
+                        height,
+                        &detail,
+                        20,
+                        y + 13,
+                        UiTextRole::Small,
+                        260,
+                        11,
+                        Some([100, 100, 100]),
+                    );
+                }
+                if guild.members.is_empty() {
+                    draw_text_role(
+                        font,
+                        &mut pixels,
+                        width,
+                        height,
+                        "No guild members were returned.",
+                        16,
+                        147,
+                        UiTextRole::Value,
+                        width - 32,
+                        16,
+                        Some([92, 89, 82]),
+                    );
+                }
+                if max_scroll > 0 {
+                    ui_foundation::draw_scrollbar(
+                        &mut pixels,
+                        width,
+                        height,
+                        ui_archive,
+                        302,
+                        GUILD_ROSTER_TOP,
+                        GUILD_ROSTER_HEIGHT,
+                        ui_foundation::scroll_fraction(
+                            scroll,
+                            guild.members.len(),
+                            GUILD_VISIBLE_ROWS,
+                        ),
+                    );
+                }
+            } else if let Some((leader, guild_name)) = creation_invite {
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    "Guild formation",
+                    16,
+                    40,
+                    UiTextRole::Title,
+                    width - 32,
+                    18,
+                    None,
+                );
+                draw_dialogue_text(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    &format!("{leader} wants to form {guild_name}."),
+                    16,
+                    72,
+                    11.0,
+                    width - 32,
+                    30,
+                    [60, 60, 60],
+                );
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    "Press Y to agree or N to decline.",
+                    16,
+                    110,
+                    UiTextRole::Value,
+                    width - 32,
+                    16,
+                    None,
+                );
+            } else {
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    "You are not in a guild.",
+                    16,
+                    42,
+                    UiTextRole::Title,
+                    width - 32,
+                    18,
+                    None,
+                );
+                draw_text_role(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    "Create a guild to get started.",
+                    16,
+                    70,
+                    UiTextRole::Value,
+                    width - 32,
+                    16,
+                    Some([92, 89, 82]),
+                );
+                guild_action(
+                    &mut NxDialog::new(&mut pixels, width, height, ui_archive),
+                    font,
+                    GUILD_CREATE,
+                    "Create Guild",
+                    false,
+                );
+            }
+            let footer = if let Some((_, inviter)) = invite {
+                format!("{inviter} invited you · Y accept / N decline")
+            } else {
+                "G · /guild for guild commands".to_owned()
+            };
+            let footer = ui_foundation::ellipsize(font, &footer, 9.0, (width - 24) as f32);
+            draw_text_role(
                 font,
                 &mut pixels,
                 width,
                 height,
-                "No guild members were returned.",
+                &footer,
                 12,
-                100,
-                11.0,
+                399,
+                UiTextRole::Small,
                 width - 24,
-                18,
-                [60, 60, 60],
+                12,
+                Some([75, 70, 60]),
             );
         }
-    } else if let Some((leader, guild_name)) = creation_invite {
-        let _ = composite_nx_ui_bitmap_scaled_to(
-            &mut pixels,
-            width,
-            height,
-            ui_archive,
-            "UIWindow.img/UtilDlgEx/line",
-            10,
-            height - 52,
-            width.saturating_sub(20),
-            2,
-        );
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            &format!("{leader} wants to form {guild_name} · Y agree / N decline"),
-            12,
-            height as i32 - 42,
-            8.0,
-            width - 24,
-            14,
-            [128, 83, 0],
-        );
-    } else {
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            "You are not in a guild.",
-            12,
-            48,
-            12.0,
-            width - 24,
-            20,
-            [60, 60, 60],
-        );
-        draw_guild_button(
-            font,
-            &mut pixels,
-            ui_archive,
-            width,
-            height,
-            (90, 104, 156, 34),
-            "Create Guild",
-        );
-    }
-    if let Some((_, inviter)) = invite {
-        let _ = composite_nx_ui_bitmap_scaled_to(
-            &mut pixels,
-            width,
-            height,
-            ui_archive,
-            "UIWindow.img/UtilDlgEx/line",
-            10,
-            height - 52,
-            width.saturating_sub(20),
-            2,
-        );
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            &format!("{inviter} invited you · Y accept / N decline"),
-            12,
-            height as i32 - 42,
-            9.0,
-            width - 24,
-            14,
-            [128, 83, 0],
-        );
-    } else {
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            "G · /guild create, invite, leave, expel, rank, notice",
-            12,
-            height as i32 - 22,
-            9.0,
-            width - 24,
-            13,
-            [80, 74, 62],
-        );
     }
     pixels
-}
-
-fn draw_guild_button(
-    font: &fontdue::Font,
-    pixels: &mut [u8],
-    ui_archive: &NxArchive,
-    width: usize,
-    height: usize,
-    rect: (i32, i32, usize, usize),
-    label: &str,
-) {
-    let (x, y, button_width, button_height) = rect;
-    let path = match label {
-        "Create" => Some("UIWindow.img/UserList/Guild/Make/BtAgree/normal/0"),
-        "Save" => Some("UIWindow.img/UserList/Guild/GuildEdit/BtSave/normal/0"),
-        "Cancel" => Some("UIWindow.img/UserList/Guild/GuildBoard/BtCancel/normal/0"),
-        "Edit" => Some("UIWindow.img/UserList/Guild/GuildGrade/BtModf/normal/0"),
-        "−" => Some("UIWindow.img/UserList/Guild/GuildRank/BtLeft/normal/0"),
-        "+" => Some("UIWindow.img/UserList/Guild/GuildRank/BtRight/normal/0"),
-        _ => None,
-    };
-    if let Some(path) = path {
-        let bounds = ui_foundation::UiRect::new(
-            x as f32, y as f32, button_width as f32, button_height as f32,
-        );
-        let _ = NxDialog::new(pixels, width, height, ui_archive).buttons(&[(path, bounds)]);
-        return;
-    }
-    let text_width = dialogue_text_width(font, label, 9.0);
-    draw_dialogue_text(
-        font,
-        pixels,
-        width,
-        height,
-        label,
-        x + ((button_width as f32 - text_width) / 2.0).max(3.0) as i32,
-        y + ((button_height as i32 - 14) / 2).max(1),
-        9.0,
-        button_width.saturating_sub(8),
-        14,
-        [45, 38, 29],
-    );
 }
 
 fn draw_guild_bitmap(

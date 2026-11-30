@@ -604,6 +604,9 @@ impl ClientApp {
         if skill.level <= 0 || skill.passive {
             return;
         }
+        if teleport_cast_blocked(skill.id, self.map_scene.as_ref()) {
+            return;
+        }
         let now = Instant::now();
         match self.skill_cooldowns.get(&skill.id).copied() {
             Some(cooldown) if cooldown.expires_at > now => {

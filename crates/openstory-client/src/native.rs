@@ -49,7 +49,7 @@ const BUFFSTAT_SPEED: u64 = 0x0000_0080_0000_0000;
 
 use settings::{
     AudioSettings, DisplaySettings, GameplaySettings, InputSettings, LoginPreferences,
-    SocialSettings, apply_mouse_speed, load_quickslot_keys, save as save_settings,
+    SocialSettings, WindowPlacement, apply_mouse_speed, load_quickslot_keys, save as save_settings,
     save_quickslot_keys,
 };
 

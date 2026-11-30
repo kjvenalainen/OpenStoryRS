@@ -129,6 +129,122 @@ fn level_text(
     }
 }
 
+pub(super) fn render_item_buff(
+    font: &fontdue::Font,
+    item_id: i32,
+    item_archive: &NxArchive,
+    character_archive: &NxArchive,
+    string_archive: &NxArchive,
+    remaining: &str,
+) -> (u32, Vec<u8>) {
+    let name = item_name(item_id, string_archive, &mut HashMap::new());
+    let description = item_string_property(item_id, string_archive, "desc")
+        .map(|text| {
+            // Some v83 Monster Book strings store line breaks as bare `n`.
+            let text = if (2_380_000..2_390_000).contains(&item_id) {
+                let mut chars = text.chars().peekable();
+                let mut normalized = String::new();
+                while let Some(ch) = chars.next() {
+                    if ch == 'n'
+                        && chars
+                            .peek()
+                            .is_some_and(|next| *next == '#' || next.is_ascii_uppercase())
+                    {
+                        normalized.push('\n');
+                    } else {
+                        normalized.push(ch);
+                    }
+                }
+                normalized
+            } else {
+                text
+            };
+            plain_text(&text)
+        })
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Description unavailable in local item data.".to_owned());
+    let text = format!("Time remaining: {remaining}\n\n{description}");
+    let width = WIDTH as usize;
+    let text_height =
+        dialogue_text_content_height(font, &text, 11.0, width - 98, &EMPTY_NPC_INLINE_ICONS);
+    let height = (51 + text_height.max(66) + 12).min(748);
+    let mut pixels = vec![0; width * height * 4];
+    fill_dialogue_rect(
+        &mut pixels,
+        width,
+        height,
+        0,
+        0,
+        width,
+        height,
+        [82, 54, 51, 218],
+    );
+    for (x, y, w, h) in [
+        (0, 0, width, 1),
+        (0, 0, 1, height),
+        (width - 1, 0, 1, height),
+        (0, height - 1, width, 1),
+    ] {
+        fill_dialogue_rect(&mut pixels, width, height, x, y, w, h, [230, 225, 228, 255]);
+    }
+    let name = ui_foundation::ellipsize(font, &name, 13.0, (width - 24) as f32);
+    ui_foundation::draw_text_role(
+        font,
+        &mut pixels,
+        width,
+        height,
+        &name,
+        12,
+        9,
+        ui_foundation::UiTextRole::Title,
+        width - 24,
+        19,
+        Some([255, 255, 255]),
+    );
+    fill_dialogue_rect(
+        &mut pixels,
+        width,
+        height,
+        12,
+        52,
+        66,
+        66,
+        [150, 150, 150, 255],
+    );
+    if let Some((w, h, icon)) = inventory_item_icon(
+        item_id,
+        item_archive,
+        character_archive,
+        &mut HashMap::new(),
+    ) {
+        composite_inventory_icon(
+            &mut pixels,
+            width,
+            height,
+            &icon,
+            w as usize,
+            h as usize,
+            13,
+            53,
+            64,
+        );
+    }
+    draw_dialogue_text(
+        font,
+        &mut pixels,
+        width,
+        height,
+        &text,
+        86,
+        51,
+        11.0,
+        width - 98,
+        text_height,
+        [255, 255, 255],
+    );
+    (height as u32, pixels)
+}
+
 pub(super) fn render(
     font: &fontdue::Font,
     skill: &SkillUiEntry,
@@ -436,30 +552,52 @@ impl ClientApp {
         } else {
             None
         };
-        let has_buff_tooltip = buff_skill.is_some();
+        let item_buff = buff_hover
+            .filter(|id| *id < 0 && buff_remaining.is_some())
+            .and_then(i32::checked_abs);
+        let has_buff_tooltip = buff_skill.is_some() || item_buff.is_some();
         let hovered = buff_skill.or(quickslot_skill).or(skillbook_hover);
         let remaining = if has_buff_tooltip {
             buff_remaining
         } else {
             None
         };
-        let key = hovered.as_ref().map(SkillTooltipKey::from_entry);
+        let key = item_buff
+            .map(|id| SkillTooltipKey {
+                id: -id,
+                level: 0,
+                cap: 0,
+            })
+            .or_else(|| hovered.as_ref().map(SkillTooltipKey::from_entry));
         if key == self.skill_tooltip_key && remaining == self.skill_tooltip_remaining {
             return;
         }
         self.skill_tooltip_key = key;
         self.skill_tooltip_remaining = remaining.clone();
         self.skill_tooltip_texture = None;
-        let (Some(skill), Some(renderer)) = (hovered.as_ref(), self.renderer.as_ref()) else {
+        let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
-        let (height, pixels) = render_with_remaining(
-            &self.font,
-            skill,
-            &self.skill_archive,
-            &self.string_archive,
-            remaining.as_deref(),
-        );
+        let (height, pixels) = if let Some(item_id) = item_buff {
+            render_item_buff(
+                &self.font,
+                item_id,
+                &self.item_archive,
+                &self.character_archive,
+                &self.string_archive,
+                remaining.as_deref().unwrap_or("Unlimited"),
+            )
+        } else if let Some(skill) = hovered.as_ref() {
+            render_with_remaining(
+                &self.font,
+                skill,
+                &self.skill_archive,
+                &self.string_archive,
+                remaining.as_deref(),
+            )
+        } else {
+            return;
+        };
         match renderer.upload_bgra(WIDTH, height, &pixels) {
             Ok(texture) => {
                 self.skill_tooltip_texture = Some(texture);

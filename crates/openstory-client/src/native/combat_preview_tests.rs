@@ -4,6 +4,7 @@ fn scene_with_mob() -> MapSceneRuntime {
     let mut scene = MapSceneRuntime::new(
         MapSceneData {
             map_id: 100_000_000,
+            view_width: 1024.0,
             underwater: false,
             footholds: None,
             spawn: (0.0, 0.0),
@@ -98,12 +99,222 @@ fn scene_with_mob() -> MapSceneRuntime {
 }
 
 #[test]
+fn airborne_teleport_reaches_side_platform_without_snapping_to_ground() {
+    let mut scene = scene_with_mob();
+    let segment = |id, x1, y1, x2, y2| Foothold {
+        id,
+        previous: 0,
+        next: 0,
+        layer: 1,
+        x1,
+        y1,
+        x2,
+        y2,
+    };
+    scene.footholds = Some(
+        FootholdTree::new(vec![
+            segment(1, -250, 100, 250, 100),
+            segment(2, 40, -60, 80, -60),
+        ])
+        .unwrap(),
+    );
+    scene.player.x = 0.0;
+    scene.player.y = -100.0;
+    scene.player.on_ground = false;
+    scene.player.vertical_speed = 2.5;
+    assert!(scene.apply_use_movement(2_101_002, 80, false, true, false, false));
+    assert_eq!((scene.player.x, scene.player.y), (80.0, -100.0));
+    assert_eq!(scene.player.vertical_speed, 2.5);
+    assert!(!scene.player.on_ground);
+    assert_eq!(scene.player.ground_below, -60.0);
+    for _ in 0..30 {
+        PhysicsEngine.move_body(scene.footholds.as_ref().unwrap(), &mut scene.player);
+        if scene.player.on_ground {
+            break;
+        }
+    }
+    assert!(scene.player.on_ground);
+    assert_eq!(scene.player.foothold_id, 2);
+}
+
+#[test]
+fn airborne_teleport_covers_full_range_regardless_of_camera_offset() {
+    for camera_offset in [(0.0, 0.0), (350.0, -200.0)] {
+        let mut scene = scene_with_mob();
+        let floor = |id, x1, x2, y| Foothold {
+            id,
+            previous: 0,
+            next: 0,
+            layer: 1,
+            x1,
+            y1: y,
+            x2,
+            y2: y,
+        };
+        scene.footholds =
+            Some(FootholdTree::new(vec![floor(1, -250, 250, 100), floor(2, 40, 80, -60)]).unwrap());
+        scene.player.x = 0.0;
+        scene.player.y = -100.0;
+        scene.player.on_ground = false;
+        scene.camera_offset = camera_offset;
+
+        assert!(scene.apply_use_movement(2_101_002, 130, false, true, false, false));
+        assert_eq!((scene.player.x, scene.player.y), (130.0, -100.0));
+        assert_eq!(scene.player.ground_below, 100.0);
+    }
+}
+
+#[test]
+fn teleport_from_rope_checks_walls_at_player_height() {
+    let mut scene = scene_with_mob();
+    scene.footholds = Some(
+        FootholdTree::new(vec![
+            Foothold {
+                id: 1,
+                previous: 0,
+                next: 0,
+                layer: 1,
+                x1: -250,
+                y1: 100,
+                x2: 250,
+                y2: 100,
+            },
+            Foothold {
+                id: 2,
+                previous: 0,
+                next: 0,
+                layer: 1,
+                x1: 60,
+                y1: -150,
+                x2: 60,
+                y2: -80,
+            },
+        ])
+        .unwrap(),
+    );
+    let rope = MapLadder {
+        x: 0,
+        y1: -200,
+        y2: 0,
+        is_ladder: false,
+    };
+    scene.local_ladder = Some(rope);
+    scene.player.x = 0.0;
+    scene.player.y = -100.0;
+    scene.player.on_ground = true;
+    scene.player.mode = PhysicsMode::Fixated;
+
+    assert!(scene.apply_use_movement(2_101_002, 130, false, true, false, false));
+    assert_eq!((scene.player.x, scene.player.y), (59.0, -100.0));
+    assert!(!scene.player.on_ground);
+    assert_eq!(scene.player.mode, PhysicsMode::Normal);
+    assert!(scene.local_ladder.is_none());
+    assert_eq!(scene.cooldown_ladder, Some(rope));
+}
+
+#[test]
+fn grounded_teleport_covers_full_range_with_fixed_or_following_camera() {
+    for (start_x, right) in [(100.0, true), (100.0, false), (700.0, true), (700.0, false)] {
+        let mut scene = scene_with_mob();
+        scene.footholds = Some(
+            FootholdTree::new(vec![Foothold {
+                id: 1,
+                previous: 0,
+                next: 0,
+                layer: 1,
+                x1: -1000,
+                y1: 0,
+                x2: 2000,
+                y2: 0,
+            }])
+            .unwrap(),
+        );
+        scene.camera_bounds = Some(MapCameraBounds {
+            left: 0.0,
+            right: 2000.0,
+            top: -500.0,
+            bottom: 500.0,
+        });
+        scene.player.x = start_x;
+        scene.player.y = 0.0;
+        scene.player.foothold_id = 1;
+        scene.player.on_ground = true;
+        scene.update_camera();
+
+        assert!(scene.apply_use_movement(2_101_002, 130, !right, right, false, false));
+        assert_eq!(scene.player.x, start_x + if right { 130.0 } else { -130.0 });
+        assert_eq!(scene.player.foothold_id, 1);
+        assert!(scene.player.on_ground);
+    }
+}
+
+#[test]
+fn grounded_teleport_stays_on_the_level_floor_under_stairs() {
+    let mut scene = scene_with_mob();
+    let segment = |id, x1, y1, x2, y2| Foothold {
+        id,
+        previous: 0,
+        next: 0,
+        layer: 1,
+        x1,
+        y1,
+        x2,
+        y2,
+    };
+    scene.footholds = Some(
+        FootholdTree::new(vec![
+            segment(1, -250, 0, 250, 0),
+            segment(2, 0, -3, 170, -30),
+        ])
+        .unwrap(),
+    );
+    scene.player.x = 0.0;
+    scene.player.y = -1.0;
+    scene.player.on_ground = true;
+    scene.player.foothold_id = 1;
+    assert!(scene.apply_use_movement(2_101_002, 130, false, true, false, false));
+    assert_eq!((scene.player.x, scene.player.y), (130.0, -1.0));
+    assert_eq!(scene.player.foothold_id, 1);
+}
+
+#[test]
+fn teleport_cast_is_blocked_until_the_movement_cooldown_expires() {
+    let mut scene = scene_with_mob();
+    let floor = Foothold {
+        id: 1,
+        previous: 0,
+        next: 0,
+        layer: 1,
+        x1: -250,
+        y1: 0,
+        x2: 250,
+        y2: 0,
+    };
+    scene.footholds = Some(FootholdTree::new(vec![floor]).unwrap());
+    scene.player.x = 0.0;
+    scene.player.y = -1.0;
+    scene.player.on_ground = true;
+    assert!(!teleport_cast_blocked(2_101_002, Some(&scene)));
+    assert!(scene.apply_use_movement(2_101_002, 100, false, true, false, false));
+    for skill_id in [2_101_002, 2_201_002, 2_301_001, 9_001_002, 9_101_002] {
+        assert!(teleport_cast_blocked(skill_id, Some(&scene)));
+    }
+    assert!(!teleport_cast_blocked(2_201_005, Some(&scene)));
+    scene.advance_portals(false, false, 43);
+    assert!(teleport_cast_blocked(2_101_002, Some(&scene)));
+    scene.advance_portals(false, false, 1);
+    assert!(!teleport_cast_blocked(2_101_002, Some(&scene)));
+    assert!(scene.apply_use_movement(2_101_002, 100, false, true, false, false));
+}
+
+#[test]
 fn controller_refresh_preserves_pending_first_hit() {
     let mut scene = scene_with_mob();
     scene.schedule_mob_attack_impact(
         1,
         Arc::new(Vec::new()),
         false,
+        None,
         Some((
             openstory_protocol::MobDamage {
                 object_id: 1,
@@ -154,7 +365,96 @@ fn ranged_skill_bonuses_extend_the_far_edge_of_the_attack_box() {
 }
 
 #[test]
-fn server_kill_is_applied_immediately_while_hit_effects_remain_timed() {
+fn thunder_bolt_doubles_horizontal_range_and_expands_height_around_its_center() {
+    let original = [-170, 170, -70, 70];
+    let range = adjust_skill_attack_range(2_201_005, original);
+    assert_eq!(range, [-340, 340, -131, 79]);
+    assert_eq!(
+        attack_horizontal_bounds(100.0, true, range, 1.0, 0),
+        (-240.0, 440.0)
+    );
+    assert_eq!(
+        attack_horizontal_bounds(100.0, false, range, 1.0, 0),
+        (-240.0, 440.0)
+    );
+    assert_eq!(
+        adjust_skill_attack_range(2_101_005, original),
+        [-170, 170, -96, 44]
+    );
+
+    let mut scene = scene_with_mob();
+    for facing_right in [false, true] {
+        scene.facing_right = facing_right;
+        for x in [-300.0, 300.0] {
+            scene.mobs.get_mut(&1).unwrap().x = x;
+            assert!(
+                scene
+                    .nearest_attack_targets(1, original, 1.0, 0, false)
+                    .is_empty()
+            );
+            assert_eq!(
+                scene.nearest_attack_targets(1, range, 1.0, 0, false).len(),
+                1
+            );
+        }
+        scene.mobs.get_mut(&1).unwrap().x = 380.0;
+        assert!(
+            scene
+                .nearest_attack_targets(1, range, 1.0, 0, false)
+                .is_empty()
+        );
+    }
+    scene.mobs.get_mut(&1).unwrap().x = 100.0;
+    for y in [-120.0, 110.0] {
+        scene.mobs.get_mut(&1).unwrap().y = y;
+        assert_eq!(
+            scene.nearest_attack_targets(1, range, 1.0, 0, false).len(),
+            1
+        );
+    }
+    for y in [-140.0, 130.0] {
+        scene.mobs.get_mut(&1).unwrap().y = y;
+        assert!(
+            scene
+                .nearest_attack_targets(1, range, 1.0, 0, false)
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn mage_skill_ranges_cover_enemies_above_without_double_shifting_magic_claw() {
+    let original = [-170, 170, -70, 70];
+    for skill_id in [
+        2_001_005, 2_101_004, 2_201_005, 2_301_002, 12_101_003, 22_101_003,
+    ] {
+        let range = adjust_skill_attack_range(skill_id, original);
+        assert_eq!(
+            (range[2], range[3]),
+            if skill_id == 2_201_005 {
+                (-131, 79)
+            } else {
+                (-96, 44)
+            }
+        );
+        let mut scene = scene_with_mob();
+        scene.mobs.get_mut(&1).unwrap().y = -85.0;
+        assert!(
+            scene
+                .nearest_attack_targets(1, original, 1.0, 0, false)
+                .is_empty()
+        );
+        assert_eq!(
+            scene.nearest_attack_targets(1, range, 1.0, 0, false).len(),
+            1
+        );
+    }
+    assert_eq!(adjust_skill_attack_range(1_001_004, original), original);
+    assert_eq!(adjust_skill_attack_range(0, original), original);
+}
+
+#[test]
+fn server_kill_waits_for_pending_hit_before_death_or_removal() {
     let flight = projectile_flight_duration(0.0, 400.0, 6);
     assert!(flight > Duration::from_millis(400));
     assert!(flight < Duration::from_secs(2));
@@ -164,6 +464,7 @@ fn server_kill_is_applied_immediately_while_hit_effects_remain_timed() {
         1,
         Arc::new(Vec::new()),
         false,
+        None,
         Some((
             openstory_protocol::MobDamage {
                 object_id: 1,
@@ -176,9 +477,10 @@ fn server_kill_is_applied_immediately_while_hit_effects_remain_timed() {
         Duration::from_millis(80),
     );
     scene.kill_mob(1, 1);
-    assert!(scene.mobs[&1].dying);
+    assert!(!scene.mobs[&1].dying);
     scene.advance_mobs(9);
-    assert!(scene.mobs[&1].dying);
+    assert!(!scene.mobs[&1].dying);
+    assert!(scene.damage_numbers.is_empty());
     scene.advance_mobs(1);
     assert!(scene.mobs[&1].dying);
     assert_eq!(scene.damage_numbers.len(), 1);
@@ -188,6 +490,7 @@ fn server_kill_is_applied_immediately_while_hit_effects_remain_timed() {
         1,
         Arc::new(Vec::new()),
         false,
+        None,
         Some((
             openstory_protocol::MobDamage {
                 object_id: 1,
@@ -200,12 +503,17 @@ fn server_kill_is_applied_immediately_while_hit_effects_remain_timed() {
         Duration::from_millis(80),
     );
     scene.kill_mob(1, 0);
-    assert!(!scene.mobs.contains_key(&1));
+    assert!(scene.mobs.contains_key(&1));
     scene.advance_mobs(9);
-    assert!(!scene.mobs.contains_key(&1));
+    assert!(scene.mobs.contains_key(&1));
     assert!(scene.damage_numbers.is_empty());
     scene.advance_mobs(1);
+    assert!(!scene.mobs.contains_key(&1));
     assert_eq!(scene.damage_numbers.len(), 1);
+
+    let mut scene = scene_with_mob();
+    scene.kill_mob(1, 0);
+    assert!(!scene.mobs.contains_key(&1));
 }
 
 #[test]
@@ -242,6 +550,51 @@ fn mob_hit_reaction_uses_push_threshold_and_attack_direction() {
 }
 
 #[test]
+fn mob_knockback_uses_attacker_position_for_immediate_and_delayed_hits() {
+    for (attacker_x, effect_flip, delay, expected_left) in [
+        (0.0, true, Duration::ZERO, false),
+        (200.0, false, Duration::from_millis(8), true),
+    ] {
+        let mut scene = scene_with_mob();
+        let mob = scene.mobs.get_mut(&1).unwrap();
+        mob.control_mode = 1;
+        mob.traits.can_move = true;
+        mob.server_flip = !expected_left;
+        mob.animations.insert(
+            MobMotion::Hit,
+            vec![MobFrameRuntime {
+                delay: Duration::from_millis(100),
+                head_offset: None,
+                sprites: Vec::new(),
+            }],
+        );
+        scene.schedule_mob_attack_impact(
+            1,
+            Arc::new(Vec::new()),
+            effect_flip,
+            Some(attacker_x),
+            Some((
+                openstory_protocol::MobDamage {
+                    object_id: 1,
+                    damage: 50,
+                },
+                false,
+                0.0,
+            )),
+            false,
+            delay,
+        );
+        // A delayed hit retains the attacker's position at the time of attack.
+        scene.player.x = 1000.0;
+        if !delay.is_zero() {
+            scene.advance_mobs(1);
+        }
+        assert_eq!(scene.mobs[&1].server_flip, expected_left);
+        assert_eq!(scene.mobs[&1].motion, MobMotion::Hit);
+    }
+}
+
+#[test]
 fn delayed_damage_survives_mob_removal_and_expires() {
     let mut scene = scene_with_mob();
     for (damage, critical, stack_offset) in [(123, false, 0.0), (456, true, 30.0), (0, false, 66.0)]
@@ -250,6 +603,7 @@ fn delayed_damage_survives_mob_removal_and_expires() {
             1,
             Arc::new(Vec::new()),
             false,
+            None,
             Some((
                 openstory_protocol::MobDamage {
                     object_id: 1,
@@ -322,6 +676,7 @@ fn delayed_projectile_hit_is_canceled_after_target_removal() {
         1,
         Arc::new(Vec::new()),
         false,
+        None,
         Some((
             openstory_protocol::MobDamage {
                 object_id: 1,
@@ -466,6 +821,7 @@ fn render_combat_damage_preview() {
             1,
             Arc::new(Vec::new()),
             false,
+            None,
             Some((
                 openstory_protocol::MobDamage {
                     object_id: 1,

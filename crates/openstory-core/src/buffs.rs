@@ -163,23 +163,38 @@ mod tests {
     }
 
     #[test]
-    fn applying_same_key_replaces_value_and_expiry() {
+    fn applying_same_source_replaces_value_and_expiry() {
         let start = Instant::now();
         let second = start + Duration::from_millis(20);
         let mut buffs = CharacterBuffs::default();
         let key = key(BuffGroup::First, 0x04);
 
         assert_eq!(buffs.apply(key, 3, 10, 100, start), None);
-        let replaced = buffs.apply(key, 7, 11, 200, second).unwrap();
+        let replaced = buffs.apply(key, 7, 10, 200, second).unwrap();
 
         assert_eq!(buffs.len(), 1);
         assert_eq!(replaced.value, 3);
         assert_eq!(buffs.value(&key, second), 7);
-        assert_eq!(buffs.get(&key).unwrap().skill_id, 11);
+        assert_eq!(buffs.get(&key).unwrap().skill_id, 10);
         assert_eq!(
             buffs.get(&key).unwrap().expires_at,
             Some(second + Duration::from_millis(200))
         );
+    }
+
+    #[test]
+    fn different_sources_stack_and_expire_independently() {
+        let start = Instant::now();
+        let mut buffs = CharacterBuffs::default();
+        let key = key(BuffGroup::First, 0x04);
+        assert_eq!(buffs.apply(key, 3, 10, 100, start), None);
+        assert_eq!(buffs.apply(key, 7, 11, 200, start), None);
+        assert_eq!(buffs.len(), 2);
+        assert_eq!(buffs.value(&key, start), 10);
+        assert_eq!(buffs.expire(start + Duration::from_millis(100)), 1);
+        assert_eq!(buffs.value(&key, start + Duration::from_millis(100)), 7);
+        assert_eq!(buffs.cancel_skill(11), 1);
+        assert!(buffs.is_empty());
     }
 
     #[test]

@@ -1994,10 +1994,18 @@ impl ClientApp {
         cursor: Point,
     ) -> Option<cash_shop_ui::HitAction> {
         self.cash_shop.as_ref()?;
-        cash_shop_ui::hit_test(&self.cash_shop_hit_regions, cursor.x, cursor.y)
+        cash_shop_ui::hit_test(
+            &self.cash_shop_hit_regions,
+            cash_shop_ui::local_x(cursor.x, self.logical_width()),
+            cursor.y,
+        )
     }
 
     pub(super) fn scroll_cash_shop_inventory(&mut self, cursor: Point, amount: f32) -> bool {
+        let cursor = Point {
+            x: cash_shop_ui::local_x(cursor.x, self.logical_width()),
+            y: cursor.y,
+        };
         let locker_area = cash_shop_ui::Rect {
             x: 0.0,
             y: 340.0 * 1.28,
@@ -3937,7 +3945,6 @@ impl ClientApp {
                 self.monster_book.page = 0;
                 self.monster_book.category = None;
                 self.monster_book.clear_selected_card();
-                self.monster_book.drop_scroll = 0;
                 self.monster_book.search_open = false;
                 self.monster_book.search_query.clear();
                 self.monster_book.search_notice = None;

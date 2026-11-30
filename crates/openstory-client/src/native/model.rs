@@ -310,7 +310,7 @@ impl MapCameraBounds {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MapLadder {
     x: i16,
     y1: i16,
@@ -318,7 +318,35 @@ struct MapLadder {
     is_ladder: bool,
 }
 
+fn find_climbable_ladder(
+    ladders: &[MapLadder],
+    x: i16,
+    y: i16,
+    upwards: bool,
+    blocked: Option<MapLadder>,
+) -> Option<MapLadder> {
+    ladders
+        .iter()
+        .copied()
+        .filter(|ladder| Some(*ladder) != blocked && ladder.in_range(x, y, upwards))
+        .min_by_key(|ladder| (i32::from(ladder.x) - i32::from(x)).abs())
+}
+
 impl MapLadder {
+    fn stop_at_unsupported_top(self, tree: &FootholdTree, body: &mut PhysicsBody) {
+        if body.vertical_speed >= 0.0 || body.y > f64::from(self.y1) {
+            return;
+        }
+        let top = f64::from(self.y1);
+        let has_platform = tree
+            .find_below(f64::from(self.x), top - 5.0)
+            .is_some_and(|(_, y)| y <= top + 5.0);
+        if !has_platform {
+            body.y = top;
+            body.vertical_speed = 0.0;
+        }
+    }
+
     fn in_range(self, x: i16, y: i16, upwards: bool) -> bool {
         let vertical = if upwards {
             y.saturating_sub(5)
@@ -899,6 +927,7 @@ struct MapSceneRuntime {
     map_ladders: Vec<MapLadder>,
     local_ladder: Option<MapLadder>,
     climb_cooldown: u8,
+    cooldown_ladder: Option<MapLadder>,
     player: PhysicsBody,
     world_draw_indices: Vec<usize>,
     map_backgrounds: Vec<MapBackgroundRuntime>,
@@ -1088,6 +1117,7 @@ struct PendingMobAttackImpact {
     cancel_if_target_missing: bool,
     hit_effects: Arc<Vec<SkillHitEffectAnimation>>,
     hit_effect_flip: bool,
+    knockback_left: bool,
     hit_damage: Option<i32>,
     damage: Option<MobDamageNumber>,
 }
@@ -4647,6 +4677,7 @@ impl MapSceneRuntime {
             map_ladders: scene.ladders,
             local_ladder: None,
             climb_cooldown: 0,
+            cooldown_ladder: None,
             player: PhysicsBody::new(scene.spawn.0, scene.spawn.1),
             world_draw_indices: scene.world_draw_indices,
             map_backgrounds,
@@ -4740,6 +4771,9 @@ impl MapSceneRuntime {
 
     fn advance_climb_cooldown(&mut self, updates: u8) {
         self.climb_cooldown = self.climb_cooldown.saturating_sub(updates);
+        if self.climb_cooldown == 0 {
+            self.cooldown_ladder = None;
+        }
     }
 
     pub(super) fn apply_local_player_knockback(
@@ -4747,7 +4781,8 @@ impl MapSceneRuntime {
         horizontal_speed: f64,
         vertical_knockback: f64,
     ) {
-        let was_climbing = self.local_ladder.take().is_some();
+        let released_ladder = self.local_ladder.take();
+        let was_climbing = released_ladder.is_some();
         if was_climbing {
             self.player.mode = PhysicsMode::Normal;
             self.player.on_ground = false;
@@ -4758,6 +4793,7 @@ impl MapSceneRuntime {
                 .and_then(|tree| tree.get(self.player.foothold_id))
                 .map_or(0, |foothold| foothold.layer);
             self.climb_cooldown = 32;
+            self.cooldown_ladder = released_ladder;
             self.last_movement = None;
         }
 
@@ -5047,28 +5083,43 @@ impl MapSceneRuntime {
                 } else {
                     -1_i32
                 };
-                let bounds = footholds.bounds();
-                let base_ground = legacy_y_below(footholds, current_x, current_y.saturating_sub(6));
-                let mut target_x = current_x;
-                let mut target_y = base_ground;
-                let mut step = 8_i32;
-                while step <= i32::from(teleport_range) {
-                    let candidate_x = i32::from(current_x) + direction * step;
-                    let candidate_x =
-                        candidate_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-                    if candidate_x <= bounds.left_wall || candidate_x >= bounds.right_wall {
-                        break;
+                if !self.player.on_ground || self.local_ladder.is_some() {
+                    let Some(x) = footholds.airborne_horizontal_teleport_x(
+                        current_x, current_y, direction, teleport_range,
+                    ) else {
+                        return false;
+                    };
+                    self.player.x = f64::from(x);
+                    self.player.previous_x = self.player.x;
+                    self.player.previous_y = self.player.y;
+                    self.player.horizontal_speed = 0.0;
+                    if let Some(ladder) = self.local_ladder.take() {
+                        self.climb_cooldown = 32;
+                        self.cooldown_ladder = Some(ladder);
+                        self.player.mode = PhysicsMode::Normal;
                     }
-                    let ground =
-                        legacy_y_below(footholds, candidate_x, current_y.saturating_sub(6));
-                    if ground >= border || (i32::from(ground) - i32::from(base_ground)).abs() > 35 {
-                        break;
-                    }
-                    target_x = candidate_x;
-                    target_y = ground;
-                    step += 8;
+                    self.player.on_ground = false;
+                    self.player.foothold_id = 0;
+                    self.player.foothold_slope = 0.0;
+                    self.player.ground_below = footholds
+                        .find_below(self.player.x, self.player.y)
+                        .map_or(f64::from(border), |(_, height)| height);
+                    self.last_movement = None;
+                    self.automatic_portal_entry_blocked = select_portal(
+                        &self.portals, self.player.x, self.player.y, false,
+                        &self.regular_portal_frames,
+                    ).is_some();
+                    self.teleport_cooldown = 44;
+                    return true;
                 }
-                (target_x != current_x || target_y != current_y).then_some((target_x, target_y))
+                let Some((x, ground)) = footholds.horizontal_teleport_target(
+                    current_x, current_y, direction, teleport_range,
+                ) else {
+                    return false;
+                };
+                self.respawn_at_portal(f64::from(x), ground);
+                self.teleport_cooldown = 44;
+                return true;
             }
         };
         let Some((x, y)) = target else {
@@ -5085,6 +5136,7 @@ impl MapSceneRuntime {
     fn respawn_at_portal(&mut self, x: f64, spawn_y: f64) {
         self.local_ladder = None;
         self.climb_cooldown = 0;
+        self.cooldown_ladder = None;
         let (y, foothold_id) = if let Some(footholds) = self.footholds.as_ref() {
             footholds
                 .find_below(x, spawn_y)
@@ -5353,6 +5405,7 @@ impl MapSceneRuntime {
                     target.object_id,
                     Arc::clone(&skill_hit_effects),
                     hit_effect_flip,
+                    source_position.map(|(x, _)| x),
                     Some((mob_damage, critical, stack_offset)),
                     has_projectile,
                     hit_delays
@@ -6850,10 +6903,16 @@ impl MapSceneRuntime {
         object_id: i32,
         hit_effects: Arc<Vec<SkillHitEffectAnimation>>,
         hit_effect_flip: bool,
+        attacker_x: Option<f64>,
         damage: Option<(openstory_protocol::MobDamage, bool, f32)>,
         cancel_if_target_missing: bool,
         delay: Duration,
     ) {
+        let knockback_left = attacker_x
+            .zip(self.mobs.get(&object_id))
+            .map_or(hit_effect_flip, |(x, mob)| {
+                if mob.x == x { hit_effect_flip } else { mob.x < x }
+            });
         let hit_damage = damage.map(|(damage, _, _)| damage.damage);
         // Capture the head position before a server death/removal can discard
         // the mob. A delayed killing hit must still display its damage.
@@ -6868,6 +6927,7 @@ impl MapSceneRuntime {
                 object_id,
                 &hit_effects,
                 hit_effect_flip,
+                knockback_left,
                 hit_damage,
                 damage,
                 cancel_if_target_missing,
@@ -6884,6 +6944,7 @@ impl MapSceneRuntime {
                 cancel_if_target_missing,
                 hit_effects,
                 hit_effect_flip,
+                knockback_left,
                 hit_damage,
                 damage,
             });
@@ -6897,6 +6958,7 @@ impl MapSceneRuntime {
         object_id: i32,
         hit_effects: &[SkillHitEffectAnimation],
         hit_effect_flip: bool,
+        knockback_left: bool,
         hit_damage: Option<i32>,
         damage: Option<MobDamageNumber>,
         cancel_if_target_missing: bool,
@@ -6908,7 +6970,7 @@ impl MapSceneRuntime {
             self.push_mob_damage_number(number);
         }
         if let Some(damage) = hit_damage {
-            self.apply_mob_damage_reaction(object_id, damage, hit_effect_flip);
+            self.apply_mob_damage_reaction(object_id, damage, knockback_left);
         }
         self.show_mob_hit_effects(object_id, hit_effects, hit_effect_flip);
     }
@@ -6936,6 +6998,7 @@ impl MapSceneRuntime {
                     cancel_if_target_missing: impact.cancel_if_target_missing,
                     hit_effects: Arc::clone(&impact.hit_effects),
                     hit_effect_flip: impact.hit_effect_flip,
+                    knockback_left: impact.knockback_left,
                     hit_damage: impact.hit_damage,
                     damage: impact.damage.take(),
                 });
@@ -7176,6 +7239,7 @@ impl MapSceneRuntime {
                 impact.object_id,
                 &impact.hit_effects,
                 impact.hit_effect_flip,
+                impact.knockback_left,
                 impact.hit_damage,
                 impact.damage,
                 impact.cancel_if_target_missing,
@@ -7919,6 +7983,67 @@ fn player_movement(
         foothold: player.foothold_id,
         stance: base_stance + u8::from(!facing_right),
         duration: 1,
+    }
+}
+
+#[cfg(test)]
+mod ladder_endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn nearby_holds_remain_grabbable_after_releasing_a_rope() {
+        let first = MapLadder { x: 0, y1: 0, y2: 100, is_ladder: false };
+        let second = MapLadder { x: 15, ..first };
+        let holds = [first, second];
+
+        assert_eq!(find_climbable_ladder(&holds, 5, 50, true, Some(first)), Some(second));
+        assert_eq!(find_climbable_ladder(&holds, 0, 50, true, Some(first)), None);
+        assert_eq!(find_climbable_ladder(&holds, 0, 50, true, None), Some(first));
+        assert_eq!(find_climbable_ladder(&holds, 9, 50, true, None), Some(second));
+        assert_eq!(find_climbable_ladder(&holds, 15, 120, true, Some(first)), None);
+    }
+
+    fn floor(x1: i16, x2: i16, y: i16) -> Foothold {
+        Foothold { id: 1, previous: 0, next: 0, layer: 0, x1, y1: y, x2, y2: y }
+    }
+
+    #[test]
+    fn unsupported_ladder_and_rope_stop_at_top_and_allow_descent() {
+        for is_ladder in [true, false] {
+            let ladder = MapLadder { x: 0, y1: 10, y2: 100, is_ladder };
+            // A distant floor or one that does not cross the ladder cannot support an exit.
+            for foothold in [floor(-10, 10, 50), floor(1, 10, 10)] {
+                let tree = FootholdTree::new(vec![foothold]).unwrap();
+                let mut body = PhysicsBody::new(0.0, 10.5);
+                body.mode = PhysicsMode::Fixated;
+                for _ in 0..20 {
+                    body.vertical_speed = -2.0;
+                    PhysicsEngine.move_body(&tree, &mut body);
+                    ladder.stop_at_unsupported_top(&tree, &mut body);
+                    assert_eq!(body.y, 10.0);
+                    assert_eq!(body.vertical_speed, 0.0);
+                    assert!(!ladder.fell_off(rounded_i16(body.y), false));
+                }
+                body.vertical_speed = 2.0;
+                PhysicsEngine.move_body(&tree, &mut body);
+                ladder.stop_at_unsupported_top(&tree, &mut body);
+                assert_eq!(body.y, 12.0);
+            }
+        }
+    }
+
+    #[test]
+    fn platform_at_top_allows_existing_climb_exit() {
+        let ladder = MapLadder { x: 0, y1: 10, y2: 100, is_ladder: true };
+        let tree = FootholdTree::new(vec![floor(-10, 10, 10)]).unwrap();
+        let mut body = PhysicsBody::new(0.0, 10.0);
+        body.mode = PhysicsMode::Fixated;
+        body.vertical_speed = -2.0;
+        for _ in 0..4 {
+            PhysicsEngine.move_body(&tree, &mut body);
+            ladder.stop_at_unsupported_top(&tree, &mut body);
+        }
+        assert!(ladder.fell_off(rounded_i16(body.y), false));
     }
 }
 

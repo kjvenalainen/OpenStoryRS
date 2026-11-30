@@ -334,6 +334,18 @@ impl ClientApp {
             .value(&character_buff_key(group, flag), Instant::now())
     }
 
+    pub(super) fn effective_resource_maxima(&self, hp: u16, mp: u16) -> (u16, u16) {
+        let adjusted = |maximum: u16, flag| {
+            let bonus = self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, flag);
+            ((i32::from(maximum) * (100 + i32::from(bonus.max(0)))) / 100)
+                .clamp(0, i32::from(u16::MAX)) as u16
+        };
+        (
+            adjusted(hp, 0x0000_2000_0000_0000),
+            adjusted(mp, 0x0000_4000_0000_0000),
+        )
+    }
+
     pub(super) fn expire_character_buffs(&mut self, now: Instant) {
         let initial_count = self.active_buffs.len();
         let was_riding = self
@@ -588,22 +600,7 @@ impl ClientApp {
             return;
         };
         let mut stats = character.stats.clone();
-        let hyperbody_hp = self.active_buff_value(
-            openstory_protocol::BuffMaskGroup::Second,
-            0x0000_2000_0000_0000,
-        );
-        if hyperbody_hp > 0 {
-            stats.max_hp = ((i32::from(stats.max_hp) * (100 + i32::from(hyperbody_hp))) / 100)
-                .clamp(0, i32::from(u16::MAX)) as u16;
-        }
-        let hyperbody_mp = self.active_buff_value(
-            openstory_protocol::BuffMaskGroup::Second,
-            0x0000_4000_0000_0000,
-        );
-        if hyperbody_mp > 0 {
-            stats.max_mp = ((i32::from(stats.max_mp) * (100 + i32::from(hyperbody_mp))) / 100)
-                .clamp(0, i32::from(u16::MAX)) as u16;
-        }
+        (stats.max_hp, stats.max_mp) = self.effective_resource_maxima(stats.max_hp, stats.max_mp);
         let collapsed_chat_line = self
             .chat_lines
             .back()

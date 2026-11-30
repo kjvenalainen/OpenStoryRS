@@ -501,14 +501,25 @@ impl ClientApp {
         let Some(base) = self.dialog_window_rect(window) else {
             return offset;
         };
-        let position = ui_foundation::UiRect::new(
+        let position = self.clamp_dialog_window_rect(ui_foundation::UiRect::new(
             base.x + offset.0,
             base.y + offset.1,
             self.dialog_window_clamp_width(window, base.width),
             base.height,
-        )
-        .clamped_to_canvas_size(self.logical_width(), self.logical_size().height);
+        ));
         (position.x - base.x, position.y - base.y)
+    }
+
+    fn clamp_dialog_window_rect(&self, rect: ui_foundation::UiRect) -> ui_foundation::UiRect {
+        let origin_x = self.login_scene_offset_x();
+        let canvas_width = if origin_x == 0.0 {
+            self.logical_width()
+        } else {
+            1024.0
+        };
+        let local = ui_foundation::UiRect::new(rect.x - origin_x, rect.y, rect.width, rect.height)
+            .clamped_to_canvas_size(canvas_width, self.logical_size().height);
+        ui_foundation::UiRect::new(local.x + origin_x, local.y, local.width, local.height)
     }
 
     fn dialog_window_clamp_width(&self, window: DialogWindow, width: f32) -> f32 {
@@ -666,8 +677,12 @@ impl ClientApp {
         let origin_x = cursor.x - drag.grab_x;
         let origin_y = cursor.y - drag.grab_y;
         let clamp_width = self.dialog_window_clamp_width(drag.window, base.width);
-        let clamped = ui_foundation::UiRect::new(origin_x, origin_y, clamp_width, base.height)
-            .clamped_to_canvas_size(self.logical_width(), self.logical_size().height);
+        let clamped = self.clamp_dialog_window_rect(ui_foundation::UiRect::new(
+            origin_x,
+            origin_y,
+            clamp_width,
+            base.height,
+        ));
         self.dialog_window_offsets
             .insert(drag.window, (clamped.x - base.x, clamped.y - base.y));
         true

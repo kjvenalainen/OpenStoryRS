@@ -1935,18 +1935,18 @@ pub fn general_chat_packet(message: &str, show: bool) -> Result<Vec<u8>, PacketE
     Ok(packet.into_bytes())
 }
 
-/// Builds a buddy, party, guild, or alliance chat packet. An empty recipient list
-/// is the normal v83 form; the server resolves current channel membership.
+/// Builds a group chat packet. Buddy chat requires recipient character IDs;
+/// party, guild, and alliance membership is resolved by the server.
 pub fn multi_chat_packet(
     chat_type: MultiChatType,
     recipients: &[i32],
     message: &str,
 ) -> Result<Vec<u8>, PacketError> {
-    let count = u8::try_from(recipients.len())
+    let count = i8::try_from(recipients.len())
         .map_err(|_| PacketError::TooManyChatRecipients(recipients.len()))?;
     let mut packet = PacketWriter::new(OPCODE_MULTI_CHAT_SEND);
     packet.write_i8(chat_type.wire_value());
-    packet.write_u8(count);
+    packet.write_i8(count);
     for recipient in recipients {
         packet.write_i32(*recipient);
     }
@@ -4584,6 +4584,54 @@ mod npc_dialogue_packet_tests {
                 parse_npc_dialogue(&packet[..length]).is_err(),
                 "length {length}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod group_chat_packet_tests {
+    use super::*;
+
+    #[test]
+    fn sends_group_chat_in_v83_format() {
+        for (kind, value, recipients) in [
+            (MultiChatType::Buddy, 0, vec![10, 30]),
+            (MultiChatType::Party, 1, vec![]),
+            (MultiChatType::Guild, 2, vec![]),
+            (MultiChatType::Alliance, 3, vec![]),
+        ] {
+            let packet = multi_chat_packet(kind, &recipients, "hello").unwrap();
+            let mut reader = PacketReader::new(&packet);
+            assert_eq!(reader.read_u16().unwrap(), OPCODE_MULTI_CHAT_SEND);
+            assert_eq!(reader.read_i8().unwrap(), value);
+            assert_eq!(reader.read_i8().unwrap() as usize, recipients.len());
+            for id in recipients {
+                assert_eq!(reader.read_i32().unwrap(), id);
+            }
+            assert_eq!(reader.read_string().unwrap(), "hello");
+        }
+        assert!(multi_chat_packet(MultiChatType::Buddy, &vec![1; 128], "hello").is_err());
+    }
+
+    #[test]
+    fn parses_group_messages_and_rejects_truncation() {
+        for kind in 0..=3 {
+            let mut packet = PacketWriter::new(OPCODE_MULTI_CHAT_RECEIVED);
+            packet.write_i8(kind);
+            packet.write_string("Mapler").unwrap();
+            packet.write_string("hello").unwrap();
+            let bytes = packet.into_bytes();
+            assert_eq!(
+                parse_multi_chat(&bytes).unwrap(),
+                MultiChatMessage {
+                    chat_type: kind,
+                    from: "Mapler".into(),
+                    message: "hello".into()
+                }
+            );
+            for end in 0..bytes.len() {
+                assert!(parse_multi_chat(&bytes[..end]).is_err());
+            }
         }
     }
 }

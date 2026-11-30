@@ -257,6 +257,117 @@ impl FootholdTree {
         nearest
     }
 
+    /// Finds the furthest reachable horizontal teleport landing within `range`.
+    /// Gaps may be crossed, while walls and map boundaries block the path.
+    /// Returns the destination x and the exact ground height at that point.
+    pub fn horizontal_teleport_target(
+        &self,
+        x: i16,
+        y: i16,
+        direction: i32,
+        range: i16,
+    ) -> Option<(i16, f64)> {
+        if direction == 0 || range <= 0 {
+            return None;
+        }
+        let direction = direction.signum();
+        let (floor_id, mut ground) =
+            self.nearest_floor_at_height(f64::from(x), f64::from(y) + 1.0)?;
+        let mut layer = self.get(floor_id)?.layer;
+        let mut previous = (f64::from(x), ground - 1.0);
+        let mut target = None;
+        for distance in 1..=i32::from(range) {
+            let candidate = i32::from(x) + direction * distance;
+            if candidate <= i32::from(self.bounds.left_wall)
+                || candidate >= i32::from(self.bounds.right_wall)
+                || candidate < i32::from(i16::MIN)
+                || candidate > i32::from(i16::MAX)
+            {
+                break;
+            }
+            let candidate_x = f64::from(candidate);
+            let next_ground =
+                self.nearest_floor_at_height(candidate_x, ground)
+                    .filter(|(_, height)| {
+                        *height < f64::from(self.bounds.bottom) && (*height - ground).abs() <= 35.0
+                    });
+            let next_y = next_ground.map_or(ground, |(_, height)| height) - 1.0;
+            if self
+                .first_wall_crossing_on_layer(previous, (candidate_x, next_y), Some(layer))
+                .is_some()
+            {
+                break;
+            }
+            previous = (candidate_x, next_y);
+            if let Some((floor_id, height)) = next_ground {
+                ground = height;
+                layer = self.get(floor_id)?.layer;
+                target = Some((candidate as i16, height));
+            }
+        }
+        target
+    }
+
+    fn nearest_floor_at_height(&self, x: f64, height: f64) -> Option<(u16, f64)> {
+        let above = self.find_above(x, height);
+        let below = self.find_below(x, height);
+        match (above, below) {
+            (Some(above), Some(below)) => {
+                if height - above.1 < below.1 - height {
+                    Some(above)
+                } else {
+                    Some(below)
+                }
+            }
+            (Some(floor), None) | (None, Some(floor)) => Some(floor),
+            (None, None) => None,
+        }
+    }
+
+    /// Selects the furthest reachable airborne destination with a floor below,
+    /// keeping the character at its current height.
+    pub fn airborne_horizontal_teleport_x(
+        &self,
+        x: i16,
+        y: i16,
+        direction: i32,
+        range: i16,
+    ) -> Option<i16> {
+        if direction == 0 || range <= 0 {
+            return None;
+        }
+        let direction = direction.signum();
+        let mut last_x = x;
+        let mut best = None;
+        for distance in 1..=i32::from(range) {
+            let candidate = i32::from(x) + direction * distance;
+            if candidate <= i32::from(self.bounds.left_wall)
+                || candidate >= i32::from(self.bounds.right_wall)
+                || candidate < i32::from(i16::MIN)
+                || candidate > i32::from(i16::MAX)
+            {
+                break;
+            }
+            let candidate = candidate as i16;
+            if self
+                .first_wall_crossing(
+                    (f64::from(last_x), f64::from(y)),
+                    (f64::from(candidate), f64::from(y)),
+                )
+                .is_some()
+            {
+                break;
+            }
+            last_x = candidate;
+            if let Some((_, ground)) = self.find_below(f64::from(candidate), f64::from(y))
+                && ground < f64::from(self.bounds.bottom)
+            {
+                best = Some(candidate);
+            }
+        }
+        best
+    }
+
     pub(crate) fn has_wall_at_edge(&self, floor: Foothold, left: bool) -> bool {
         let (x, y) = floor.edge(left);
         self.get(floor.neighbor(left)).is_some_and(|wall| {
@@ -386,6 +497,15 @@ impl FootholdTree {
     /// Finds the first wall crossed by a moving character, checking its
     /// vertical body span at the point where its horizontal path meets the wall.
     pub(crate) fn first_wall_crossing(&self, start: (f64, f64), end: (f64, f64)) -> Option<f64> {
+        self.first_wall_crossing_on_layer(start, end, None)
+    }
+
+    fn first_wall_crossing_on_layer(
+        &self,
+        start: (f64, f64),
+        end: (f64, f64),
+        layer: Option<u8>,
+    ) -> Option<f64> {
         let (start_x, start_y) = start;
         let (end_x, end_y) = end;
         let delta_x = end_x - start_x;
@@ -415,6 +535,9 @@ impl FootholdTree {
         for bucket in first_bucket..=last_bucket {
             for &index in &self.wall_buckets[bucket] {
                 let wall = self.footholds[index];
+                if layer.is_some_and(|layer| wall.layer != layer) {
+                    continue;
+                }
                 let wall_x = f64::from(wall.x1);
                 let crosses_wall = if moving_left {
                     start_x > wall_x && end_x <= wall_x
@@ -581,4 +704,150 @@ fn vertical_top(y: f64) -> i16 {
 
 fn vertical_bottom(y: f64) -> i16 {
     (y.trunc() as i32 - 1).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+#[cfg(test)]
+mod teleport_tests {
+    use super::*;
+
+    fn segment(id: u16, x1: i16, y1: i16, x2: i16, y2: i16) -> Foothold {
+        Foothold {
+            id,
+            previous: 0,
+            next: 0,
+            layer: 1,
+            x1,
+            y1,
+            x2,
+            y2,
+        }
+    }
+
+    #[test]
+    fn teleport_crosses_gaps_and_tracks_ascending_slopes_in_both_directions() {
+        let tree = FootholdTree::new(vec![
+            segment(1, -200, -70, -50, -10),
+            segment(2, -40, 0, 40, 0),
+            segment(3, 50, -10, 200, -70),
+        ])
+        .unwrap();
+        assert_eq!(
+            tree.horizontal_teleport_target(0, -1, 1, 130),
+            Some((130, -42.0))
+        );
+        assert_eq!(
+            tree.horizontal_teleport_target(0, -1, -1, 130),
+            Some((-130, -42.0))
+        );
+    }
+
+    #[test]
+    fn teleport_respects_walls_bounds_and_invalid_destinations() {
+        let wall = FootholdTree::new(vec![
+            segment(1, -200, 0, 200, 0),
+            segment(2, 65, -60, 65, 0),
+        ])
+        .unwrap();
+        assert_eq!(
+            wall.horizontal_teleport_target(0, -1, 1, 130),
+            Some((64, 0.0))
+        );
+        assert_eq!(
+            wall.horizontal_teleport_target(0, -1, -1, 200),
+            Some((-174, 0.0))
+        );
+        assert_eq!(
+            wall.horizontal_teleport_target(0, -1, 1, 13),
+            Some((13, 0.0))
+        );
+        let gap = FootholdTree::new(vec![segment(1, -200, 0, 40, 0), segment(2, 150, 0, 200, 0)])
+            .unwrap();
+        assert_eq!(
+            gap.horizontal_teleport_target(0, -1, 1, 130),
+            Some((40, 0.0))
+        );
+    }
+
+    #[test]
+    fn grounded_teleport_ignores_walls_on_other_layers_but_stops_at_its_own() {
+        let mut floor = segment(1, -250, 0, 250, 0);
+        floor.layer = 5;
+        let other_layer_wall = segment(2, 30, -60, 30, 0);
+        let mut same_layer_wall = segment(3, 80, -60, 80, 0);
+        same_layer_wall.layer = 5;
+        let tree = FootholdTree::new(vec![floor, other_layer_wall, same_layer_wall]).unwrap();
+        assert_eq!(
+            tree.horizontal_teleport_target(0, -1, 1, 60),
+            Some((60, 0.0))
+        );
+        assert_eq!(
+            tree.horizontal_teleport_target(0, -1, 1, 130),
+            Some((79, 0.0))
+        );
+    }
+
+    #[test]
+    fn grounded_teleport_prefers_level_floor_over_overlapping_stairs() {
+        let tree = FootholdTree::new(vec![
+            segment(1, -250, 0, 250, 0),
+            segment(2, 0, -3, 170, -30),
+            segment(3, -170, -30, 0, -3),
+        ])
+        .unwrap();
+        assert_eq!(
+            tree.horizontal_teleport_target(0, -1, 1, 130),
+            Some((130, 0.0))
+        );
+        assert_eq!(
+            tree.horizontal_teleport_target(0, -1, -1, 130),
+            Some((-130, 0.0))
+        );
+    }
+
+    #[test]
+    fn airborne_teleport_uses_full_range_past_higher_platforms() {
+        let tree = FootholdTree::new(vec![
+            segment(1, -250, 100, 250, 100),
+            segment(2, -80, -60, -40, -60),
+            segment(3, 40, -60, 80, -60),
+            segment(4, 20, -130, 120, -130),
+        ])
+        .unwrap();
+        assert_eq!(
+            tree.airborne_horizontal_teleport_x(0, -100, 1, 130),
+            Some(130)
+        );
+        assert_eq!(
+            tree.airborne_horizontal_teleport_x(0, -100, -1, 130),
+            Some(-130)
+        );
+        assert_eq!(
+            tree.airborne_horizontal_teleport_x(0, -100, 1, 30),
+            Some(30)
+        );
+    }
+
+    #[test]
+    fn airborne_teleport_respects_walls_at_the_actual_airborne_height() {
+        let tree = FootholdTree::new(vec![
+            segment(1, -250, 100, 250, 100),
+            segment(2, 40, -60, 100, -60),
+            segment(3, 60, -150, 60, -80),
+        ])
+        .unwrap();
+        assert_eq!(
+            tree.airborne_horizontal_teleport_x(0, -100, 1, 130),
+            Some(59)
+        );
+    }
+
+    #[test]
+    fn airborne_teleport_rejects_destinations_without_ground_below() {
+        let tree = FootholdTree::new(vec![
+            segment(1, -250, 100, 0, 100),
+            segment(2, 200, 100, 250, 100),
+        ])
+        .unwrap();
+        assert_eq!(tree.airborne_horizontal_teleport_x(0, -100, 1, 130), None);
+    }
 }

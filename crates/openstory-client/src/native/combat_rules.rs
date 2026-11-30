@@ -1,3 +1,7 @@
+fn teleport_cast_blocked(skill_id: i32, scene: Option<&MapSceneRuntime>) -> bool {
+    is_teleport_skill(skill_id) && scene.is_some_and(|scene| scene.teleport_cooldown > 0)
+}
+
 fn skill_use_block_reason(
     skill: &SkillUiEntry,
     character: &openstory_protocol::CharacterInfo,
@@ -38,6 +42,28 @@ fn skill_use_block_reason(
         }
         None => None,
     }
+}
+
+fn adjust_skill_attack_range(skill_id: i32, mut range: [i16; 4]) -> [i16; 4] {
+    if skill_id == 2_201_005 {
+        range[0] = range[0].saturating_mul(2);
+        range[1] = range[1].saturating_mul(2);
+    }
+    let job = skill_id / 10_000;
+    if matches!(job, 200 | 210..=212 | 220..=222 | 230..=232 | 1200..=1211 | 2200..=2218) {
+        // Attack rectangles are anchored at the feet; center them around the
+        // character's torso, as already done for Magic Claw.
+        const MAGE_TARGET_CENTER_Y_OFFSET: i16 = -26;
+        range[2] = range[2].saturating_add(MAGE_TARGET_CENTER_Y_OFFSET);
+        range[3] = range[3].saturating_add(MAGE_TARGET_CENTER_Y_OFFSET);
+    }
+    if skill_id == 2_201_005 {
+        let height = (i32::from(range[3]) - i32::from(range[2])).max(0);
+        let extra = (height + 1) / 2;
+        range[2] = (i32::from(range[2]) - extra / 2).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        range[3] = (i32::from(range[3]) + extra - extra / 2).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    }
+    range
 }
 
 fn attack_horizontal_bounds(

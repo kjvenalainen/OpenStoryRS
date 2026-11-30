@@ -141,6 +141,22 @@ pub(super) fn run(
             )?;
             continue;
         }
+        if let Some(base_screen) = widescreen_login_preview_base(name) {
+            let scene = build_scene(
+                base_screen,
+                map,
+                legacy_ui,
+                ui,
+                characters,
+                items,
+                skills,
+                etc,
+                strings,
+                font,
+            )?;
+            write_widescreen_login_preview(output_dir, name, scene)?;
+            continue;
+        }
         if name.starts_with("page-cash-shop") {
             let variant = match *name {
                 "page-cash-shop" => "catalog",
@@ -209,14 +225,18 @@ pub(super) fn run(
             }
             continue;
         }
-        let detail_animation_mode = match *name {
-            "panel-monster-book-detail" => Some(0),
-            "panel-monster-book-detail-move" => Some(1),
-            "panel-monster-book-detail-die" => Some(2),
+        let monster_detail = match *name {
+            "panel-monster-book-detail" => Some((0, monster_book::DetailTab::Overview)),
+            "panel-monster-book-detail-move" => Some((1, monster_book::DetailTab::Overview)),
+            "panel-monster-book-detail-die" => Some((2, monster_book::DetailTab::Overview)),
+            "panel-monster-book-loot" => Some((0, monster_book::DetailTab::Loot)),
+            "panel-monster-book-habitat" => Some((0, monster_book::DetailTab::Habitat)),
             _ => None,
         };
-        let scene = if let Some(mode) = detail_animation_mode {
-            build_monster_book_detail_scene(map, ui, items, characters, mobs, strings, font, mode)?
+        let scene = if let Some((mode, tab)) = monster_detail {
+            build_monster_book_detail_scene(
+                map, ui, items, characters, mobs, strings, font, mode, tab,
+            )?
         } else if *name == "page-map-name-tags" {
             build_map_name_tags_preview(map, ui, characters, npcs, items, strings, font)?
         } else if *name == "panel-monster-book" {
@@ -229,6 +249,7 @@ pub(super) fn run(
                 strings,
                 font,
                 usize::MAX,
+                monster_book::DetailTab::Overview,
             )?
         } else if *name == "panel-item-inventory-tabs" {
             build_inventory_tabs_scene(map, legacy_ui, characters, items, strings, font)?
@@ -1429,6 +1450,7 @@ fn write_menu_comparison_preview(
                 strings,
                 font,
                 usize::MAX,
+                monster_book::DetailTab::Overview,
             )?,
             "monster-book-detail-preview",
         ),
@@ -2219,6 +2241,7 @@ fn build_scene(
         | "hud-quickslot-skill-tooltip"
         | "hud-quickslot-auto-buff"
         | "hud-active-skill-tooltip"
+        | "hud-active-item-tooltip"
         | "hud-quickslot-cooldown"
         | "panel-skill-macros"
         | "panel-skill-macros-drag"
@@ -2254,6 +2277,9 @@ fn build_scene(
         | "panel-guild"
         | "panel-guild-populated"
         | "panel-guild-scrolled"
+        | "panel-guild-create"
+        | "panel-guild-ranks"
+        | "panel-guild-emblem"
         | "panel-guild-bbs"
         | "panel-guild-bbs-draft"
         | "panel-guild-bbs-confirm-delete"
@@ -2651,6 +2677,7 @@ fn build_monster_book_detail_scene(
     string_archive: &NxArchive,
     font: &fontdue::Font,
     detail_animation_mode: usize,
+    detail_tab: monster_book::DetailTab,
 ) -> Result<LoginSceneAssets, String> {
     let mut sprites = gameplay_backdrop(map_archive, character_archive, font)?;
     let mut icon_cache = HashMap::new();
@@ -2685,17 +2712,18 @@ fn build_monster_book_detail_scene(
         if detail { 0 } else { 1 },
         None,
         detail.then_some(2_380_000),
-        detail.then(|| animation_state.current_detail_animation()),
         false,
         "",
         None,
         false,
         0,
         None,
+        detail_tab,
         0,
         &mut icon_cache,
         font,
     )?;
+    animation_state.detail_animation_area = panel.detail_animation_area;
     sprites.push(DecodedSprite {
         texture_key: "monster-book-detail-preview".to_owned(),
         rect: SpriteRect {
@@ -3047,6 +3075,69 @@ fn write_widescreen_cash_shop_preview(
         "Screen: page-cash-shop-widescreen\nCanvas: {WIDTH}x{HEIGHT}\nCash Shop: {SHOP_X:.1},0 1024x{HEIGHT}\nSide fill: #002255 to x=0..{SHOP_X:.1} and x={right_x:.1}..{WIDTH}\n"
     );
     let report_path = output_dir.join("page-cash-shop-widescreen-layout.txt");
+    fs::write(&report_path, report.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", report_path.display()))?;
+    print!("{report}");
+    println!("UI preview saved in {}", preview.display());
+    Ok(())
+}
+
+fn widescreen_login_preview_base(name: &str) -> Option<&'static str> {
+    match name {
+        "page-login-widescreen" => Some("page-login"),
+        "page-world-select-widescreen" => Some("page-world-select"),
+        "page-character-select-widescreen" => Some("page-character-select-populated"),
+        "page-character-create-widescreen" => Some("page-character-create-name"),
+        _ => None,
+    }
+}
+
+fn write_widescreen_login_preview(
+    output_dir: &Path,
+    name: &str,
+    mut scene: LoginSceneAssets,
+) -> Result<(), String> {
+    const WIDTH: u32 = 1365;
+    const HEIGHT: u32 = 768;
+    const CENTER_OFFSET: f32 = (WIDTH as f32 - 1024.0) * 0.5;
+    const BLACK_BGRA: [u8; 4] = [0, 0, 0, 255];
+
+    if scene.map_scene.is_some() {
+        return Err(format!(
+            "widescreen login preview {name:?} included a gameplay map"
+        ));
+    }
+    for sprite in &mut scene.sprites {
+        sprite.rect.x += CENTER_OFFSET;
+    }
+    let black_rect = |x: f32, width: f32| DecodedSprite {
+        texture_key: "solid:login-side-mask".to_owned(),
+        rect: SpriteRect {
+            x,
+            y: 0.0,
+            width,
+            height: HEIGHT as f32,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 0,
+        texture_width: 1,
+        texture_height: 1,
+        pixels: Arc::from(BLACK_BGRA),
+    };
+    let mut sprites = vec![black_rect(0.0, WIDTH as f32)];
+    sprites.extend(scene.sprites);
+    sprites.push(black_rect(0.0, CENTER_OFFSET));
+    sprites.push(black_rect(CENTER_OFFSET + 1024.0, CENTER_OFFSET));
+
+    let image = compose_scene(&sprites, WIDTH, HEIGHT);
+    let preview = preview_path(output_dir, name, WIDTH, HEIGHT);
+    write_png(&preview, WIDTH, HEIGHT, &image)
+        .map_err(|error| format!("could not write {}: {error}", preview.display()))?;
+    let report = format!(
+        "Screen: {name}\nCanvas: {WIDTH}x{HEIGHT}\nCentered flow: x={CENTER_OFFSET:.1}..{:.1} (1024x768)\nSide masks: black\n",
+        CENTER_OFFSET + 1024.0,
+    );
+    let report_path = output_dir.join(format!("{name}-layout.txt"));
     fs::write(&report_path, report.as_bytes())
         .map_err(|error| format!("could not write {}: {error}", report_path.display()))?;
     print!("{report}");
@@ -4906,6 +4997,7 @@ fn build_native_window_scene(
         | "hud-quickslot-skill-tooltip"
         | "hud-quickslot-auto-buff"
         | "hud-active-skill-tooltip"
+        | "hud-active-item-tooltip"
         | "hud-quickslot-cooldown"
         | "panel-skill-macros"
         | "panel-skill-macros-drag"
@@ -4938,6 +5030,9 @@ fn build_native_window_scene(
         "panel-guild"
         | "panel-guild-populated"
         | "panel-guild-scrolled"
+        | "panel-guild-create"
+        | "panel-guild-ranks"
+        | "panel-guild-emblem"
         | "panel-guild-bbs"
         | "panel-guild-bbs-draft"
         | "panel-guild-bbs-confirm-delete"
@@ -4981,9 +5076,32 @@ fn build_native_window_scene(
     // are audited through the same renderers used in game.
     if matches!(
         name,
-        "panel-guild" | "panel-guild-populated" | "panel-guild-scrolled"
+        "panel-guild"
+            | "panel-guild-populated"
+            | "panel-guild-scrolled"
+            | "panel-guild-create"
+            | "panel-guild-ranks"
+            | "panel-guild-emblem"
     ) {
-        let guild = (name != "panel-guild").then(preview_guild);
+        let guild = (!matches!(name, "panel-guild" | "panel-guild-create")).then(preview_guild);
+        let mode = match name {
+            "panel-guild-create" => GuildPanelMode::Create {
+                name: "MapleFriends".into(),
+                notice: None,
+            },
+            "panel-guild-ranks" => GuildPanelMode::RankTitles {
+                titles: preview_guild().rank_titles,
+                selected: 0,
+                notice: None,
+            },
+            "panel-guild-emblem" => GuildPanelMode::Emblem {
+                emblem: Default::default(),
+                selected: 0,
+                backgrounds: Vec::new(),
+                marks: Vec::new(),
+            },
+            _ => GuildPanelMode::Overview,
+        };
         let pixels = render_guild_panel(
             font,
             ui_archive,
@@ -4991,7 +5109,7 @@ fn build_native_window_scene(
             None,
             None,
             if name == "panel-guild-scrolled" { 2 } else { 0 },
-            &GuildPanelMode::Overview,
+            &mode,
             None,
             None,
         );
@@ -5630,6 +5748,63 @@ fn build_native_window_scene(
         }
     }
 
+    if name == "hud-active-item-tooltip" {
+        let item_id = 2_382_006;
+        if let Some((width, height, pixels)) = inventory_item_icon(
+            item_id,
+            item_archive,
+            character_archive,
+            &mut HashMap::new(),
+        ) {
+            let pixels = super::render_buff_list_pixels(&[(
+                width,
+                height,
+                pixels,
+                Some(std::time::Duration::from_secs(83)),
+                1_800_000,
+                std::time::Duration::from_secs(1717),
+            )]);
+            sprites.push(DecodedSprite {
+                texture_key: "buff-icon:item-preview".to_owned(),
+                rect: SpriteRect {
+                    x: 0.0,
+                    y: BUFF_LIST_Y,
+                    width: CANVAS_WIDTH as f32,
+                    height: 32.0,
+                    blend_mode: BlendMode::Alpha,
+                },
+                depth_order: 0,
+                texture_width: CANVAS_WIDTH,
+                texture_height: 32,
+                pixels: Arc::from(pixels),
+            });
+        }
+        let cursor = Point { x: 1005.0, y: 40.0 };
+        let (height, pixels) = skill_tooltip::render_item_buff(
+            font,
+            item_id,
+            item_archive,
+            character_archive,
+            string_archive,
+            "1:23",
+        );
+        let position = skill_tooltip::position(cursor, height);
+        sprites.push(DecodedSprite {
+            texture_key: "skill-tooltip:item-active-preview".to_owned(),
+            rect: SpriteRect {
+                x: position.x,
+                y: position.y,
+                width: skill_tooltip::WIDTH as f32,
+                height: height as f32,
+                blend_mode: BlendMode::Alpha,
+            },
+            depth_order: 0,
+            texture_width: skill_tooltip::WIDTH,
+            texture_height: height,
+            pixels: Arc::from(pixels),
+        });
+    }
+
     if name == "hud-active-skill-tooltip" {
         let mut skill = preview_skill_entry();
         skill.id = 1_001_004;
@@ -6179,10 +6354,14 @@ fn composite_sprite(canvas: &mut [u8], width: u32, height: u32, sprite: &Decoded
     if sprite.pixels.len() != expected {
         return;
     }
-    let left = rect.x.floor().max(0.0) as u32;
-    let top = rect.y.floor().max(0.0) as u32;
-    let right = (rect.x + rect.width).ceil().clamp(0.0, width as f32) as u32;
-    let bottom = (rect.y + rect.height).ceil().clamp(0.0, height as f32) as u32;
+    // Pixel-center coverage keeps adjacent translucent tiles from drawing
+    // over the same fractional boundary pixel.
+    let left = (rect.x - 0.5).ceil().max(0.0) as u32;
+    let top = (rect.y - 0.5).ceil().max(0.0) as u32;
+    let right = (rect.x + rect.width - 0.5).ceil().clamp(0.0, width as f32) as u32;
+    let bottom = (rect.y + rect.height - 0.5)
+        .ceil()
+        .clamp(0.0, height as f32) as u32;
     if left >= right || top >= bottom {
         return;
     }

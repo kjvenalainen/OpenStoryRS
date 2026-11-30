@@ -711,6 +711,15 @@ impl ClientApp {
     pub(super) fn click_guild_panel(&mut self, cursor: Point) {
         let x = cursor.x - GUILD_PANEL_X;
         let y = cursor.y - GUILD_PANEL_Y;
+        if GUILD_CLOSE.contains(x, y) {
+            if matches!(self.guild_panel_mode, GuildPanelMode::Overview) {
+                self.show_guild_panel = false;
+            } else {
+                self.guild_panel_mode = GuildPanelMode::Overview;
+                self.refresh_guild_texture();
+            }
+            return;
+        }
         match &mut self.guild_panel_mode {
             GuildPanelMode::Overview => {
                 if self.guild_info.is_some() {
@@ -718,7 +727,7 @@ impl ClientApp {
                         guild_scrollbar_position(x, y, guild.members.len(), self.guild_scroll)
                     }) {
                         self.guild_scroll = position;
-                    } else if (128.0..208.0).contains(&x) && (5.0..26.0).contains(&y) {
+                    } else if GUILD_EDIT_RANKS.contains(x, y) {
                         if let Some(guild) = self.guild_info.as_ref() {
                             self.guild_panel_mode = GuildPanelMode::RankTitles {
                                 titles: guild.rank_titles.clone(),
@@ -726,7 +735,7 @@ impl ClientApp {
                                 notice: None,
                             };
                         }
-                    } else if (216.0..318.0).contains(&x) && (5.0..26.0).contains(&y) {
+                    } else if GUILD_EDIT_EMBLEM.contains(x, y) {
                         if let Some(guild) = self.guild_info.as_ref() {
                             let emblem = guild.emblem;
                             match load_guild_mark_catalog(&self.ui_archive) {
@@ -745,7 +754,7 @@ impl ClientApp {
                             }
                         }
                     }
-                } else if (90.0..246.0).contains(&x) && (104.0..138.0).contains(&y) {
+                } else if GUILD_CREATE.contains(x, y) {
                     self.guild_panel_mode = GuildPanelMode::Create {
                         name: String::new(),
                         notice: None,
@@ -753,9 +762,9 @@ impl ClientApp {
                 }
             }
             GuildPanelMode::Create { .. } => {
-                if (34.0..146.0).contains(&x) && (344.0..378.0).contains(&y) {
+                if GUILD_EDITOR_BUTTONS[1].contains(x, y) {
                     self.submit_guild_panel_editor();
-                } else if (190.0..302.0).contains(&x) && (344.0..378.0).contains(&y) {
+                } else if GUILD_EDITOR_BUTTONS[0].contains(x, y) {
                     self.guild_panel_mode = GuildPanelMode::Overview;
                 }
             }
@@ -766,9 +775,9 @@ impl ClientApp {
                 });
                 if let Some(row) = row {
                     *selected = row;
-                } else if (34.0..146.0).contains(&x) && (350.0..384.0).contains(&y) {
+                } else if GUILD_EDITOR_BUTTONS[1].contains(x, y) {
                     self.submit_guild_panel_editor();
-                } else if (190.0..302.0).contains(&x) && (350.0..384.0).contains(&y) {
+                } else if GUILD_EDITOR_BUTTONS[0].contains(x, y) {
                     self.guild_panel_mode = GuildPanelMode::Overview;
                 }
             }
@@ -779,15 +788,15 @@ impl ClientApp {
                         *selected = index;
                         if (220.0..248.0).contains(&x) {
                             self.adjust_guild_emblem(-1);
-                        } else if (290.0..318.0).contains(&x) {
+                        } else if (280.0..308.0).contains(&x) {
                             self.adjust_guild_emblem(1);
                         }
                         break;
                     }
                 }
-                if (34.0..146.0).contains(&x) && (350.0..384.0).contains(&y) {
+                if GUILD_EDITOR_BUTTONS[1].contains(x, y) {
                     self.submit_guild_panel_editor();
-                } else if (190.0..302.0).contains(&x) && (350.0..384.0).contains(&y) {
+                } else if GUILD_EDITOR_BUTTONS[0].contains(x, y) {
                     self.guild_panel_mode = GuildPanelMode::Overview;
                 }
             }

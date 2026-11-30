@@ -1063,7 +1063,9 @@ fn load_character_customization_scene(
         height: 768.0,
         blend_mode: BlendMode::Alpha,
     };
+    flatten_horizontal_gradient(&mut sprites[sky_index]);
     for cloud_x in [200.0_f32, 1000.0] {
+        let cloud_sprite = sprites.len();
         append_sprite(
             &mut sprites,
             map,
@@ -1072,6 +1074,7 @@ fn load_character_customization_scene(
             300.0 * 1.28,
             1.28,
         )?;
+        blend_horizontal_tile_seam(&mut sprites[cloud_sprite]);
         clip_last_login_sprite(&mut sprites);
     }
     for (path, x, y) in [
@@ -1487,6 +1490,78 @@ fn clip_last_login_sprite(sprites: &mut [DecodedSprite]) {
     sprite.rect.y = top;
     sprite.rect.width = right - left;
     sprite.rect.height = bottom - top;
+}
+
+// The sky asset is an authored horizontal gradient; small per-column color
+// quantization becomes visible as vertical bands when stretched to the canvas.
+fn flatten_horizontal_gradient(sprite: &mut DecodedSprite) {
+    let width = sprite.texture_width as usize;
+    let height = sprite.texture_height as usize;
+    if width <= 1 || height == 0 {
+        return;
+    }
+
+    let source = sprite.pixels.as_ref();
+    let mut pixels = vec![0; height * 4];
+    for y in 0..height {
+        let row = y * width * 4;
+        for channel in 0..4 {
+            let sum = (0..width).map(|x| u32::from(source[row + x * 4 + channel])).sum::<u32>();
+            pixels[y * 4 + channel] = ((sum + width as u32 / 2) / width as u32) as u8;
+        }
+    }
+    sprite.texture_width = 1;
+    sprite.pixels = Arc::from(pixels);
+}
+
+// The drifting cloud is repeated edge-to-edge, so blend its narrow side edges
+// to prevent alpha differences between the first and last columns showing.
+fn blend_horizontal_tile_seam(sprite: &mut DecodedSprite) {
+    const BLEND_WIDTH: usize = 4;
+
+    let width = sprite.texture_width as usize;
+    let height = sprite.texture_height as usize;
+    if width <= BLEND_WIDTH * 2 || height == 0 {
+        return;
+    }
+
+    let source = sprite.pixels.as_ref();
+    let mut pixels = source.to_vec();
+    for y in 0..height {
+        let row = y * width * 4;
+        let left_edge = row;
+        let right_edge = row + (width - 1) * 4;
+        let left_alpha = f32::from(source[left_edge + 3]) / 255.0;
+        let right_alpha = f32::from(source[right_edge + 3]) / 255.0;
+        let seam_alpha = (left_alpha + right_alpha) * 0.5;
+        let mut seam_premultiplied = [0.0; 3];
+        for (channel, value) in seam_premultiplied.iter_mut().enumerate() {
+            *value = (f32::from(source[left_edge + channel]) * left_alpha
+                + f32::from(source[right_edge + channel]) * right_alpha)
+                * 0.5;
+        }
+
+        for depth in 0..BLEND_WIDTH {
+            let toward_source = depth as f32 / (BLEND_WIDTH - 1) as f32;
+            for x in [depth, width - 1 - depth] {
+                let pixel = row + x * 4;
+                let alpha = f32::from(source[pixel + 3]) / 255.0;
+                let blended_alpha =
+                    seam_alpha * (1.0 - toward_source) + alpha * toward_source;
+                for (channel, seam_value) in seam_premultiplied.iter().enumerate() {
+                    let premultiplied = seam_value * (1.0 - toward_source)
+                        + f32::from(source[pixel + channel]) * alpha * toward_source;
+                    pixels[pixel + channel] = if blended_alpha > 0.0 {
+                        (premultiplied / blended_alpha).round().clamp(0.0, 255.0) as u8
+                    } else {
+                        0
+                    };
+                }
+                pixels[pixel + 3] = (blended_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    sprite.pixels = Arc::from(pixels);
 }
 
 fn append_character_creation_option_text(

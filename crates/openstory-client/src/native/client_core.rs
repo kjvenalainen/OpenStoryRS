@@ -17,6 +17,19 @@ impl ClientApp {
         self.logical_width() - 1024.0
     }
 
+    pub(super) fn login_scene_offset_x(&self) -> f32 {
+        if self.map_scene.is_none() && self.current_field.is_none() {
+            self.viewport_center_offset_x()
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn login_scene_rect(&self, mut rect: SpriteRect) -> SpriteRect {
+        rect.x += self.login_scene_offset_x();
+        rect
+    }
+
     pub(super) fn chat_panel_left(&self) -> f32 {
         CHAT_X + self.viewport_center_offset_x()
     }
@@ -34,7 +47,7 @@ impl ClientApp {
     }
 
     pub(super) fn new(
-        scene: LoginSceneAssets,
+        mut scene: LoginSceneAssets,
         font: fontdue::Font,
         connect_to: Option<String>,
         map_archive: NxArchive,
@@ -52,6 +65,13 @@ impl ClientApp {
         etc_archive: NxArchive,
         sound_archive: NxArchive,
     ) -> Self {
+        let display_settings = DisplaySettings::load();
+        if scene.map_scene.is_none() {
+            offset_login_scene(
+                &mut scene,
+                (display_settings.logical_size().width - 1024.0) * 0.5,
+            );
+        }
         let LoginSceneAssets {
             sprites,
             actions,
@@ -85,7 +105,6 @@ impl ClientApp {
             LoginField::Password
         };
         let settings = AudioSettings::load();
-        let display_settings = DisplaySettings::load();
         let input_settings = InputSettings::load();
         let gameplay_settings = GameplaySettings::load();
         let social_settings = SocialSettings::load();
@@ -135,6 +154,8 @@ impl ClientApp {
         };
         Self {
             window: None,
+            window_placement: WindowPlacement::load(),
+            window_placement_changed: None,
             renderer: None,
             next_frame: Instant::now(),
             pending_sprites: Some(sprites),
@@ -655,15 +676,16 @@ impl ClientApp {
             self.active_character.as_ref().map(|character| {
                 (
                     character.id,
-                    i32::from(character.stats.hp),
-                    i32::from(character.stats.max_hp),
-                    i32::from(character.stats.mp),
-                    i32::from(character.stats.max_mp),
+                    character.stats.hp,
+                    character.stats.max_hp,
+                    character.stats.mp,
+                    character.stats.max_mp,
                 )
             })
         else {
             return;
         };
+        let (max_hp, max_mp) = self.effective_resource_maxima(max_hp, max_mp);
         let has_pet = self.map_scene.as_ref().is_some_and(|scene| {
             scene
                 .pets
@@ -687,12 +709,12 @@ impl ClientApp {
                 .and_then(|item| i16::try_from(item.slot).ok())
         };
         let hp_slot = (self.auto_hp_potion_id > 0
-            && hp.saturating_mul(2) < max_hp
+            && auto_potion_needed(hp, max_hp, self.gameplay_settings.hp_warning)
             && self.auto_hp_potion_cooldown.is_zero())
         .then(|| find_use_slot(self.auto_hp_potion_id))
         .flatten();
         let mp_slot = (self.auto_mp_potion_id > 0
-            && mp.saturating_mul(2) < max_mp
+            && auto_potion_needed(mp, max_mp, self.gameplay_settings.mp_warning)
             && self.auto_mp_potion_cooldown.is_zero())
         .then(|| find_use_slot(self.auto_mp_potion_id))
         .flatten();
@@ -1010,6 +1032,7 @@ impl ClientApp {
                             .and_then(|tree| tree.get(scene.player.foothold_id))
                             .map_or(0, |foothold| foothold.layer);
                         scene.climb_cooldown = 32;
+                        scene.cooldown_ladder = Some(ladder);
                         self.gameplay_input.jump_buffer = 0;
                     } else {
                         scene.player.vertical_speed = if is_stunned {
@@ -1142,6 +1165,7 @@ impl ClientApp {
                 }
                 PhysicsEngine.move_body(footholds, &mut scene.player);
                 if let Some(ladder) = scene.local_ladder {
+                    ladder.stop_at_unsupported_top(footholds, &mut scene.player);
                     if ladder.fell_off(rounded_i16(scene.player.y), self.gameplay_input.down) {
                         scene.local_ladder = None;
                         scene.player.mode = PhysicsMode::Normal;
@@ -1152,18 +1176,20 @@ impl ClientApp {
                             .and_then(|tree| tree.get(scene.player.foothold_id))
                             .map_or(0, |foothold| foothold.layer);
                         scene.climb_cooldown = 32;
+                        scene.cooldown_ladder = Some(ladder);
                     }
                 } else if !is_stunned && scene.attack_stance.is_none() {
                     let upwards = self.gameplay_input.up && !self.gameplay_input.down;
-                    if (upwards || self.gameplay_input.down) && scene.climb_cooldown == 0 {
+                    if upwards || self.gameplay_input.down {
                         let x = rounded_i16(scene.player.x);
                         let y = rounded_i16(scene.player.y);
-                        if let Some(ladder) = scene
-                            .map_ladders
-                            .iter()
-                            .copied()
-                            .find(|ladder| ladder.in_range(x, y, upwards))
-                        {
+                        if let Some(ladder) = find_climbable_ladder(
+                            &scene.map_ladders,
+                            x,
+                            y,
+                            upwards,
+                            scene.cooldown_ladder,
+                        ) {
                             scene.local_ladder = Some(ladder);
                             scene.player.x = f64::from(ladder.x);
                             scene.player.horizontal_speed = 0.0;
@@ -1515,6 +1541,9 @@ impl ClientApp {
                     return;
                 }
                 1 => {
+                    if teleport_cast_blocked(binding.action, self.map_scene.as_ref()) {
+                        continue;
+                    }
                     if self
                         .skill_cooldowns
                         .get(&binding.action)
@@ -1730,13 +1759,7 @@ impl ClientApp {
                     .flatten()
             })
             .unwrap_or([-400, -5, -50, 50]);
-        if skill_id == 2_001_005 {
-            // Magic Claw's hit box is centered at the character's feet, but
-            // the cast effect is centered around the torso.
-            const MAGIC_CLAW_TARGET_CENTER_Y_OFFSET: i16 = -26;
-            attack_range[2] = attack_range[2].saturating_add(MAGIC_CLAW_TARGET_CENTER_Y_OFFSET);
-            attack_range[3] = attack_range[3].saturating_add(MAGIC_CLAW_TARGET_CENTER_Y_OFFSET);
-        }
+        attack_range = adjust_skill_attack_range(skill_id, attack_range);
         let skill_hit_delays = attack_hit_delays(
             &self.character_archive,
             &self.skill_archive,
@@ -1917,6 +1940,7 @@ impl ClientApp {
                 damage.object_id,
                 Arc::clone(&skill_hit_effects),
                 !scene.facing_right,
+                Some(scene.player.x),
                 Some((damage, critical, stack_offset)),
                 shows_projectile,
                 delay,
@@ -2145,7 +2169,8 @@ impl ClientApp {
     }
 
     pub(super) fn game_menu_position(&self) -> (f32, f32) {
-        game_menu_position_for_layout(self.status_bar_layout)
+        let (x, y) = game_menu_position_for_layout(self.status_bar_layout);
+        (x + self.viewport_center_offset_x(), y)
     }
 
     pub(super) fn open_quest_log(&mut self) {
@@ -2165,6 +2190,13 @@ impl ClientApp {
         if self.current_field.is_none() {
             return false;
         }
+
+        // The status bar is drawn centered in the wider viewport, while its
+        // authored button positions remain relative to the 1024px canvas.
+        let bar_cursor = Point {
+            x: cursor.x - self.viewport_center_offset_x(),
+            y: cursor.y,
+        };
 
         if self.show_game_menu {
             let (menu_x, menu_y) = self.game_menu_position();
@@ -2209,7 +2241,7 @@ impl ClientApp {
                     height: 34.0,
                     blend_mode: BlendMode::Alpha,
                 },
-                cursor,
+                bar_cursor,
             ) {
                 return true;
             }
@@ -2222,10 +2254,10 @@ impl ClientApp {
             }
         };
         let small_y = STATUS_BAR_TOP + 6.0;
-        if (small_y..small_y + 20.0).contains(&cursor.y) {
+        if (small_y..small_y + 20.0).contains(&bar_cursor.y) {
             let icon = (0..6).find(|index| {
                 let left = small_x + *index as f32 * 30.0;
-                (left..left + 28.0).contains(&cursor.x)
+                (left..left + 28.0).contains(&bar_cursor.x)
             });
             match icon {
                 Some(0..=5) => {
@@ -2272,10 +2304,10 @@ impl ClientApp {
             56.0
         };
         let big_button_count = if v83 { 3 } else { 4 };
-        if (big_y..big_y + 34.0).contains(&cursor.y) {
+        if (big_y..big_y + 34.0).contains(&bar_cursor.y) {
             let button = (0..big_button_count).find(|index| {
                 let left = big_x + *index as f32 * big_button_step;
-                (left..left + big_button_width).contains(&cursor.x)
+                (left..left + big_button_width).contains(&bar_cursor.x)
             });
             match button {
                 Some(_) => {
@@ -3953,6 +3985,9 @@ impl ClientApp {
     }
 
     pub(super) fn replace_scene(&mut self, mut scene: LoginSceneAssets) -> Result<(), String> {
+        if scene.map_scene.is_none() {
+            offset_login_scene(&mut scene, self.viewport_center_offset_x());
+        }
         let local_name_label_index = append_scene_local_name_tag(
             &mut scene.sprites,
             scene.map_scene.is_some(),
@@ -4139,6 +4174,64 @@ impl ClientApp {
             window.request_redraw();
         }
         Ok(())
+    }
+}
+
+fn auto_potion_needed(current: u16, maximum: u16, warning_threshold: u8) -> bool {
+    let threshold = warning_threshold.saturating_add(10).clamp(50, 100);
+    maximum > 0
+        && current < maximum
+        && u32::from(current) * 100 <= u32::from(maximum) * u32::from(threshold)
+}
+
+#[cfg(test)]
+mod auto_potion_tests {
+    use super::super::settings::GameplaySettings;
+    use super::auto_potion_needed;
+
+    #[test]
+    fn triggers_before_configured_hp_and_mp_warnings() {
+        let settings = GameplaySettings {
+            hp_warning: 50,
+            mp_warning: 70,
+            ..GameplaySettings::default()
+        };
+        assert!(auto_potion_needed(60, 100, settings.hp_warning));
+        assert!(settings.hp_warning_opacity(60, 100).is_none());
+        assert!(!auto_potion_needed(61, 100, settings.hp_warning));
+        assert!(auto_potion_needed(80, 100, settings.mp_warning));
+        assert!(settings.mp_warning_opacity(80, 100).is_none());
+        assert!(!auto_potion_needed(81, 100, settings.mp_warning));
+    }
+
+    #[test]
+    fn handles_disabled_or_extreme_warnings_and_buffed_maxima() {
+        assert!(auto_potion_needed(50, 100, 0));
+        assert!(!auto_potion_needed(51, 100, 0));
+        assert!(!auto_potion_needed(100, 100, 100));
+        assert!(auto_potion_needed(99, 100, 100));
+        assert!(!auto_potion_needed(0, 0, 50));
+        assert!(!auto_potion_needed(80, 100, 50));
+        assert!(auto_potion_needed(80, 150, 50));
+    }
+}
+
+fn offset_login_scene(scene: &mut LoginSceneAssets, offset_x: f32) {
+    if offset_x == 0.0 {
+        return;
+    }
+    for sprite in &mut scene.sprites {
+        sprite.rect.x += offset_x;
+    }
+    for action in &mut scene.actions {
+        action.rect.x += offset_x;
+    }
+    for button in &mut scene.login_buttons {
+        button.hit_rect.x += offset_x;
+    }
+    if let Some((_, unchecked, _, checked)) = scene.save_id_indicator_draws.as_mut() {
+        unchecked.x += offset_x;
+        checked.x += offset_x;
     }
 }
 

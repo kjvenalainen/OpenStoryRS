@@ -37,6 +37,7 @@ const NPC_SHOP_BUTTONS: [(&str, i32, i32); 4] = [
 
 struct NpcShopUi {
     shop: openstory_protocol::NpcShop,
+    keyboard_focused: bool,
     // Indices into the full server list. Zero-price / zero-pitch projectile
     // entries remain available to Recharge but are not buy offers.
     all_buy_item_indices: Vec<usize>,
@@ -136,6 +137,7 @@ impl NpcShopUi {
         });
         Self {
             shop,
+            keyboard_focused: true,
             buy_item_indices: all_buy_item_indices.clone(),
             all_buy_item_indices,
             buy_recommended: false,

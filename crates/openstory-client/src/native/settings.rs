@@ -147,6 +147,80 @@ impl Default for DisplaySettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WindowPlacement {
+    pub size: Option<(u32, u32)>,
+    pub position: Option<(i32, i32)>,
+}
+
+impl WindowPlacement {
+    pub(super) fn load() -> Self {
+        settings_path()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .map_or_else(Self::default, |contents| Self::parse(&contents))
+    }
+
+    fn parse(contents: &str) -> Self {
+        let (mut width, mut height, mut x, mut y) = (None, None, None, None);
+        for line in contents.lines() {
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match name.trim() {
+                "WindowWidth" => width = parse_dimension(value, 160, 7680),
+                "WindowHeight" => height = parse_dimension(value, 120, 4320),
+                "WindowX" => x = value.parse::<i32>().ok(),
+                "WindowY" => y = value.parse::<i32>().ok(),
+                _ => {}
+            }
+        }
+        Self {
+            size: width.zip(height),
+            position: x.zip(y),
+        }
+    }
+
+    pub(super) fn save(self) -> Result<PathBuf, String> {
+        let mut updates = Vec::new();
+        if let Some((width, height)) = self.size {
+            updates.push(("WindowWidth", width.to_string()));
+            updates.push(("WindowHeight", height.to_string()));
+        }
+        if let Some((x, y)) = self.position {
+            updates.push(("WindowX", x.to_string()));
+            updates.push(("WindowY", y.to_string()));
+        }
+        update_settings_file(&updates, &[])
+    }
+}
+
+#[cfg(test)]
+mod window_placement_tests {
+    use super::WindowPlacement;
+
+    #[test]
+    fn restores_complete_valid_geometry_and_ignores_incomplete_or_invalid_fields() {
+        assert_eq!(
+            WindowPlacement::parse(
+                "WindowWidth = 1200\nWindowHeight = 800\nWindowX = -1400\nWindowY = 25\n"
+            ),
+            WindowPlacement {
+                size: Some((1200, 800)),
+                position: Some((-1400, 25))
+            }
+        );
+        assert_eq!(
+            WindowPlacement::parse("WindowWidth = 0\nWindowHeight = 800\nWindowX = 50\n"),
+            WindowPlacement::default()
+        );
+        assert_eq!(
+            WindowPlacement::parse("Width = 1024\nHeight = 768\n"),
+            WindowPlacement::default()
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct InputSettings {
     pub mouse_speed: u8,

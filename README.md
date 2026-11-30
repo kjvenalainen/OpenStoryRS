@@ -22,6 +22,8 @@ window, uses a 1365x768 logical canvas by default, and offers a 1024x768 classic
 in System Options. Widescreen mode widens the gameplay view while keeping sprites and
 UI at their authored size; the bottom HUD stays centered and docked HUD elements move
 toward the outer edges. A resolution change takes effect after restarting the client.
+The client remembers the last windowed size and position, and avoids restoring a position
+on a disconnected display.
 Both modes scale with letterboxing. Frames render at a 2x or 3x integer scale with sharp bilinear sprite sampling, then
 use linear-light Lanczos-2 filtering to fit the window while keeping bitmap text and
 sprite edges crisp. The
@@ -186,9 +188,12 @@ card effect.
 The Monster Book window loads its cover and collected cards from the initial character state,
 then applies server card updates, with category filters, card details,
 name search, and a set-effect page that shows collected-card progress and set bonuses from
-the legacy client data. Monster details include NX-backed drop icons and stats; scroll over
-the drop grid to browse longer reward lists. Click the monster sprite to cycle through stand,
-move, and die animations; the client follows NX frame delays, opacity, and scale, and the die
+the legacy client data. Select a card to browse the collection alongside its Overview,
+Loot, and Habitat tabs. Overview shows level, HP, MP, and EXP. Loot lists item names and
+available icons. Habitat lists map names and regions from the local Monster Book data.
+Use the arrow buttons or scroll over either list to browse more entries. Click the monster
+sprite to cycle through stand, move, and die animations. The client follows NX frame
+delays, opacity, and scale, and the die
 animation returns to stand when it finishes.
 `DROP_LOOT` and `REMOVE_LOOT` update map drops with item or meso icons from the existing
 NX archives. Drops animate while falling, float after landing, and fade or move to a looter
@@ -372,7 +377,10 @@ play their authored Use sound before the attack action. Skills that fall back to
 weapon action also play the weapon attack sound, matching the upstream client. Custom-action
 skills do not add the regular weapon sound. Skills without an authored Use sound retain the
 weapon sound when they use the regular weapon action. Teleport uses its learned NX range and
-stops at foothold walls or large floor changes; Flash Jump applies its aerial movement locally.
+stops at foothold walls; airborne horizontal teleports aim over a reachable side platform and
+continue the character's jump or fall. Mage attack ranges are centered around the character's
+torso, and Thunder Bolt targets twice its NX horizontal range and 1.5 times its vertical range.
+Flash Jump applies its aerial movement locally.
 Using a skill or mastery book now parses the v83 result and shows a success or failure
 message; learned skill levels still come from the server's skill update.
 Press J to open the available/active/completed quest log; its state
@@ -491,6 +499,9 @@ gear. On both **Equip** and **Pet**, the summoned pet sits beside the rightmost 
 **Auto MP** is above **Auto HP**. Each assigned potion shows its total quantity in the Use bag.
 Drag a matching restorative item from **Use** onto a potion slot to assign it. Right-click the
 slot to clear the server binding.
+When a pet is summoned, assigned potions trigger at 10 percentage points above the
+corresponding HP or MP warning setting, with a minimum threshold of 50% and a maximum
+of 100%. Potion use still depends on availability, cooldown, and server response.
 The **Pet** tab shows the summoned pet's portrait, name, type, level, closeness and fullness.
 Equip pet gear from the item inventory and right-click a worn pet gear slot to remove it.
 Assign the Pet equipment shortcut in Keyboard Settings to open the tab directly.

@@ -1,14 +1,11 @@
 //! Monster Book panel rendering from the v83 NX UI and item data.
 //!
-//! The old client draws an interactive book with animated monster details, set
-//! rewards, and a text search dialog. This module renders its cover, card pages,
-//! category filters, set progress, search dialog, and animated detail view. The
-//! caller owns interaction state and uploads the returned software-composited
-//! panel.
+//! Renders the card collection, search, set progress, and a three-tab field
+//! guide for the selected monster. The caller owns input and texture uploads.
 
 use fontdue::Font;
 use openstory_assets::{Bitmap, NodeValue, NxArchive, NxNode};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{GpuTexture, rasterize_ui_glyph};
@@ -19,19 +16,30 @@ const UI_POSITION_Y: f32 = 20.0;
 const CARD_COLUMNS: usize = 5;
 const CARDS_PER_SIDE: usize = 25;
 const CARDS_PER_PAGE: usize = 50;
-const DROP_COLUMNS: usize = 4;
-const DROP_VISIBLE_ROWS: usize = 3;
-const DROP_CELL_SIZE: f32 = 40.0;
-const MAX_CARD_DROPS: usize = 256;
+const DETAILS_PER_PAGE: usize = 5;
+const MAX_DETAIL_ENTRIES: usize = 256;
+const DETAIL_INK: [u8; 3] = [65, 43, 27];
+const DETAIL_MUTED: [u8; 3] = [106, 81, 55];
+const DETAIL_RULE: [u8; 4] = [145, 106, 59, 100];
 
 pub(super) fn set_scroll_max() -> usize {
     CARD_SET_DEFINITIONS.len().div_ceil(3).saturating_sub(3)
 }
 
-pub(super) fn drop_scroll_max(drop_count: usize) -> usize {
-    drop_count
-        .div_ceil(DROP_COLUMNS)
-        .saturating_sub(DROP_VISIBLE_ROWS)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum DetailTab {
+    #[default]
+    Overview,
+    Loot,
+    Habitat,
+}
+
+impl DetailTab {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Overview, "Overview"),
+        (Self::Loot, "Loot"),
+        (Self::Habitat, "Habitat"),
+    ];
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +51,14 @@ pub(super) struct HitRect {
 }
 
 impl HitRect {
+    fn offset(self, (x, y): (f32, f32)) -> Self {
+        Self {
+            x: self.x + x,
+            y: self.y + y,
+            ..self
+        }
+    }
+
     pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
@@ -83,8 +99,10 @@ pub(super) struct Panel {
     pub cards: Vec<CardHit>,
     pub detail_back: Option<HitRect>,
     pub detail_animation_area: Option<HitRect>,
-    pub drop_area: Option<HitRect>,
-    pub drop_count: usize,
+    pub detail_list_area: Option<HitRect>,
+    pub detail_tabs: Vec<(HitRect, DetailTab)>,
+    pub detail_pages: Vec<(HitRect, usize)>,
+    pub detail_page_count: usize,
     pub page: usize,
 }
 
@@ -105,9 +123,12 @@ pub(super) struct State {
     pub cards: Vec<CardHit>,
     pub detail_back: Option<HitRect>,
     pub detail_animation_area: Option<HitRect>,
-    pub drop_area: Option<HitRect>,
-    pub drop_count: usize,
-    pub drop_scroll: usize,
+    pub detail_list_area: Option<HitRect>,
+    pub detail_tabs: Vec<(HitRect, DetailTab)>,
+    pub detail_pages: Vec<(HitRect, usize)>,
+    pub detail_page_count: usize,
+    pub detail_tab: DetailTab,
+    pub detail_page: usize,
     pub page: usize,
     pub category: Option<u8>,
     pub selected_card: Option<i32>,
@@ -143,9 +164,12 @@ impl Default for State {
             cards: Vec::new(),
             detail_back: None,
             detail_animation_area: None,
-            drop_area: None,
-            drop_count: 0,
-            drop_scroll: 0,
+            detail_list_area: None,
+            detail_tabs: Vec::new(),
+            detail_pages: Vec::new(),
+            detail_page_count: 0,
+            detail_tab: DetailTab::default(),
+            detail_page: 0,
             page: 0,
             category: None,
             selected_card: None,
@@ -180,19 +204,26 @@ impl State {
         self.cards = panel.cards;
         self.detail_back = panel.detail_back;
         self.detail_animation_area = panel.detail_animation_area;
-        self.drop_area = panel.drop_area;
-        self.drop_count = panel.drop_count;
+        self.detail_list_area = panel.detail_list_area;
+        self.detail_tabs = panel.detail_tabs;
+        self.detail_pages = panel.detail_pages;
+        self.detail_page_count = panel.detail_page_count;
         self.page = panel.page;
     }
 
     pub fn select_card(&mut self, item_id: i32, mob_id: i32, mob_archive: &NxArchive) {
+        if self.selected_card.is_none() {
+            self.detail_tab = DetailTab::Overview;
+        }
         self.selected_card = Some(item_id);
+        self.detail_page = 0;
         self.detail_animation = DetailAnimation::for_mob(mob_archive, mob_id);
         self.detail_sprite = None;
     }
 
     pub fn clear_selected_card(&mut self) {
         self.selected_card = None;
+        self.detail_page = 0;
         self.detail_animation = DetailAnimation::default();
         self.detail_sprite = None;
     }
@@ -203,22 +234,22 @@ impl State {
     }
 
     pub fn advance_detail_animation(&mut self, elapsed_ms: u64) -> bool {
-        let changed = self.selected_card.is_some() && self.detail_animation.advance(elapsed_ms);
+        let changed =
+            self.detail_animation_area.is_some() && self.detail_animation.advance(elapsed_ms);
         if changed {
             self.detail_sprite = None;
         }
         changed
     }
 
-    pub fn current_detail_animation(&self) -> &DetailAnimation {
-        &self.detail_animation
-    }
-
     pub fn refresh_detail_animation_sprite(
         &mut self,
         mob_archive: &NxArchive,
     ) -> Result<Option<AnimationSpritePixels>, String> {
-        let Some(sprite) = self.detail_animation.current_sprite() else {
+        let Some(sprite) = self
+            .detail_animation_area
+            .and_then(|_| self.detail_animation.current_sprite())
+        else {
             self.detail_sprite = None;
             return Ok(None);
         };
@@ -243,13 +274,26 @@ impl State {
     }
 
     pub fn current_detail_animation_draw(&self) -> Option<AnimationSpriteDraw> {
+        if self.search_open {
+            return None;
+        }
+        let area = self.detail_animation_area?;
         let sprite = self.detail_sprite?;
         let (opacity, scale) = self.detail_animation.current_transform();
+        let scale = scale
+            .min(area.width / sprite.width as f32)
+            .min(area.height / sprite.height as f32);
+        let width = sprite.width as f32 * scale;
+        let height = sprite.height as f32 * scale;
+        let x = (area.x + area.width / 2.0 - sprite.origin_x * scale)
+            .clamp(area.x, area.x + (area.width - width).max(0.0));
+        let y = (area.y + area.height * 0.64 - sprite.origin_y * scale)
+            .clamp(area.y, area.y + (area.height - height).max(0.0));
         Some(AnimationSpriteDraw {
-            x: UI_POSITION_X + 137.0 - sprite.origin_x * scale,
-            y: UI_POSITION_Y + 155.0 - sprite.origin_y * scale,
-            width: sprite.width as f32 * scale,
-            height: sprite.height as f32 * scale,
+            x,
+            y,
+            width,
+            height,
             opacity: opacity / 255.0,
         })
     }
@@ -608,14 +652,14 @@ pub(super) fn render(
     page: usize,
     category: Option<u8>,
     selected_card: Option<i32>,
-    detail_animation: Option<&DetailAnimation>,
     search_open: bool,
     search_query: &str,
     search_notice: Option<&str>,
     set_effect_open: bool,
     set_scroll: usize,
     selected_set: Option<usize>,
-    drop_scroll: usize,
+    detail_tab: DetailTab,
+    detail_page: usize,
     icon_cache: &mut HashMap<i32, Option<(u32, u32, Arc<[u8]>)>>,
     font: &Font,
 ) -> Result<Panel, String> {
@@ -635,11 +679,13 @@ pub(super) fn render(
             background_width, background_height
         ));
     }
-    let width = background_width;
-    let height = background_height;
-    let panel_x = (VIEW_WIDTH - width as f32) / 2.0;
+    let panel_x = (VIEW_WIDTH - background_width as f32) / 2.0;
     let panel_y = UI_POSITION_Y;
     let ui_anchor_x = UI_POSITION_X - panel_x;
+    let background_origin = vector_origin(&background_node).unwrap_or((0, 0));
+    let width = background_width
+        .saturating_add((ui_anchor_x - background_origin.0 as f32).round().max(0.0) as u16);
+    let height = background_height.saturating_add((-(background_origin.1 as f32)).max(0.0) as u16);
     let mut canvas = Canvas::new(width, height);
     let mut categories = Vec::new();
     let mut card_hits = Vec::new();
@@ -652,7 +698,7 @@ pub(super) fn render(
         0.0,
     )?;
 
-    let all_entries = load_cards(item_archive, mob_archive, string_archive, cards);
+    let all_entries = load_cards(item_archive, string_archive, cards);
     let mut entries = all_entries.clone();
     entries.retain(|entry| category.is_none_or(|filter| entry.category == filter));
     let category_totals = count_categories(item_archive);
@@ -668,13 +714,9 @@ pub(super) fn render(
         1 + (entries.len() - CARDS_PER_SIDE).div_ceil(CARDS_PER_PAGE)
     };
     let page = page.min(num_pages.saturating_sub(1));
-    let detail_open =
-        selected_card.is_some_and(|selected| entries.iter().any(|entry| entry.item_id == selected));
-
     let mut set_cells = Vec::new();
-    let mut drop_area = None;
-    let mut drop_count = 0;
-    let mut detail_animation_area = None;
+    let mut detail = DetailLayout::default();
+    let mut detail_back = None;
     if set_effect_open {
         draw_set_effect(
             &mut canvas,
@@ -692,37 +734,54 @@ pub(super) fn render(
             panel_y,
             &mut set_cells,
         )?;
-    } else if let Some(selected) = selected_card
-        && let Some(entry) = entries.iter().find(|entry| entry.item_id == selected)
+    } else if let Some(index) = selected_card
+        .and_then(|selected| entries.iter().position(|entry| entry.item_id == selected))
     {
-        let count = draw_detail(
+        let left_x = ui_anchor_x + 50.0;
+        detail_back = Some(draw_detail_button(
             &mut canvas,
-            &book,
-            ui_archive,
+            font,
+            "Back",
+            false,
+            HitRect {
+                x: left_x + 108.0,
+                y: 30.0,
+                width: 45.0,
+                height: 22.0,
+            },
+            (panel_x, panel_y),
+        ));
+        let first = index / CARDS_PER_SIDE * CARDS_PER_SIDE;
+        for (slot, entry) in entries[first..].iter().take(CARDS_PER_SIDE).enumerate() {
+            draw_card(
+                &mut canvas,
+                ui_archive,
+                item_archive,
+                &book,
+                entry,
+                slot,
+                left_x,
+                27.0,
+                panel_x,
+                panel_y,
+                first + slot == index,
+                &mut card_hits,
+            )?;
+        }
+        detail = draw_detail(
+            &mut canvas,
             item_archive,
             character_archive,
             mob_archive,
             string_archive,
-            entry,
-            drop_scroll,
-            detail_animation,
+            &entries[index],
+            detail_tab,
+            detail_page,
             icon_cache,
             font,
-            ui_anchor_x,
-        )?;
-        drop_area = Some(HitRect {
-            x: panel_x + ui_anchor_x + 255.0,
-            y: panel_y + 165.0,
-            width: DROP_COLUMNS as f32 * DROP_CELL_SIZE,
-            height: DROP_VISIBLE_ROWS as f32 * DROP_CELL_SIZE,
-        });
-        drop_count = count;
-        detail_animation_area = Some(HitRect {
-            x: panel_x + ui_anchor_x + 80.0,
-            y: panel_y + 67.0,
-            width: 114.0,
-            height: 130.0,
-        });
+            ui_anchor_x + 244.0,
+            (panel_x, panel_y),
+        );
     } else {
         draw_book_pages(
             &mut canvas,
@@ -802,63 +861,56 @@ pub(super) fn render(
         None
     };
 
-    let search = draw_button(
+    let button_at = |x, width| HitRect {
+        x: ui_anchor_x + x,
+        y: 30.0,
+        width,
+        height: 22.0,
+    };
+    let origin = (panel_x, panel_y);
+    let search = Some(draw_detail_button(
         &mut canvas,
-        ui_archive,
-        &book,
-        "BtSearch/normal/0",
-        ui_anchor_x,
-        0.0,
-        panel_x,
-        panel_y,
-    )?;
-    let set_effect = draw_button(
+        font,
+        "Search",
+        false,
+        button_at(50.0, 52.0),
+        origin,
+    ));
+    let set_effect = Some(draw_detail_button(
         &mut canvas,
-        ui_archive,
-        &book,
-        "BtSetEffect/normal/0",
-        ui_anchor_x,
-        0.0,
-        panel_x,
-        panel_y,
-    )?;
+        font,
+        "Sets",
+        set_effect_open,
+        button_at(106.0, 45.0),
+        origin,
+    ));
 
+    for category_index in 0..9 {
+        let state = if category == Some(category_index) {
+            "selected/0"
+        } else {
+            "normal/0"
+        };
+        let path = format!("LeftTab/{category_index}/{state}");
+        if let Some(bounds) = draw_button(
+            &mut canvas,
+            ui_archive,
+            &book,
+            &path,
+            ui_anchor_x + 2.0,
+            58.0 + f32::from(category_index) * 27.0,
+            panel_x,
+            panel_y,
+        )? {
+            categories.push(CategoryHit {
+                bounds,
+                category: category_index,
+            });
+        }
+    }
     if search_open {
         draw_search_dialog(&mut canvas, font, search_query, search_notice);
     }
-
-    for side in ["LeftTab", "RightTab"] {
-        for category_index in 0..9 {
-            let state = if category == Some(category_index) {
-                "selected/0"
-            } else {
-                "normal/0"
-            };
-            let path = format!("{side}/{category_index}/{state}");
-            if let Some(bounds) = draw_button(
-                &mut canvas,
-                ui_archive,
-                &book,
-                &path,
-                ui_anchor_x,
-                0.0,
-                panel_x,
-                panel_y,
-            )? {
-                categories.push(CategoryHit {
-                    bounds,
-                    category: category_index as u8,
-                });
-            }
-        }
-    }
-
-    let detail_back = detail_open.then_some(HitRect {
-        x: panel_x + 18.0,
-        y: panel_y + 32.0,
-        width: width as f32 - 36.0,
-        height: height as f32 - 42.0,
-    });
 
     Ok(Panel {
         width: width as u32,
@@ -875,9 +927,11 @@ pub(super) fn render(
         categories,
         cards: card_hits,
         detail_back,
-        detail_animation_area,
-        drop_area,
-        drop_count,
+        detail_animation_area: detail.animation_area,
+        detail_list_area: detail.list_area,
+        detail_tabs: detail.tabs,
+        detail_pages: detail.pages,
+        detail_page_count: detail.page_count,
         page,
     })
 }
@@ -893,7 +947,6 @@ struct CardEntry {
 
 fn load_cards(
     item_archive: &NxArchive,
-    mob_archive: &NxArchive,
     string_archive: &NxArchive,
     cards: &[(i32, i8)],
 ) -> Vec<CardEntry> {
@@ -919,22 +972,12 @@ fn load_cards(
                 })
                 .or_else(|| item_name(string_archive, *item_id))
                 .unwrap_or_else(|| format!("Monster Card {item_id}"));
-            let mob_present = mob_id.is_some_and(|mob_id| {
-                mob_archive
-                    .root()
-                    .resolve(&format!("{mob_id:07}.img"))
-                    .ok()
-                    .flatten()
-                    .is_some()
-            });
             CardEntry {
                 item_id: *item_id,
                 level: *level,
-                mob_id: if mob_present {
-                    i32::try_from(mob_id.unwrap_or_default()).unwrap_or_default()
-                } else {
-                    0
-                },
+                mob_id: mob_id
+                    .and_then(|id| i32::try_from(id).ok())
+                    .unwrap_or_default(),
                 mob_name,
                 category: category_for(*item_id),
             }
@@ -946,7 +989,6 @@ fn load_cards(
 
 pub(super) fn find_card_page(
     item_archive: &NxArchive,
-    mob_archive: &NxArchive,
     string_archive: &NxArchive,
     cards: &[(i32, i8)],
     category: Option<u8>,
@@ -956,7 +998,7 @@ pub(super) fn find_card_page(
     if query.is_empty() {
         return None;
     }
-    let entries = load_cards(item_archive, mob_archive, string_archive, cards);
+    let entries = load_cards(item_archive, string_archive, cards);
     let index = entries.iter().enumerate().find_map(|(index, entry)| {
         if category.is_some_and(|category| category != entry.category) {
             return None;
@@ -1605,6 +1647,7 @@ fn draw_book_pages(
                 page_y,
                 panel_x,
                 panel_y,
+                false,
                 card_hits,
             )?;
         }
@@ -1632,6 +1675,7 @@ fn draw_book_pages(
                 page_y,
                 panel_x,
                 panel_y,
+                false,
                 card_hits,
             )?;
         }
@@ -1662,6 +1706,7 @@ fn draw_card(
     page_origin_y: f32,
     panel_x: f32,
     panel_y: f32,
+    selected: bool,
     card_hits: &mut Vec<CardHit>,
 ) -> Result<(), String> {
     let column = local_index % CARD_COLUMNS;
@@ -1673,198 +1718,420 @@ fn draw_card(
     let icon_node = item_root
         .resolve(&format!("{card_path}/info/iconRaw"))
         .map_err(|error| error.to_string())?;
+    let mut bounds = HitRect {
+        x,
+        y,
+        width: 31.0,
+        height: 42.0,
+    };
     let mut drew_icon = false;
-    if let Some(icon) = icon_node {
-        if canvas
-            .draw_node(
-                item_archive,
-                &icon,
-                &format!("{card_path}/info/iconRaw"),
-                x + 15.0,
-                y + 21.0,
-            )
-            .is_ok()
-        {
-            drew_icon = true;
+    let icon_path = format!("{card_path}/info/iconRaw");
+    if let Some(icon) = icon_node
+        && let Ok((width, height)) = dimensions(item_archive, &icon, &icon_path)
+    {
+        let (origin_x, origin_y) = vector_origin(&icon)
+            .or_else(|| bitmap_origin(item_archive, &icon, &icon_path).ok())
+            .unwrap_or((0, 0));
+        let anchor = (x + 15.0, y + 21.0);
+        bounds = HitRect {
+            x: (anchor.0 - origin_x as f32).round(),
+            y: (anchor.1 - origin_y as f32).round(),
+            width: f32::from(width),
+            height: f32::from(height),
+        };
+        if selected {
+            canvas.fill_rect(
+                bounds.x - 2.0,
+                bounds.y - 2.0,
+                bounds.width + 4.0,
+                bounds.height + 4.0,
+                [165, 114, 32, 255],
+            );
         }
+        drew_icon = canvas
+            .draw_node(item_archive, &icon, &icon_path, anchor.0, anchor.1)
+            .is_ok();
     }
-    if !drew_icon {
-        if let Some(cover) = optional(book, "cover")? {
-            let origin_x = vector_origin(&cover).map_or(0.0, |origin| origin.0 as f32);
-            let origin_y = vector_origin(&cover).map_or(0.0, |origin| origin.1 as f32);
-            canvas.draw_node(ui_archive, &cover, "cover", x + origin_x, y + origin_y)?;
-        }
+    if !drew_icon && let Some(cover) = optional(book, "cover")? {
+        let (origin_x, origin_y) = vector_origin(&cover).unwrap_or((0, 0));
+        canvas.draw_node(
+            ui_archive,
+            &cover,
+            "cover",
+            x + origin_x as f32,
+            y + origin_y as f32,
+        )?;
     }
-    // The legacy card geometry is 31x42 inside a 35x43 grid cell.
     card_hits.push(CardHit {
-        bounds: HitRect {
-            x: panel_x + x,
-            y: panel_y + y,
-            width: 31.0,
-            height: 42.0,
-        },
+        bounds: bounds.offset((panel_x, panel_y)),
         item_id: entry.item_id,
         mob_id: entry.mob_id,
     });
     Ok(())
 }
 
+#[derive(Default)]
+struct DetailLayout {
+    animation_area: Option<HitRect>,
+    list_area: Option<HitRect>,
+    tabs: Vec<(HitRect, DetailTab)>,
+    pages: Vec<(HitRect, usize)>,
+    page_count: usize,
+}
+
+fn draw_detail_button(
+    canvas: &mut Canvas,
+    font: &Font,
+    label: &str,
+    selected: bool,
+    bounds: HitRect,
+    panel_origin: (f32, f32),
+) -> HitRect {
+    let HitRect {
+        x,
+        y,
+        width,
+        height,
+    } = bounds;
+    let (edge, face, glint, shade) = if selected {
+        (
+            [121, 80, 32, 255],
+            [222, 176, 90, 255],
+            [255, 223, 150, 255],
+            [183, 130, 53, 255],
+        )
+    } else {
+        (
+            [154, 121, 74, 255],
+            [235, 218, 174, 255],
+            [252, 241, 208, 255],
+            [197, 165, 111, 255],
+        )
+    };
+    canvas.fill_rect(x, y, width, height, edge);
+    canvas.fill_rect(x + 1.0, y + 1.0, width - 2.0, height - 2.0, face);
+    canvas.fill_rect(x + 1.0, y + 1.0, width - 2.0, 1.0, glint);
+    canvas.fill_rect(x + 1.0, y + height - 2.0, width - 2.0, 1.0, shade);
+    canvas.draw_text(
+        font,
+        label,
+        x + width / 2.0,
+        y + 4.0,
+        10.0,
+        DETAIL_INK,
+        Align::Center,
+        width - 4.0,
+    );
+    bounds.offset(panel_origin)
+}
+
 fn draw_detail(
     canvas: &mut Canvas,
-    book: &NxNode,
-    ui_archive: &NxArchive,
     item_archive: &NxArchive,
     character_archive: &NxArchive,
     mob_archive: &NxArchive,
     string_archive: &NxArchive,
     entry: &CardEntry,
-    drop_scroll: usize,
-    detail_animation: Option<&DetailAnimation>,
+    tab: DetailTab,
+    page: usize,
     icon_cache: &mut HashMap<i32, Option<(u32, u32, Arc<[u8]>)>>,
     font: &Font,
-    ui_anchor_x: f32,
-) -> Result<usize, String> {
-    if let Some(info) = optional(book, "pageInfo/monsterInfo")? {
-        canvas.draw_node(ui_archive, &info, "pageInfo/monsterInfo", ui_anchor_x, 0.0)?;
-    }
-    let mob_id = entry.mob_id;
-    let mob_path = format!("{mob_id:07}.img");
-    let mob_root = mob_archive.root();
-    let mob = if mob_id > 0 {
-        mob_root
-            .resolve(&mob_path)
-            .map_err(|error| error.to_string())?
-    } else {
-        None
-    };
-    if detail_animation.is_none()
-        && let Some(mob) = mob.as_ref()
-    {
-        let stand = optional(mob, "stand/0")?.or(optional(mob, "fly/0")?);
-        if let Some(sprite) = stand {
-            canvas.draw_node(
-                mob_archive,
-                &sprite,
-                &format!("{mob_path}/stand/0"),
-                ui_anchor_x + 137.0,
-                155.0,
-            )?;
-        }
-    }
+    x: f32,
+    panel_origin: (f32, f32),
+) -> DetailLayout {
+    const WIDTH: f32 = 181.0;
+    let mut layout = DetailLayout::default();
     canvas.draw_text(
         font,
         &entry.mob_name,
-        ui_anchor_x + 137.0,
-        195.0,
-        12.0,
-        [20, 20, 20],
+        x + WIDTH / 2.0,
+        30.0,
+        14.0,
+        DETAIL_INK,
         Align::Center,
-        160.0,
+        WIDTH - 16.0,
     );
-    canvas.draw_text(
-        font,
-        &format!("Card level {}", entry.level),
-        ui_anchor_x + 137.0,
-        105.0,
-        9.0,
-        [91, 82, 67],
-        Align::Center,
-        120.0,
-    );
-
-    let info = mob
-        .as_ref()
-        .and_then(|mob| optional(mob, "info").ok().flatten());
-    let stat = |name: &str| -> i64 {
-        info.as_ref()
-            .and_then(|info| optional(info, name).ok().flatten())
-            .and_then(|node| integer_value(&node))
-            .unwrap_or(0)
-    };
-    let hp = stat("maxHP");
-    let mp = stat("maxMP");
-    let level = stat("level");
-    let exp = stat("exp");
-    canvas.draw_text(
-        font,
-        &hp.to_string(),
-        ui_anchor_x + 137.0,
-        218.0,
-        10.0,
-        [225, 58, 48],
-        Align::Center,
-        150.0,
-    );
-    canvas.draw_text(
-        font,
-        &mp.to_string(),
-        ui_anchor_x + 137.0,
-        236.0,
-        10.0,
-        [72, 135, 225],
-        Align::Center,
-        150.0,
-    );
-    canvas.draw_text(
-        font,
-        &format!("Level {level}    EXP {exp}"),
-        ui_anchor_x + 137.0,
-        255.0,
-        10.0,
-        [62, 58, 49],
-        Align::Center,
-        170.0,
-    );
-    let reward = string_archive
-        .root()
-        .resolve(&format!("MonsterBook.img/{mob_id}/reward"))
-        .map_err(|error| error.to_string())?
-        .map(|node| node.children().unwrap_or_default())
-        .unwrap_or_default();
-    let mut drops = Vec::new();
-    for drop in reward.into_iter().take(MAX_CARD_DROPS) {
-        let Some(item_id) = integer_value(&drop)
-            .and_then(|value| i32::try_from(value).ok())
-            .filter(|item_id| *item_id > 0)
-        else {
-            continue;
-        };
-        let Some((icon_width, icon_height, icon_pixels)) =
-            super::inventory_item_icon(item_id, item_archive, character_archive, icon_cache)
-        else {
-            continue;
-        };
-        drops.push((icon_width, icon_height, icon_pixels));
+    canvas.fill_rect(x + 20.0, 49.0, WIDTH - 40.0, 1.0, DETAIL_RULE);
+    for (column, (section, label)) in DetailTab::ALL.into_iter().enumerate() {
+        let button = draw_detail_button(
+            canvas,
+            font,
+            label,
+            tab == section,
+            HitRect {
+                x: x + 7.0 + column as f32 * 56.0,
+                y: 55.0,
+                width: 54.0,
+                height: 21.0,
+            },
+            panel_origin,
+        );
+        layout.tabs.push((button, section));
     }
 
-    let drop_count = drops.len();
-    let total_rows = drop_count.div_ceil(DROP_COLUMNS);
-    let max_scroll = total_rows.saturating_sub(DROP_VISIBLE_ROWS);
-    let first_row = drop_scroll.min(max_scroll);
-    let grid_x = ui_anchor_x + 255.0;
-    let grid_y = 165.0;
-    for row in 0..DROP_VISIBLE_ROWS {
-        for column in 0..DROP_COLUMNS {
-            let index = (first_row + row) * DROP_COLUMNS + column;
-            let Some((icon_width, icon_height, icon_pixels)) = drops.get(index) else {
-                continue;
-            };
-            let cell_x = grid_x + column as f32 * DROP_CELL_SIZE;
-            let cell_y = grid_y + row as f32 * DROP_CELL_SIZE;
-            super::composite_inventory_icon(
-                &mut canvas.pixels,
-                canvas.width,
-                canvas.height,
-                icon_pixels,
-                *icon_width as usize,
-                *icon_height as usize,
-                (cell_x + 7.0) as usize,
-                (cell_y + 7.0) as usize,
-                26,
+    if tab == DetailTab::Overview {
+        let area = HitRect {
+            x: x + 7.0,
+            y: 84.0,
+            width: WIDTH - 14.0,
+            height: 91.0,
+        };
+        canvas.fill_rect(
+            area.x,
+            area.y,
+            area.width,
+            area.height,
+            [235, 229, 209, 255],
+        );
+        layout.animation_area = Some(area.offset(panel_origin));
+        let info = mob_archive
+            .root()
+            .resolve(&format!("{:07}.img/info", entry.mob_id))
+            .ok()
+            .flatten();
+        for (index, (property, label)) in [
+            ("level", "Level"),
+            ("exp", "EXP"),
+            ("maxHP", "HP"),
+            ("maxMP", "MP"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stat_x = x + 8.0 + (index % 2) as f32 * 83.0;
+            let stat_y = 183.0 + (index / 2) as f32 * 36.0;
+            let value = info
+                .as_ref()
+                .and_then(|node| node.child(property).ok().flatten())
+                .and_then(|node| integer_value(&node))
+                .map_or_else(|| "—".to_owned(), |value| value.to_string());
+            canvas.draw_text(
+                font,
+                label,
+                stat_x,
+                stat_y,
+                10.0,
+                DETAIL_MUTED,
+                Align::Left,
+                74.0,
+            );
+            canvas.draw_text(
+                font,
+                &value,
+                stat_x,
+                stat_y + 13.0,
+                13.0,
+                DETAIL_INK,
+                Align::Left,
+                74.0,
             );
         }
+        canvas.draw_text(
+            font,
+            &format!("Card level {}", entry.level),
+            x + 8.0,
+            263.0,
+            10.0,
+            DETAIL_MUTED,
+            Align::Left,
+            WIDTH - 16.0,
+        );
+        return layout;
     }
-    Ok(drop_count)
+
+    let loot = tab == DetailTab::Loot;
+    let ids = detail_entry_ids(
+        string_archive,
+        entry.mob_id,
+        if loot { "reward" } else { "map" },
+        !loot,
+    );
+    layout.page_count = ids.len().div_ceil(DETAILS_PER_PAGE);
+    let page = page.min(layout.page_count.saturating_sub(1));
+    let list = HitRect {
+        x: x + 7.0,
+        y: 84.0,
+        width: WIDTH - 14.0,
+        height: 170.0,
+    };
+    layout.list_area = Some(list.offset(panel_origin));
+    if ids.is_empty() {
+        let notice = if loot {
+            "No drops listed."
+        } else {
+            "No locations listed."
+        };
+        canvas.draw_text(
+            font,
+            notice,
+            list.x + 3.0,
+            list.y + 12.0,
+            11.0,
+            DETAIL_MUTED,
+            Align::Left,
+            list.width - 6.0,
+        );
+        return layout;
+    }
+
+    let start = page * DETAILS_PER_PAGE;
+    for (row, &id) in ids[start..].iter().take(DETAILS_PER_PAGE).enumerate() {
+        let y = list.y + row as f32 * 34.0;
+        canvas.fill_rect(list.x, y + 31.0, list.width, 1.0, DETAIL_RULE);
+        if loot {
+            canvas.fill_rect(list.x + 2.0, y + 2.0, 27.0, 27.0, [168, 130, 77, 142]);
+            canvas.fill_rect(list.x + 3.0, y + 3.0, 25.0, 25.0, [240, 225, 184, 222]);
+            let name = super::item_string_property(id, string_archive, "name")
+                .unwrap_or_else(|| format!("Item #{id}"));
+            if let Some((width, height, pixels)) =
+                super::inventory_item_icon(id, item_archive, character_archive, icon_cache)
+            {
+                super::composite_inventory_icon(
+                    &mut canvas.pixels,
+                    canvas.width,
+                    canvas.height,
+                    &pixels,
+                    width as usize,
+                    height as usize,
+                    (list.x + 4.0) as usize,
+                    (y + 4.0) as usize,
+                    23,
+                );
+            }
+            draw_loot_name(canvas, font, &name, list.x + 32.0, y, list.width - 36.0);
+        } else {
+            let name =
+                super::map_string_name(string_archive, id).unwrap_or_else(|| format!("Map #{id}"));
+            let street =
+                super::map_string_street_name(string_archive, id).filter(|street| street != &name);
+            canvas.draw_text(
+                font,
+                &name,
+                list.x + 5.0,
+                y + if street.is_some() { 2.0 } else { 9.0 },
+                11.0,
+                DETAIL_INK,
+                Align::Left,
+                list.width - 10.0,
+            );
+            if let Some(street) = street {
+                canvas.draw_text(
+                    font,
+                    &street,
+                    list.x + 5.0,
+                    y + 16.0,
+                    9.0,
+                    DETAIL_MUTED,
+                    Align::Left,
+                    list.width - 10.0,
+                );
+            }
+        }
+    }
+
+    if layout.page_count > 1 {
+        canvas.draw_text(
+            font,
+            &format!("{} / {}", page + 1, layout.page_count),
+            x + WIDTH / 2.0,
+            263.0,
+            10.0,
+            DETAIL_MUTED,
+            Align::Center,
+            75.0,
+        );
+        for (target, label, left) in [
+            (page.checked_sub(1), "<", list.x),
+            (
+                (page + 1 < layout.page_count).then_some(page + 1),
+                ">",
+                list.x + list.width - 25.0,
+            ),
+        ] {
+            if let Some(target) = target {
+                let bounds = draw_detail_button(
+                    canvas,
+                    font,
+                    label,
+                    false,
+                    HitRect {
+                        x: left,
+                        y: 258.0,
+                        width: 25.0,
+                        height: 22.0,
+                    },
+                    panel_origin,
+                );
+                layout.pages.push((bounds, target));
+            }
+        }
+    }
+    layout
+}
+
+fn draw_loot_name(canvas: &mut Canvas, font: &Font, name: &str, x: f32, y: f32, width: f32) {
+    const SIZE: f32 = 11.0;
+    if super::ui_foundation::measure_text(font, name, SIZE) > width
+        && let Some((split, _)) = name
+            .match_indices(' ')
+            .take_while(|(i, _)| {
+                super::ui_foundation::measure_text(font, &name[..*i], SIZE) <= width
+            })
+            .last()
+    {
+        canvas.draw_text(
+            font,
+            &name[..split],
+            x,
+            y + 2.0,
+            SIZE,
+            DETAIL_INK,
+            Align::Left,
+            width,
+        );
+        let tail = super::ui_foundation::ellipsize(font, name[split..].trim_start(), SIZE, width);
+        canvas.draw_text(
+            font,
+            &tail,
+            x,
+            y + 15.0,
+            SIZE,
+            DETAIL_INK,
+            Align::Left,
+            width,
+        );
+    } else {
+        let name = super::ui_foundation::ellipsize(font, name, SIZE, width);
+        canvas.draw_text(
+            font,
+            &name,
+            x,
+            y + 9.0,
+            SIZE,
+            DETAIL_INK,
+            Align::Left,
+            width,
+        );
+    }
+}
+
+fn detail_entry_ids(archive: &NxArchive, mob_id: i32, field: &str, allow_zero: bool) -> Vec<i32> {
+    let Some(list) = archive
+        .root()
+        .resolve(&format!("MonsterBook.img/{mob_id}/{field}"))
+        .ok()
+        .flatten()
+    else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    super::numeric_children(&list)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|node| integer_value(&node).and_then(|value| i32::try_from(value).ok()))
+        .filter(|&id| (id > 0 || id == 0 && allow_zero) && seen.insert(id))
+        .take(MAX_DETAIL_ENTRIES)
+        .collect()
 }
 
 fn draw_number(

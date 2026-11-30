@@ -670,18 +670,6 @@ fn learned_skill_level(
     resolve_ui_path(&archive.root(), &path).ok().flatten()
 }
 
-fn legacy_y_below(footholds: &FootholdTree, x: i16, y: i16) -> i16 {
-    footholds
-        .find_below(f64::from(x), f64::from(y))
-        .map(|(_, ground_y)| {
-            (ground_y
-                .trunc()
-                .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16)
-                .saturating_sub(1)
-        })
-        .unwrap_or_else(|| footholds.bounds().bottom.saturating_sub(1))
-}
-
 fn integer_property(node: &openstory_assets::NxNode, name: &str) -> Option<i64> {
     match node
         .child(name)

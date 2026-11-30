@@ -1,8 +1,5 @@
 use super::*;
 
-const TOWN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
-const TOWN_QUERY_LATE_REPLY_WINDOW: Duration = Duration::from_secs(10);
-
 impl ClientApp {
     pub(super) fn open_world_map(&mut self) {
         let Some((map_id, _)) = self.current_field else {
@@ -60,13 +57,11 @@ impl ClientApp {
     }
 
     pub(super) fn update_visited_towns_from_message(&mut self, message: &str) -> bool {
+        let now = Instant::now();
         let normalized = message.trim().to_lowercase();
-        if normalized == "@towns" {
-            return true;
-        }
         if let Some((map_id, requested_at)) = self.world_map.pending_town_travel {
             if normalized.starts_with("traveling to ")
-                && Instant::now().saturating_duration_since(requested_at) <= Duration::from_secs(10)
+                && now.saturating_duration_since(requested_at) <= Duration::from_secs(10)
             {
                 self.world_map.visited_towns.insert(map_id);
                 self.world_map.pending_town_travel = None;
@@ -75,44 +70,15 @@ impl ClientApp {
                 }
                 return true;
             }
-            if Instant::now().saturating_duration_since(requested_at) > Duration::from_secs(10) {
+            if now.saturating_duration_since(requested_at) > Duration::from_secs(10) {
                 self.world_map.pending_town_travel = None;
             }
         }
-        let late_query_reply_allowed = self.world_map.town_query_timed_out
-            && self.world_map.town_query_sent_at.is_some_and(|sent_at| {
-                Instant::now().saturating_duration_since(sent_at) <= TOWN_QUERY_LATE_REPLY_WINDOW
-            });
-        if !self.world_map.town_query_pending && !late_query_reply_allowed {
-            self.world_map.town_query_timed_out = false;
-            self.world_map.town_query_sent_at = None;
-            return false;
-        }
-        if normalized.contains("you have not visited any towns yet") {
-            self.world_map.visited_towns.clear();
-            self.world_map.town_query_pending = false;
-            self.world_map.town_query_sent_at = None;
-            self.world_map.town_query_received_reply = true;
-            self.world_map.town_query_timed_out = false;
+        let handled = self.world_map.consume_visited_town_reply(message, now);
+        if handled && self.world_map.open {
             self.refresh_world_map_texture();
-            return true;
         }
-        let Some(catalog) = self.world_map.search_catalog.as_ref() else {
-            return false;
-        };
-        let Some(visited_towns) = world_map::visited_town_ids_from_reply(catalog, message) else {
-            return false;
-        };
-        if normalized.starts_with("visited towns") {
-            self.world_map.visited_towns.clear();
-        }
-        self.world_map.visited_towns.extend(visited_towns);
-        self.world_map.town_query_pending = true;
-        self.world_map.town_query_timed_out = false;
-        self.world_map.town_query_sent_at = Some(Instant::now());
-        self.world_map.town_query_received_reply = true;
-        self.refresh_world_map_texture();
-        true
+        handled
     }
 
     pub(super) fn teleport_to_town(&mut self, map_id: i32) {
@@ -809,14 +775,14 @@ impl ClientApp {
             self.monster_book.page,
             self.monster_book.category,
             self.monster_book.selected_card,
-            Some(self.monster_book.current_detail_animation()),
             self.monster_book.search_open,
             &self.monster_book.search_query,
             self.monster_book.search_notice.as_deref(),
             self.monster_book.set_effect_open,
             self.monster_book.set_scroll,
             self.monster_book.selected_set,
-            self.monster_book.drop_scroll,
+            self.monster_book.detail_tab,
+            self.monster_book.detail_page,
             &mut self.inventory_icon_cache,
             &self.font,
         ) {
@@ -915,7 +881,6 @@ impl ClientApp {
             self.monster_book.selected_set = None;
             self.monster_book.set_scroll = 0;
             self.monster_book.clear_selected_card();
-            self.monster_book.drop_scroll = 0;
             self.monster_book.search_open = false;
             refresh = true;
         } else if let Some(set_index) = self
@@ -935,7 +900,6 @@ impl ClientApp {
         {
             self.monster_book.page = self.monster_book.page.saturating_sub(1);
             self.monster_book.clear_selected_card();
-            self.monster_book.drop_scroll = 0;
             refresh = true;
         } else if self
             .monster_book
@@ -944,7 +908,6 @@ impl ClientApp {
         {
             self.monster_book.page = self.monster_book.page.saturating_add(1);
             self.monster_book.clear_selected_card();
-            self.monster_book.drop_scroll = 0;
             refresh = true;
         } else if let Some(category) = self
             .monster_book
@@ -957,9 +920,29 @@ impl ClientApp {
                 (self.monster_book.category != Some(category)).then_some(category);
             self.monster_book.page = 0;
             self.monster_book.clear_selected_card();
-            self.monster_book.drop_scroll = 0;
             self.monster_book.set_effect_open = false;
             self.monster_book.selected_set = None;
+            refresh = true;
+        } else if let Some((_, tab)) = self
+            .monster_book
+            .detail_tabs
+            .iter()
+            .find(|(bounds, _)| bounds.contains(cursor.x, cursor.y))
+            .copied()
+        {
+            if self.monster_book.detail_tab != tab {
+                self.monster_book.detail_tab = tab;
+                self.monster_book.detail_page = 0;
+                refresh = true;
+            }
+        } else if let Some((_, page)) = self
+            .monster_book
+            .detail_pages
+            .iter()
+            .find(|(bounds, _)| bounds.contains(cursor.x, cursor.y))
+            .copied()
+        {
+            self.monster_book.detail_page = page;
             refresh = true;
         } else if let Some((item_id, mob_id)) = self
             .monster_book
@@ -970,7 +953,6 @@ impl ClientApp {
         {
             self.monster_book
                 .select_card(item_id, mob_id, &self.mob_archive);
-            self.monster_book.drop_scroll = 0;
             self.monster_book.set_effect_open = false;
             self.monster_book.selected_set = None;
             refresh = true;
@@ -983,17 +965,10 @@ impl ClientApp {
             refresh = true;
         } else if self
             .monster_book
-            .drop_area
-            .is_some_and(|bounds| bounds.contains(cursor.x, cursor.y))
-        {
-            return true;
-        } else if self
-            .monster_book
             .detail_back
             .is_some_and(|bounds| bounds.contains(cursor.x, cursor.y))
         {
             self.monster_book.clear_selected_card();
-            self.monster_book.drop_scroll = 0;
             refresh = true;
         }
         if refresh {
@@ -1002,29 +977,26 @@ impl ClientApp {
         true
     }
 
-    pub(super) fn scroll_monster_book_drops(&mut self, cursor: Point, amount: f32) -> bool {
-        if !self.monster_book.open || self.monster_book.search_open {
+    pub(super) fn scroll_monster_book_details(&mut self, cursor: Point, amount: f32) -> bool {
+        if !self.monster_book.open
+            || self.monster_book.search_open
+            || !self
+                .monster_book
+                .detail_list_area
+                .is_some_and(|area| area.contains(cursor.x, cursor.y))
+        {
             return false;
         }
-        let Some(area) = self.monster_book.drop_area else {
-            return false;
-        };
-        if !area.contains(cursor.x, cursor.y) {
-            return false;
-        }
-        let max_scroll = monster_book::drop_scroll_max(self.monster_book.drop_count);
+        let page = self.monster_book.detail_page;
         let next = if amount > 0.0 {
-            self.monster_book.drop_scroll.saturating_sub(1)
+            page.saturating_sub(1)
         } else if amount < 0.0 {
-            self.monster_book
-                .drop_scroll
-                .saturating_add(1)
-                .min(max_scroll)
+            (page + 1).min(self.monster_book.detail_page_count.saturating_sub(1))
         } else {
-            self.monster_book.drop_scroll
+            page
         };
-        if next != self.monster_book.drop_scroll {
-            self.monster_book.drop_scroll = next;
+        if next != page {
+            self.monster_book.detail_page = next;
             self.refresh_monster_book_texture();
         }
         true
@@ -1037,7 +1009,6 @@ impl ClientApp {
         }
         if let Some(page) = monster_book::find_card_page(
             &self.item_archive,
-            &self.mob_archive,
             &self.string_archive,
             &self.monster_book.card_updates,
             self.monster_book.category,
@@ -1045,7 +1016,6 @@ impl ClientApp {
         ) {
             self.monster_book.page = page;
             self.monster_book.clear_selected_card();
-            self.monster_book.drop_scroll = 0;
             self.monster_book.search_open = false;
             self.monster_book.search_notice = None;
         } else {
@@ -1238,18 +1208,7 @@ impl ClientApp {
             if is_double_click {
                 self.world_map.last_marker_click = None;
                 self.world_map.search_focused = false;
-                let query_idle = self.world_map.town_query_pending
-                    && self
-                        .world_map
-                        .town_query_sent_at
-                        .is_some_and(|at| now.saturating_duration_since(at) >= TOWN_QUERY_TIMEOUT);
-                if query_idle {
-                    self.world_map.town_query_pending = false;
-                    self.world_map.town_query_timed_out = !self.world_map.town_query_received_reply;
-                    if !self.world_map.town_query_timed_out {
-                        self.world_map.town_query_sent_at = None;
-                    }
-                }
+                self.world_map.expire_town_query(now);
                 let query_expired = self.world_map.town_query_timed_out;
                 if !self.channel_connected {
                     self.show_server_notice_popup(
@@ -1343,26 +1302,7 @@ impl ClientApp {
         if !self.world_map.open {
             return;
         }
-        let query_idle = self.world_map.town_query_pending
-            && self
-                .world_map
-                .town_query_sent_at
-                .is_some_and(|at| now.saturating_duration_since(at) >= TOWN_QUERY_TIMEOUT);
-        if query_idle {
-            self.world_map.town_query_pending = false;
-            self.world_map.town_query_timed_out = !self.world_map.town_query_received_reply;
-            if !self.world_map.town_query_timed_out {
-                self.world_map.town_query_sent_at = None;
-            }
-        }
-        if self.world_map.town_query_timed_out
-            && self.world_map.town_query_sent_at.is_some_and(|sent_at| {
-                now.saturating_duration_since(sent_at) > TOWN_QUERY_LATE_REPLY_WINDOW
-            })
-        {
-            self.world_map.town_query_timed_out = false;
-            self.world_map.town_query_sent_at = None;
-        }
+        self.world_map.expire_town_query(now);
         if self
             .world_map
             .pending_town_travel

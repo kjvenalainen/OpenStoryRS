@@ -145,6 +145,10 @@ pub(super) fn hit_test(regions: &[HitRegion], x: f32, y: f32) -> Option<HitActio
         .map(|region| region.action)
 }
 
+pub(super) fn local_x(viewport_x: f32, viewport_width: f32) -> f32 {
+    viewport_x - (viewport_width - WIDTH as f32) * 0.5
+}
+
 pub(super) fn cash_inventory_scroll_area() -> Rect {
     let scale_x = WIDTH as f32 / CASH_SHOP_WIDTH as f32;
     let scale_y = HEIGHT as f32 / CASH_SHOP_HEIGHT as f32;
@@ -2365,6 +2369,28 @@ impl Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centered_shop_inputs_match_hit_and_scroll_regions() {
+        let regions = [logical_region(
+            10.0,
+            10.0,
+            200.0,
+            80.0,
+            HitAction::Product(4),
+        )];
+        for width in [1024.0, 1365.0] {
+            let offset = (width - 1024.0) * 0.5;
+            assert_eq!(
+                hit_test(&regions, local_x(offset + 20.0, width), 20.0),
+                Some(HitAction::Product(4))
+            );
+            assert_eq!(hit_test(&regions, local_x(offset - 1.0, width), 20.0), None);
+            let area = cash_inventory_scroll_area();
+            assert!(area.contains(local_x(offset + 10.0, width), area.y + 1.0));
+            assert!(!area.contains(local_x(offset - 1.0, width), area.y + 1.0));
+        }
+    }
 
     #[test]
     fn preview_tab_hit_regions_cover_the_authored_headers() {

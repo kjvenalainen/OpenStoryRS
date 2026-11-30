@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn orbis_ground_teleport_ignores_walls_on_other_layers() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let maps = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let map = maps
+        .root()
+        .resolve("Map/Map2/200000000.img")
+        .unwrap()
+        .unwrap();
+    let tree = load_map_footholds(&map).unwrap().unwrap();
+    assert_eq!(
+        tree.horizontal_teleport_target(135, 142, 1, 130),
+        Some((265, 143.0))
+    );
+    assert_eq!(
+        tree.horizontal_teleport_target(225, 142, -1, 130),
+        Some((95, 143.0))
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews forest background screenshot"]
+fn render_forest_background_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let font = load_system_font().unwrap();
+    let mut scene = load_map_scene(&archive, None, 101_000_100, 0, None, &font, 1024.0).unwrap();
+    for background in &scene.map_scene.as_ref().unwrap().map_backgrounds {
+        for sprite in &mut scene.sprites[background.sprites.clone()] {
+            sprite.rect = super::super::event_loop::map_background_draw_rect(
+                sprite.rect,
+                background.horizontal_tiled,
+                background.vertical_tiled,
+            );
+        }
+    }
+    let image = compose_scene(&scene.sprites, 1024, 768);
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/forest-background-101000100.png");
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &image).unwrap();
+}
+
+#[test]
 fn scripted_portals_reach_the_server_and_exits_take_priority() {
     let portal = |portal_type, name: &str, target_map_id| MapPortalRuntime {
         portal_type,

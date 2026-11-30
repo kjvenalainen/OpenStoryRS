@@ -1,5 +1,32 @@
 use super::*;
 
+fn window_can_save_placement(window: &Window) -> bool {
+    window.fullscreen().is_none() && !window.is_maximized() && window.is_minimized() != Some(true)
+}
+
+fn window_position_visible(position: (i32, i32), monitors: &[(i32, i32, u32, u32)]) -> bool {
+    monitors.is_empty()
+        || monitors.iter().any(|&(x, y, width, height)| {
+            let (left, top) = (i64::from(x), i64::from(y));
+            let (px, py) = (i64::from(position.0), i64::from(position.1));
+            px >= left
+                && py >= top
+                && px + 64 <= left + i64::from(width)
+                && py + 32 <= top + i64::from(height)
+        })
+}
+
+impl ClientApp {
+    fn save_window_placement(&mut self) {
+        if self.window_placement_changed.take().is_none() {
+            return;
+        }
+        if let Err(error) = self.window_placement.save() {
+            eprintln!("OpenStoryRS: could not save window placement: {error}");
+        }
+    }
+}
+
 fn map_background_hidden_for_quality(
     scene: &MapSceneRuntime,
     draw_index: usize,
@@ -17,6 +44,66 @@ fn map_background_hidden_for_quality(
     })
 }
 
+pub(super) fn map_background_draw_rect(
+    mut rect: SpriteRect,
+    horizontal_tiled: bool,
+    vertical_tiled: bool,
+) -> SpriteRect {
+    if horizontal_tiled {
+        rect.x = rect.x.round();
+    }
+    if vertical_tiled {
+        rect.y = rect.y.round();
+    }
+    rect
+}
+
+#[cfg(test)]
+mod background_draw_tests {
+    use super::*;
+
+    #[test]
+    fn saved_position_must_leave_the_title_bar_on_a_connected_monitor() {
+        let monitors = [(-1920, 0, 1920, 1080), (0, 0, 2560, 1440)];
+        assert!(window_position_visible((-1500, 100), &monitors));
+        assert!(window_position_visible((50, 50), &monitors));
+        assert!(!window_position_visible((3000, 50), &monitors));
+        assert!(!window_position_visible((0, 1430), &monitors));
+        assert!(window_position_visible((3000, 50), &[]));
+    }
+
+    #[test]
+    fn tiled_backgrounds_share_edges_without_changing_their_size() {
+        let tile = SpriteRect {
+            x: 10.4,
+            y: 20.6,
+            width: 265.0,
+            height: 265.0,
+            blend_mode: BlendMode::Additive,
+        };
+        let first = map_background_draw_rect(tile, true, true);
+        let next = map_background_draw_rect(
+            SpriteRect {
+                x: tile.x + tile.width,
+                y: tile.y + tile.height,
+                ..tile
+            },
+            true,
+            true,
+        );
+        assert_eq!(
+            (first.x, first.y, first.width, first.height),
+            (10.0, 21.0, 265.0, 265.0)
+        );
+        assert_eq!(
+            (first.x + first.width, first.y + first.height),
+            (next.x, next.y)
+        );
+        let untiled = map_background_draw_rect(tile, false, false);
+        assert_eq!((untiled.x, untiled.y), (tile.x, tile.y));
+    }
+}
+
 impl ApplicationHandler for ClientApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -24,13 +111,30 @@ impl ApplicationHandler for ClientApp {
         }
         debug_ui_stage("resumed; creating window");
 
+        let (width, height) = self
+            .window_placement
+            .size
+            .unwrap_or((self.display_settings.width, self.display_settings.height));
         let mut attributes = Window::default_attributes()
             .with_title("OpenStoryRS")
             .with_resizable(true)
             .with_inner_size(winit::dpi::LogicalSize::new(
-                f64::from(self.display_settings.width),
-                f64::from(self.display_settings.height),
+                f64::from(width),
+                f64::from(height),
             ));
+        if let Some((x, y)) = self.window_placement.position {
+            let monitors: Vec<_> = event_loop
+                .available_monitors()
+                .map(|monitor| {
+                    let position = monitor.position();
+                    let size = monitor.size();
+                    (position.x, position.y, size.width, size.height)
+                })
+                .collect();
+            if window_position_visible((x, y), &monitors) {
+                attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
+        }
         if self.display_settings.fullscreen {
             attributes =
                 attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
@@ -470,7 +574,7 @@ impl ApplicationHandler for ClientApp {
                     }
                 }
                 if let Some(popup) = self.server_notice_popup.as_ref() {
-                    if rect_contains(popup.button, cursor) {
+                    if rect_contains(self.login_scene_rect(popup.button), cursor) {
                         self.audio
                             .play_ui_sound(&self.sound_archive, "UI.img/BtMouseClick");
                         self.respond_to_server_notice(true);
@@ -480,9 +584,9 @@ impl ApplicationHandler for ClientApp {
                 if let Some(confirmation) = self.character_delete_confirmation {
                     let step = confirmation.step.index();
                     let accept = self.character_delete_confirmation_buttons[step][0]
-                        .is_some_and(|bounds| rect_contains(bounds, cursor));
+                        .is_some_and(|bounds| rect_contains(self.login_scene_rect(bounds), cursor));
                     let cancel = self.character_delete_confirmation_buttons[step][1]
-                        .is_some_and(|bounds| rect_contains(bounds, cursor));
+                        .is_some_and(|bounds| rect_contains(self.login_scene_rect(bounds), cursor));
                     if accept || cancel {
                         self.audio
                             .play_ui_sound(&self.sound_archive, "UI.img/BtMouseClick");
@@ -492,9 +596,9 @@ impl ApplicationHandler for ClientApp {
                 }
                 if self.quit_confirmation {
                     let accept = self.quit_confirmation_buttons[0]
-                        .is_some_and(|bounds| rect_contains(bounds, cursor));
+                        .is_some_and(|bounds| rect_contains(self.login_scene_rect(bounds), cursor));
                     let cancel = self.quit_confirmation_buttons[1]
-                        .is_some_and(|bounds| rect_contains(bounds, cursor));
+                        .is_some_and(|bounds| rect_contains(self.login_scene_rect(bounds), cursor));
                     self.quit_confirmation = false;
                     if accept {
                         self.quit_requested = true;
@@ -575,6 +679,9 @@ impl ApplicationHandler for ClientApp {
                     return;
                 }
                 let clicked_dialog_window = self.topmost_dialog_window_at(cursor);
+                if let Some(shop) = self.npc_shop.as_mut() {
+                    shop.keyboard_focused = clicked_dialog_window == Some(DialogWindow::NpcShop);
+                }
                 if clicked_dialog_window.is_some_and(|window| self.raise_dialog_window(window))
                     && let Some(window) = self.window.as_ref()
                 {
@@ -1292,10 +1399,12 @@ impl ApplicationHandler for ClientApp {
                     }
                     return;
                 }
-                if self.cursor.is_some_and(|cursor| {
-                    self.dialog_window_hit_test(DialogWindow::MonsterBook, cursor)
-                        && self.scroll_monster_book_drops(cursor, amount)
-                }) {
+                if let Some(cursor) = cursor
+                    && self.cursor.is_some_and(|screen_cursor| {
+                        self.dialog_window_hit_test(DialogWindow::MonsterBook, screen_cursor)
+                    })
+                    && self.scroll_monster_book_details(cursor, amount)
+                {
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }
@@ -1647,7 +1756,9 @@ impl ApplicationHandler for ClientApp {
                     }
                 } else if self.cash_shop.is_some()
                     && cursor.is_some_and(|cursor| {
-                        (198.0..1004.0).contains(&cursor.x) && (78.0..610.0).contains(&cursor.y)
+                        (198.0..1004.0)
+                            .contains(&cash_shop_ui::local_x(cursor.x, self.logical_width()))
+                            && (78.0..610.0).contains(&cursor.y)
                     })
                 {
                     let max_page = self.cash_shop_max_page();
@@ -2449,7 +2560,23 @@ impl ApplicationHandler for ClientApp {
                 if self.npc_shop.is_some()
                     && self.focused_dialog_window() == Some(DialogWindow::NpcShop)
                 {
-                    self.key_npc_shop(&event);
+                    if self
+                        .npc_shop
+                        .as_ref()
+                        .is_some_and(|shop| !shop.keyboard_focused)
+                        && event.state == ElementState::Pressed
+                        && !event.repeat
+                    {
+                        if self.is_menu_binding(event.physical_key, 0) {
+                            self.toggle_equipment_inventory();
+                        } else if self.is_menu_binding(event.physical_key, 1) {
+                            self.open_inventory_tab(self.inventory_tab);
+                        } else {
+                            self.key_npc_shop(&event);
+                        }
+                    } else {
+                        self.key_npc_shop(&event);
+                    }
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }
@@ -3506,7 +3633,36 @@ impl ApplicationHandler for ClientApp {
                 self.window_focused = true;
                 self.audio.set_music_volume(self.effective_music_volume());
             }
+            WindowEvent::Moved(position) => {
+                if self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window_can_save_placement(window))
+                {
+                    let position = (position.x, position.y);
+                    if self.window_placement.position != Some(position) {
+                        self.window_placement.position = Some(position);
+                        self.window_placement_changed = Some(Instant::now());
+                    }
+                }
+            }
             WindowEvent::Resized(size) => {
+                if let Some(window) = self
+                    .window
+                    .as_ref()
+                    .filter(|window| window_can_save_placement(window))
+                {
+                    let logical = size.to_logical::<f64>(window.scale_factor());
+                    let width = logical.width.round() as u32;
+                    let height = logical.height.round() as u32;
+                    if (160..=7680).contains(&width)
+                        && (120..=4320).contains(&height)
+                        && self.window_placement.size != Some((width, height))
+                    {
+                        self.window_placement.size = Some((width, height));
+                        self.window_placement_changed = Some(Instant::now());
+                    }
+                }
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.resize(size);
                 }
@@ -3641,36 +3797,21 @@ impl ApplicationHandler for ClientApp {
                                 .iter()
                                 .find(|background| background.sprites.contains(&draw_index))
                         });
-                        // Extend repeated tiles one logical pixel on each tiled edge so
-                        // camera movement cannot expose a flashing seam between quads.
                         let (horizontal_tiled, vertical_tiled) = background
                             .map(|background| {
                                 (background.horizontal_tiled, background.vertical_tiled)
                             })
                             .unwrap_or((false, false));
-                        let width = rect.width + if horizontal_tiled { 2.0 } else { 0.0 };
-                        let height = rect.height + if vertical_tiled { 2.0 } else { 0.0 };
-                        // Keep tiled edges on logical pixel boundaries as camera offsets move.
-                        let (x, y) = background.map_or((rect.x, rect.y), |background| {
-                            (
-                                if background.horizontal_tiled {
-                                    rect.x.round() - 1.0
-                                } else {
-                                    rect.x
-                                },
-                                if background.vertical_tiled {
-                                    rect.y.round() - 1.0
-                                } else {
-                                    rect.y
-                                },
-                            )
-                        });
+                        // Adjacent tiles share a pixel-aligned edge without overlapping;
+                        // overlap would brighten translucent and additive backgrounds.
+                        let rect =
+                            map_background_draw_rect(*rect, horizontal_tiled, vertical_tiled);
                         draws.push(SpriteDraw {
                             texture,
-                            x,
-                            y,
-                            width,
-                            height,
+                            x: rect.x,
+                            y: rect.y,
+                            width: rect.width,
+                            height: rect.height,
                             uv: [0.0, 0.0, 1.0, 1.0],
                             tint: [1.0, 1.0, 1.0],
                             blend_mode: rect.blend_mode,
@@ -3754,26 +3895,8 @@ impl ApplicationHandler for ClientApp {
                     && let Some(white) = self.solid_textures.get(1)
                 {
                     let mut warning_stats = character.stats.clone();
-                    let hyperbody_hp = self.active_buff_value(
-                        openstory_protocol::BuffMaskGroup::Second,
-                        0x0000_2000_0000_0000,
-                    );
-                    if hyperbody_hp > 0 {
-                        warning_stats.max_hp =
-                            ((i32::from(warning_stats.max_hp) * (100 + i32::from(hyperbody_hp)))
-                                / 100)
-                                .clamp(0, i32::from(u16::MAX)) as u16;
-                    }
-                    let hyperbody_mp = self.active_buff_value(
-                        openstory_protocol::BuffMaskGroup::Second,
-                        0x0000_4000_0000_0000,
-                    );
-                    if hyperbody_mp > 0 {
-                        warning_stats.max_mp =
-                            ((i32::from(warning_stats.max_mp) * (100 + i32::from(hyperbody_mp)))
-                                / 100)
-                                .clamp(0, i32::from(u16::MAX)) as u16;
-                    }
+                    (warning_stats.max_hp, warning_stats.max_mp) =
+                        self.effective_resource_maxima(warning_stats.max_hp, warning_stats.max_mp);
                     for (tint, opacity) in [
                         (
                             [1.0, 0.0, 0.0],
@@ -4466,7 +4589,7 @@ impl ApplicationHandler for ClientApp {
                     for (texture, y) in self.field_textures.iter().zip([ACCOUNT_Y, PASSWORD_Y]) {
                         draws.push(SpriteDraw {
                             texture,
-                            x: FIELD_X,
+                            x: FIELD_X + self.login_scene_offset_x(),
                             y,
                             width: FIELD_WIDTH as f32,
                             height: FIELD_HEIGHT as f32,
@@ -4624,7 +4747,7 @@ impl ApplicationHandler for ClientApp {
                     if let Some(white) = self.solid_textures.get(1) {
                         draws.push(SpriteDraw {
                             texture: white,
-                            x: 248.0,
+                            x: 248.0 + self.login_scene_offset_x(),
                             y: 289.0,
                             width: PIC_DIALOG_WIDTH as f32 + 8.0,
                             height: PIC_DIALOG_HEIGHT as f32 + 8.0,
@@ -4638,7 +4761,7 @@ impl ApplicationHandler for ClientApp {
                     if let Some(black) = self.solid_textures.first() {
                         draws.push(SpriteDraw {
                             texture: black,
-                            x: 252.0,
+                            x: 252.0 + self.login_scene_offset_x(),
                             y: 293.0,
                             width: PIC_DIALOG_WIDTH as f32,
                             height: PIC_DIALOG_HEIGHT as f32,
@@ -4652,7 +4775,7 @@ impl ApplicationHandler for ClientApp {
                     if let Some(texture) = self.pic_dialog_texture.as_ref() {
                         draws.push(SpriteDraw {
                             texture,
-                            x: 252.0,
+                            x: 252.0 + self.login_scene_offset_x(),
                             y: 293.0,
                             width: PIC_DIALOG_WIDTH as f32,
                             height: PIC_DIALOG_HEIGHT as f32,
@@ -4890,6 +5013,7 @@ impl ApplicationHandler for ClientApp {
                     }
                     for (texture_index, rect) in self.quit_confirmation_draws.iter().copied() {
                         if let Some(texture) = self.sprite_textures.get(texture_index) {
+                            let rect = self.login_scene_rect(rect);
                             draws.push(SpriteDraw {
                                 texture,
                                 x: rect.x,
@@ -4924,6 +5048,7 @@ impl ApplicationHandler for ClientApp {
                         &self.character_delete_confirmation_draws[confirmation.step.index()];
                     for (texture_index, rect) in dialog_draws.iter().copied() {
                         if let Some(texture) = self.sprite_textures.get(texture_index) {
+                            let rect = self.login_scene_rect(rect);
                             draws.push(SpriteDraw {
                                 texture,
                                 x: rect.x,
@@ -5053,7 +5178,7 @@ impl ApplicationHandler for ClientApp {
                     }
                     draws.push(SpriteDraw {
                         texture: &popup.texture,
-                        x: popup.panel.x,
+                        x: popup.panel.x + self.login_scene_offset_x(),
                         y: popup.panel.y,
                         width: popup.panel.width,
                         height: popup.panel.height,
@@ -5343,6 +5468,31 @@ impl ApplicationHandler for ClientApp {
                 {
                     draws.push(item_tooltip::draw(texture, cursor));
                 }
+                let login_canvas_offset = self.login_scene_offset_x();
+                if login_canvas_offset > 0.0
+                    && let Some(black) = self.solid_textures.first()
+                {
+                    for (x, width) in [
+                        (0.0, login_canvas_offset),
+                        (
+                            login_canvas_offset + 1024.0,
+                            self.logical_width() - login_canvas_offset - 1024.0,
+                        ),
+                    ] {
+                        draws.push(SpriteDraw {
+                            texture: black,
+                            x,
+                            y: 0.0,
+                            width,
+                            height: 768.0,
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            tint: [1.0, 1.0, 1.0],
+                            blend_mode: BlendMode::Alpha,
+                            flip_x: false,
+                            opacity: 1.0,
+                        });
+                    }
+                }
                 if let Some(renderer) = self.renderer.as_mut() {
                     let result = renderer.render_sprites(&draws);
                     if let Err(error) = result {
@@ -5359,6 +5509,12 @@ impl ApplicationHandler for ClientApp {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if self
+            .window_placement_changed
+            .is_some_and(|changed| changed.elapsed() >= Duration::from_millis(500))
+        {
+            self.save_window_placement();
+        }
         if !self.debug_event_loop_logged
             && std::env::var("OPENSTORY_DEBUG_NETWORK").as_deref() == Ok("1")
         {
@@ -5500,5 +5656,9 @@ impl ApplicationHandler for ClientApp {
             self.next_frame = now + Duration::from_millis(16);
         }
         _event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.save_window_placement();
     }
 }

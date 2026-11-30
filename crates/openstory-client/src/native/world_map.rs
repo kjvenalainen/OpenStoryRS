@@ -12,12 +12,13 @@ pub(super) const MAX_VISIBLE_SEARCH_RESULTS: usize = 4;
 const SEARCH_RESULT_TOP: f32 = 54.0;
 const SEARCH_RESULT_HEIGHT: f32 = 20.0;
 const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(500);
+const TOWN_QUERY_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+const TOWN_QUERY_LATE_REPLY_WINDOW: Duration = Duration::from_secs(10);
 
 pub(super) struct SearchEntry {
     pub map_id: i32,
     pub title: String,
     pub world_map: String,
-    is_town: bool,
     title_key: String,
     description_key: String,
     map_id_key: String,
@@ -205,6 +206,48 @@ impl State {
         }
     }
 
+    pub fn expire_town_query(&mut self, now: Instant) {
+        let Some(sent_at) = self.town_query_sent_at else {
+            return;
+        };
+        let idle = now.saturating_duration_since(sent_at);
+        if self.town_query_pending && idle >= TOWN_QUERY_IDLE_TIMEOUT {
+            self.town_query_pending = false;
+            self.town_query_timed_out = !self.town_query_received_reply;
+        }
+        if idle > TOWN_QUERY_LATE_REPLY_WINDOW {
+            self.town_query_sent_at = None;
+            self.town_query_timed_out = false;
+        }
+    }
+
+    pub fn consume_visited_town_reply(&mut self, message: &str, now: Instant) -> bool {
+        self.expire_town_query(now);
+        if self.town_query_sent_at.is_none() {
+            return false;
+        }
+        let has_more = match parse_visited_town_reply(message) {
+            Some(VisitedTownReply::Header) => {
+                self.visited_towns.clear();
+                true
+            }
+            Some(VisitedTownReply::Empty) => {
+                self.visited_towns.clear();
+                false
+            }
+            Some(VisitedTownReply::Town(id)) if self.town_query_received_reply => {
+                self.visited_towns.insert(id);
+                true
+            }
+            _ => return false,
+        };
+        self.town_query_pending = has_more;
+        self.town_query_sent_at = has_more.then_some(now);
+        self.town_query_received_reply = true;
+        self.town_query_timed_out = false;
+        true
+    }
+
     pub fn schedule_search(&mut self) {
         self.search_scroll = 0;
         self.search_applied_query.clear();
@@ -300,7 +343,6 @@ pub(super) fn load_search_catalog(
                     map_id,
                     title,
                     world_map: world_map.to_owned(),
-                    is_town: is_town_map(map_archive, map_id),
                     title_key,
                     description_key,
                     map_id_key: map_id.to_string(),
@@ -318,44 +360,30 @@ pub(super) fn load_search_catalog(
     Ok(SearchCatalog { entries })
 }
 
-pub(super) fn visited_town_ids_from_reply(
-    catalog: &SearchCatalog,
-    message: &str,
-) -> Option<HashSet<i32>> {
-    let normalized = message.to_lowercase();
-    if normalized.trim() == "@towns" {
+enum VisitedTownReply {
+    Header,
+    Empty,
+    Town(i32),
+}
+
+fn parse_visited_town_reply(message: &str) -> Option<VisitedTownReply> {
+    let message = message.trim();
+    if message == "You have not visited any towns yet." {
+        return Some(VisitedTownReply::Empty);
+    }
+    if message == "Visited towns:"
+        || message
+            .strip_prefix("Visited towns (")
+            .is_some_and(|rest| rest.ends_with("):"))
+    {
+        return Some(VisitedTownReply::Header);
+    }
+    let (name, id) = message.strip_suffix(')')?.rsplit_once(" (map ID ")?;
+    if name.trim().is_empty() || id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let is_town_list_header = normalized.starts_with("visited towns");
-
-    let numbers = message
-        .split(|character: char| !character.is_ascii_digit())
-        .filter_map(|part| part.parse::<i32>().ok())
-        .collect::<HashSet<_>>();
-    let mut visited = HashSet::new();
-    for entry in &catalog.entries {
-        let title_matches = !entry.title_key.is_empty()
-            && normalized
-                .match_indices(&entry.title_key)
-                .any(|(start, _)| {
-                    let end = start + entry.title_key.len();
-                    let before_is_boundary = start == 0
-                        || !normalized[..start]
-                            .chars()
-                            .next_back()
-                            .is_some_and(char::is_alphanumeric);
-                    let after_is_boundary = end == normalized.len()
-                        || !normalized[end..]
-                            .chars()
-                            .next()
-                            .is_some_and(char::is_alphanumeric);
-                    before_is_boundary && after_is_boundary
-                });
-        if entry.is_town && (numbers.contains(&entry.map_id) || title_matches) {
-            visited.insert(entry.map_id);
-        }
-    }
-    (is_town_list_header || !visited.is_empty()).then_some(visited)
+    let id = id.parse::<i32>().ok()?;
+    (id <= 999_999_999).then_some(VisitedTownReply::Town(id))
 }
 
 #[derive(Clone)]
@@ -1539,8 +1567,50 @@ fn draw_shadowed_text_color(
 }
 
 #[cfg(test)]
-mod escape_tests {
-    use super::State;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn town_reply_consumes_unindexed_rows_and_duplicates() {
+        let now = Instant::now();
+        let mut state = State {
+            town_query_pending: true,
+            town_query_sent_at: Some(now),
+            ..State::default()
+        };
+        assert!(state.consume_visited_town_reply(
+            "Visited towns (use @town <name or map ID> to travel):",
+            now
+        ));
+        let row = "Unindexed destination (map ID 101000100)";
+        assert!(state.consume_visited_town_reply(row, now));
+        let late = now + TOWN_QUERY_IDLE_TIMEOUT + Duration::from_millis(100);
+        assert!(state.consume_visited_town_reply(row, late));
+        assert_eq!(state.visited_towns, HashSet::from([101_000_100]));
+        assert!(!state.consume_visited_town_reply(
+            row,
+            late + TOWN_QUERY_LATE_REPLY_WINDOW + Duration::from_millis(100)
+        ));
+    }
+
+    #[test]
+    fn town_reply_only_consumes_list_content_during_a_query() {
+        let now = Instant::now();
+        let row = "Town (map ID 101000100)";
+        let mut state = State::default();
+        assert!(!state.consume_visited_town_reply(row, now));
+        state.town_query_pending = true;
+        state.town_query_sent_at = Some(now);
+        assert!(!state.consume_visited_town_reply(row, now));
+        assert!(state.consume_visited_town_reply("Visited towns:", now));
+        assert!(!state.consume_visited_town_reply(
+            "Several visited towns match that name. Use a map ID:",
+            now
+        ));
+        assert!(!state.consume_visited_town_reply("Town (map ID invalid)", now));
+        assert!(state.consume_visited_town_reply("You have not visited any towns yet.", now));
+        assert!(!state.consume_visited_town_reply(row, now));
+    }
 
     #[test]
     fn escape_cancels_search_then_closes_map() {

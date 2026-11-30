@@ -1102,7 +1102,11 @@ impl ClientApp {
             Some(ChatCommand::Guild(_)) => unreachable!("guild commands are handled above"),
             None => match self.chat_target.multi_chat_type() {
                 Some(chat_type) => (
-                    openstory_protocol::multi_chat_packet(chat_type, &[], &message),
+                    openstory_protocol::multi_chat_packet(
+                        chat_type,
+                        &buddy_chat_recipients(chat_type, &self.buddy_entries),
+                        &message,
+                    ),
                     Some(format!("[To {}] {message}", self.chat_target.label())),
                 ),
                 None => (
@@ -1391,5 +1395,46 @@ impl ClientApp {
         self.chat_input_focused = false;
         self.cash_item_compose = None;
         self.refresh_chat_texture();
+    }
+}
+
+fn buddy_chat_recipients(
+    chat_type: openstory_protocol::MultiChatType,
+    buddies: &[openstory_protocol::BuddyEntry],
+) -> Vec<i32> {
+    if chat_type != openstory_protocol::MultiChatType::Buddy {
+        return Vec::new();
+    }
+    buddies
+        .iter()
+        .filter(|buddy| buddy.channel >= 0)
+        .map(|buddy| buddy.character_id)
+        .collect()
+}
+
+#[cfg(test)]
+mod group_chat_tests {
+    use super::*;
+
+    #[test]
+    fn buddy_chat_targets_online_buddies_independent_of_display_filter() {
+        let buddy = |id, channel| openstory_protocol::BuddyEntry {
+            character_id: id,
+            name: String::new(),
+            status: 0,
+            channel,
+            group: String::new(),
+        };
+        let buddies = [buddy(10, 0), buddy(20, -1), buddy(30, 3)];
+        assert_eq!(
+            buddy_chat_recipients(openstory_protocol::MultiChatType::Buddy, &buddies),
+            [10, 30]
+        );
+        assert!(
+            buddy_chat_recipients(openstory_protocol::MultiChatType::Party, &buddies).is_empty()
+        );
+        assert!(
+            buddy_chat_recipients(openstory_protocol::MultiChatType::Guild, &buddies).is_empty()
+        );
     }
 }
