@@ -259,16 +259,23 @@ struct ForcedEquipmentStats {
     jump: Option<u8>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct MapHazard {
+    left: f64, top: f64, right: f64, bottom: f64, damage: i32,
+}
+
 struct MapSceneData {
     map_id: i32,
     view_width: f32,
     underwater: bool,
+    field_traction: f64,
     footholds: Option<FootholdTree>,
     spawn: (f64, f64),
     camera_offset: (f32, f32),
     camera_bounds: Option<MapCameraBounds>,
     seats: Vec<(i16, i16)>,
     ladders: Vec<MapLadder>,
+    hazards: Vec<MapHazard>,
     world_draw_indices: Vec<usize>,
     map_backgrounds: Vec<MapBackgroundAsset>,
     layer_insert_indices: [usize; 8],
@@ -389,18 +396,30 @@ struct MapArtAnimationAsset {
 struct MapBackgroundAsset {
     sprites: Range<usize>,
     environment_name: Option<String>,
-    horizontal_tiled: bool,
-    vertical_tiled: bool,
-    tile_width: f32,
-    tile_height: f32,
-    tile_count_x: usize,
-    tile_count_y: usize,
+    frames: Vec<MapBackgroundFrame>,
     horizontal_mobile: bool,
     vertical_mobile: bool,
     horizontal_speed: f32,
     vertical_speed: f32,
     horizontal_parallax: f32,
     vertical_parallax: f32,
+}
+
+struct MapBackgroundFrame {
+    sprites: Range<usize>,
+    origin: (f64, f64),
+    repeat_x: Option<f32>,
+    repeat_y: Option<f32>,
+    rows: usize,
+}
+
+impl MapBackgroundFrame {
+    fn tile_position(&self, start: (f32, f32), index: usize) -> (f32, f32) {
+        (
+            start.0 + (index / self.rows) as f32 * self.repeat_x.unwrap_or(0.0),
+            start.1 + (index % self.rows) as f32 * self.repeat_y.unwrap_or(0.0),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -915,6 +934,7 @@ struct MapSceneRuntime {
     map_id: i32,
     view_width: f32,
     underwater: bool,
+    field_traction: f64,
     energy: Option<i32>,
     gm_account: bool,
     gm_hidden: bool,
@@ -925,6 +945,7 @@ struct MapSceneRuntime {
     footholds: Option<FootholdTree>,
     map_seats: Vec<(i16, i16)>,
     map_ladders: Vec<MapLadder>,
+    hazards: Vec<MapHazard>,
     local_ladder: Option<MapLadder>,
     climb_cooldown: u8,
     cooldown_ladder: Option<MapLadder>,
@@ -1043,20 +1064,15 @@ struct MapBackgroundRuntime {
     sprites: Range<usize>,
     environment_name: Option<String>,
     active: bool,
-    horizontal_tiled: bool,
-    vertical_tiled: bool,
-    tile_width: f32,
-    tile_height: f32,
-    tile_count_x: usize,
-    tile_count_y: usize,
+    frames: Vec<MapBackgroundFrame>,
     horizontal_mobile: bool,
     vertical_mobile: bool,
     horizontal_speed: f32,
     vertical_speed: f32,
     horizontal_parallax: f32,
     vertical_parallax: f32,
-    horizontal_offset: f32,
-    vertical_offset: f32,
+    horizontal_offset: f64,
+    vertical_offset: f64,
 }
 
 #[derive(Clone)]
@@ -1336,21 +1352,99 @@ enum PortalWarp {
     ChangeMap { map_id: i32, portal_name: String },
 }
 
+const HELIOS_TOWER_ELEVATOR_REACTOR_ID: i32 = 2_208_004;
+
 struct MapReactorRuntime {
     reactor_id: i32,
     state: i8,
     x: f64,
     y: f64,
+    draw_y: f64,
     foothold_layer: u8,
     width: f64,
     height: f64,
     hittable: bool,
     idle_frame: ReactorFrameRuntime,
+    state_frames: HashMap<i8, ReactorFrameRuntime>,
     hit_animations: HashMap<i8, Vec<ReactorFrameRuntime>>,
     active_frames: Option<Vec<ReactorFrameRuntime>>,
     frame_index: usize,
     frame_elapsed: Duration,
     dead: bool,
+}
+
+impl MapReactorRuntime {
+    fn new(
+        spawn: openstory_protocol::MapReactorSpawn,
+        footholds: Option<&FootholdTree>,
+        assets: ReactorArtAssets,
+        draws: &[(usize, SpriteRect)],
+    ) -> Option<Self> {
+        let idle_frame = reactor_frame_runtime(&assets.idle, draws)?;
+        let (_, idle_rect) = *idle_frame.sprites.first()?;
+        let state_frames = assets
+            .state_frames
+            .into_iter()
+            .filter_map(|(state, frame)| Some((state, reactor_frame_runtime(&frame, draws)?)))
+            .collect();
+        let hit_animations = assets
+            .hits
+            .into_iter()
+            .filter_map(|(state, frames)| {
+                let frames = frames
+                    .iter()
+                    .filter_map(|frame| reactor_frame_runtime(frame, draws))
+                    .collect::<Vec<_>>();
+                (!frames.is_empty()).then_some((state, frames))
+            })
+            .collect();
+        let x = f64::from(spawn.x);
+        let spawn_y = f64::from(spawn.y);
+        let foothold_layer = footholds
+            .and_then(|tree| tree.find_below(x, spawn_y).and_then(|(id, _)| tree.get(id)))
+            .map_or(0, |foothold| foothold.layer);
+        let y = footholds.map_or(spawn_y, |tree| f64::from(tree.y_below(spawn.x, spawn.y)));
+        let draw_y = if spawn.reactor_id == HELIOS_TOWER_ELEVATOR_REACTOR_ID {
+            // The door is authored as an overlay on the elevator cabin.
+            spawn_y
+        } else {
+            y - f64::from(GAMEPLAY_CAMERA_CENTER_Y - idle_rect.y)
+        };
+        Some(Self {
+            reactor_id: spawn.reactor_id,
+            state: spawn.state,
+            x,
+            y,
+            draw_y,
+            foothold_layer,
+            width: f64::from(idle_rect.width),
+            height: f64::from(idle_rect.height),
+            hittable: assets.hittable,
+            idle_frame,
+            state_frames,
+            hit_animations,
+            active_frames: None,
+            frame_index: 0,
+            frame_elapsed: Duration::ZERO,
+            dead: false,
+        })
+    }
+
+    fn draw_sprites(&self, camera_anchor: (f64, f64)) -> impl Iterator<Item = (usize, SpriteRect)> + '_ {
+        let frame = self
+            .active_frames
+            .as_ref()
+            .and_then(|frames| frames.get(self.frame_index))
+            .or_else(|| self.state_frames.get(&self.state))
+            .unwrap_or(&self.idle_frame);
+        let offset_x = (self.x - camera_anchor.0) as f32;
+        let offset_y = (self.draw_y - camera_anchor.1) as f32;
+        frame.sprites.iter().map(move |&(index, mut rect)| {
+            rect.x += offset_x;
+            rect.y += offset_y;
+            (index, rect)
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -1366,6 +1460,7 @@ struct ReactorFrameAsset {
 
 struct ReactorArtAssets {
     idle: ReactorFrameAsset,
+    state_frames: HashMap<i8, ReactorFrameAsset>,
     hits: HashMap<i8, Vec<ReactorFrameAsset>>,
     hittable: bool,
 }
@@ -2346,6 +2441,7 @@ struct NpcQuestChoice {
 #[derive(Clone, Copy)]
 enum NpcMenuAction {
     Quest(NpcQuestChoice),
+    QuestReward(NpcQuestChoice, i16),
     Talk(i32),
 }
 
@@ -2569,6 +2665,7 @@ struct PendingStorageRestore {
 struct CashShopProduct {
     sn: i32,
     item_id: i32,
+    name: String,
     price: i32,
     count: u16,
     period: i32,
@@ -4244,6 +4341,26 @@ impl MapMobRuntime {
             .contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x100))
     }
 
+    fn apply_immobilized_pose(&mut self) {
+        if self.dying { return; }
+        if self.is_frozen() {
+            self.body.horizontal_speed = 0.0;
+            self.body.vertical_speed = 0.0;
+            self.body.horizontal_force = 0.0;
+            self.body.vertical_force = 0.0;
+            self.body.horizontal_acceleration = 0.0;
+            self.body.vertical_acceleration = 0.0;
+            self.body.previous_x = self.body.x;
+            self.body.previous_y = self.body.y;
+            self.set_motion(MobMotion::Hit);
+            self.frame_index = 0;
+            self.elapsed = Duration::ZERO;
+            if self.control_mode > 0 { self.movement_dirty = true; }
+        } else if self.is_immobilized() {
+            self.set_motion(MobMotion::Stand);
+        }
+    }
+
     fn is_immobilized(&self) -> bool {
         [0x80, 0x100, 0x20000].into_iter().any(|flag| {
             self.statuses
@@ -4312,6 +4429,37 @@ impl MapMobRuntime {
             self.jump_origin_foothold = Some(self.body.foothold_id);
         }
         self.refresh_server_stance();
+    }
+
+    fn keep_flying_in_bounds(&mut self, footholds: &FootholdTree) {
+        let bounds = footholds.bounds();
+        let left = f64::from(bounds.left_wall);
+        let right = f64::from(bounds.right_wall);
+        let top = f64::from(bounds.top);
+        let bottom = f64::from(bounds.bottom);
+        let previous = (self.body.x, self.body.y, self.server_flip, self.fly_direction);
+        self.body.x = self.body.x.clamp(left, right);
+        self.body.y = self.body.y.clamp(top, bottom);
+        if self.body.x <= left && (!self.server_flip || self.body.horizontal_speed < 0.0) {
+            self.body.horizontal_speed = 0.0;
+            self.server_flip = true;
+        } else if self.body.x >= right && (self.server_flip || self.body.horizontal_speed > 0.0) {
+            self.body.horizontal_speed = 0.0;
+            self.server_flip = false;
+        }
+        if self.body.y <= top && self.fly_direction < 0 {
+            self.body.vertical_speed = 0.0;
+            self.fly_direction = 1;
+        } else if self.body.y >= bottom && self.fly_direction > 0 {
+            self.body.vertical_speed = 0.0;
+            self.fly_direction = -1;
+        }
+        if previous != (self.body.x, self.body.y, self.server_flip, self.fly_direction) {
+            self.x = self.body.x;
+            self.y = self.body.y;
+            self.refresh_server_stance();
+            self.movement_dirty = true;
+        }
     }
 
     fn move_toward_aggro_target(
@@ -4558,6 +4706,7 @@ impl RemotePlayerState {
 
 impl MapSceneRuntime {
     fn set_player_traction(&mut self, traction: f64) {
+        self.field_traction = traction;
         self.player.traction = traction;
     }
 
@@ -4645,12 +4794,7 @@ impl MapSceneRuntime {
                 sprites: background.sprites,
                 environment_name: background.environment_name,
                 active: true,
-                horizontal_tiled: background.horizontal_tiled,
-                vertical_tiled: background.vertical_tiled,
-                tile_width: background.tile_width,
-                tile_height: background.tile_height,
-                tile_count_x: background.tile_count_x,
-                tile_count_y: background.tile_count_y,
+                frames: background.frames,
                 horizontal_mobile: background.horizontal_mobile,
                 vertical_mobile: background.vertical_mobile,
                 horizontal_speed: background.horizontal_speed,
@@ -4665,6 +4809,7 @@ impl MapSceneRuntime {
             map_id: scene.map_id,
             view_width: scene.view_width,
             underwater: scene.underwater,
+            field_traction: scene.field_traction,
             energy: None,
             gm_account: false,
             gm_hidden: false,
@@ -4675,6 +4820,7 @@ impl MapSceneRuntime {
             footholds: scene.footholds,
             map_seats: scene.seats,
             map_ladders: scene.ladders,
+            hazards: scene.hazards,
             local_ladder: None,
             climb_cooldown: 0,
             cooldown_ladder: None,
@@ -4773,6 +4919,13 @@ impl MapSceneRuntime {
         self.climb_cooldown = self.climb_cooldown.saturating_sub(updates);
         if self.climb_cooldown == 0 {
             self.cooldown_ladder = None;
+        }
+    }
+
+    fn apply_local_player_touch_knockback(&mut self, damage: i32, stance: f64, direction: u8) {
+        if damage > 0 && self.local_ladder.is_none() && self.next_attack_random() > stance {
+            let horizontal_speed = if direction == 0 { -1.5 } else { 1.5 };
+            self.apply_local_player_knockback(horizontal_speed, -3.5);
         }
     }
 
@@ -5426,78 +5579,52 @@ impl MapSceneRuntime {
         updates: u8,
         draws: &mut [(usize, SpriteRect)],
     ) {
-        let elapsed_updates = f32::from(updates);
+        let elapsed_updates = f64::from(updates);
         for background in &mut self.map_backgrounds {
             let raw_delta_x = if background.horizontal_mobile {
-                camera_delta_x
+                f64::from(camera_delta_x)
                     + if background.active {
-                        background.horizontal_speed * elapsed_updates
+                        f64::from(background.horizontal_speed) * elapsed_updates
                     } else {
                         0.0
                     }
             } else {
-                -camera_delta_x * background.horizontal_parallax / 100.0
+                -f64::from(camera_delta_x) * f64::from(background.horizontal_parallax) / 100.0
             };
             let raw_delta_y = if background.vertical_mobile {
-                camera_delta_y
+                f64::from(camera_delta_y)
                     + if background.active {
-                        background.vertical_speed * elapsed_updates
+                        f64::from(background.vertical_speed) * elapsed_updates
                     } else {
                         0.0
                     }
             } else {
-                -camera_delta_y * background.vertical_parallax / 100.0
+                -f64::from(camera_delta_y) * f64::from(background.vertical_parallax) / 100.0
             };
-            let delta_x = if background.horizontal_tiled {
-                let interval = background.tile_width.max(1.0);
-                let offset = (background.horizontal_offset + raw_delta_x).rem_euclid(interval);
-                let delta = offset - background.horizontal_offset;
-                background.horizontal_offset = offset;
-                delta
-            } else {
-                background.horizontal_offset += raw_delta_x;
-                raw_delta_x
-            };
-            let delta_y = if background.vertical_tiled {
-                let interval = background.tile_height.max(1.0);
-                let offset = (background.vertical_offset + raw_delta_y).rem_euclid(interval);
-                let delta = offset - background.vertical_offset;
-                background.vertical_offset = offset;
-                delta
-            } else {
-                background.vertical_offset += raw_delta_y;
-                raw_delta_y
-            };
-            for index in background.sprites.clone() {
-                if let Some((_, rect)) = draws.get_mut(index) {
-                    rect.x += delta_x;
-                    rect.y += delta_y;
-                    if background.horizontal_tiled {
-                        let period = background.tile_width * background.tile_count_x as f32;
-                        let left_bound = -background.tile_width;
-                        let right_bound = self.view_width + background.tile_width;
-                        if period > 0.0 && rect.x + rect.width <= left_bound {
-                            let wraps =
-                                ((left_bound - (rect.x + rect.width)) / period).floor() + 1.0;
-                            rect.x += wraps * period;
-                        } else if period > 0.0 && rect.x >= right_bound {
-                            let wraps = ((rect.x - right_bound) / period).floor() + 1.0;
-                            rect.x -= wraps * period;
-                        }
-                    }
-                    if background.vertical_tiled {
-                        let period = background.tile_height * background.tile_count_y as f32;
-                        let top_bound = -background.tile_height;
-                        let bottom_bound = 768.0 + background.tile_height;
-                        if period > 0.0 && rect.y + rect.height <= top_bound {
-                            let wraps =
-                                ((top_bound - (rect.y + rect.height)) / period).floor() + 1.0;
-                            rect.y += wraps * period;
-                        } else if period > 0.0 && rect.y >= bottom_bound {
-                            let wraps = ((rect.y - bottom_bound) / period).floor() + 1.0;
-                            rect.y -= wraps * period;
-                        }
-                    }
+            if raw_delta_x == 0.0 && raw_delta_y == 0.0 {
+                continue;
+            }
+            background.horizontal_offset += raw_delta_x;
+            background.vertical_offset += raw_delta_y;
+            for frame in &background.frames {
+                let Some(tiles) = draws.get_mut(frame.sprites.clone()) else {
+                    continue;
+                };
+                let Some((_, first)) = tiles.first() else {
+                    continue;
+                };
+                let x = map_background_origin(
+                    frame.origin.0 + background.horizontal_offset,
+                    frame.repeat_x,
+                    first.width,
+                );
+                let y = map_background_origin(
+                    frame.origin.1 + background.vertical_offset,
+                    frame.repeat_y,
+                    first.height,
+                );
+                for (index, (_, rect)) in tiles.iter_mut().enumerate() {
+                    (rect.x, rect.y) = frame.tile_position((x, y), index);
                 }
             }
         }
@@ -6122,6 +6249,14 @@ impl MapSceneRuntime {
             .collect()
     }
 
+    fn check_map_hazard(&self) -> Option<MapHazard> {
+        if !self.local_invincibility_remaining.is_zero() { return None; }
+        self.hazards.iter().copied().find(|hazard| {
+            self.player.x - 10.0 < hazard.right && self.player.x + 10.0 > hazard.left
+                && self.player.y - 46.0 < hazard.bottom && self.player.y > hazard.top
+        })
+    }
+
     fn check_mob_touch(
         &mut self,
         elapsed: Duration,
@@ -6231,7 +6366,9 @@ impl MapSceneRuntime {
             return;
         };
         let previous_state = reactor.state;
-        if reactor.hittable {
+        if reactor.hittable
+            && (reactor.reactor_id != HELIOS_TOWER_ELEVATOR_REACTOR_ID || state != previous_state)
+        {
             reactor.active_frames = reactor.hit_animations.get(&previous_state).cloned();
             reactor.frame_index = 0;
             reactor.frame_elapsed = Duration::ZERO;
@@ -7056,7 +7193,11 @@ impl MapSceneRuntime {
                 return true;
             }
             for _ in 0..updates {
-                let animation_ended = advance_mob_animation(mob, Duration::from_millis(8));
+                let animation_ended = if mob.is_frozen() && !mob.dying {
+                    false
+                } else {
+                    advance_mob_animation(mob, Duration::from_millis(8))
+                };
                 if mob.dying && mob.motion == MobMotion::Die && animation_ended {
                     return false;
                 }
@@ -7077,7 +7218,7 @@ impl MapSceneRuntime {
                     continue;
                 }
                 if immobilized {
-                    if let Some(footholds) = footholds {
+                    if !mob.is_frozen() && let Some(footholds) = footholds {
                         mob.body.apply_force(0.0, 0.0);
                         PhysicsEngine.move_body(footholds, &mut mob.body);
                         mob.x = mob.body.x;
@@ -7103,6 +7244,16 @@ impl MapSceneRuntime {
                 }
                 let aggro_position = aggro_position.or_else(|| {
                     (mob.control_mode == 2).then_some(local_player_position)
+                });
+                let aggro_position = aggro_position.map(|(x, y)| {
+                    if mob.traits.can_fly {
+                        if let Some(tree) = footholds {
+                            let bounds = tree.bounds();
+                            return (x.clamp(f64::from(bounds.left_wall), f64::from(bounds.right_wall)),
+                                y.clamp(f64::from(bounds.top), f64::from(bounds.bottom)));
+                        }
+                    }
+                    (x, y)
                 });
                 if let Some((target_x, target_y)) = aggro_position {
                     mob.move_toward_aggro_target(target_x, target_y, footholds);
@@ -7163,6 +7314,9 @@ impl MapSceneRuntime {
                                 mob.set_motion(MobMotion::Stand);
                             }
                         }
+                    }
+                    if mob.traits.can_fly {
+                        mob.keep_flying_in_bounds(footholds);
                     }
                 }
 
@@ -7255,7 +7409,7 @@ impl MapSceneRuntime {
         let Some(mob) = self.mobs.get_mut(&movement.object_id) else {
             return;
         };
-        if mob.control_mode > 0 {
+        if mob.control_mode > 0 || mob.is_frozen() {
             return;
         }
         // Equip/status-only fragments have no position fields. A trailing
@@ -7371,7 +7525,7 @@ impl MapSceneRuntime {
             mob.refresh_server_stance();
             return;
         }
-        if mob.control_mode <= 0 || mob.dying || damage < mob.traits.knockback {
+        if mob.control_mode <= 0 || mob.dying || mob.is_frozen() || damage < mob.traits.knockback {
             return;
         }
 
@@ -7616,13 +7770,7 @@ impl MapSceneRuntime {
             mob.statuses.insert((entry.group, entry.flag));
         }
         if mob.is_immobilized() {
-            if let Some(motion) = first_mob_motion(&mob.animations, MobMotion::Stand) {
-                if mob.motion != motion {
-                    mob.motion = motion;
-                    mob.frame_index = 0;
-                    mob.elapsed = Duration::ZERO;
-                }
-            }
+            mob.apply_immobilized_pose();
         }
     }
 
@@ -7646,7 +7794,9 @@ impl MapSceneRuntime {
                 mask &= !flag;
             }
         }
-        if !mob.is_immobilized() {
+        if mob.is_immobilized() {
+            mob.apply_immobilized_pose();
+        } else if !mob.dying {
             let desired = mob_motion_for_stance(mob.server_stance);
             if let Some(motion) = first_mob_motion(&mob.animations, desired) {
                 if mob.motion != motion {
@@ -7664,7 +7814,7 @@ impl MapSceneRuntime {
             mob.control_mode = mode;
             if newly_controlled {
                 mob.control_acked = false;
-                if mob.motion == MobMotion::Stand {
+                if mob.motion == MobMotion::Stand && !mob.is_immobilized() {
                     mob.choose_next_move();
                 }
             }
@@ -7704,7 +7854,9 @@ impl MapSceneRuntime {
             mob.return_foothold = None;
             mob.server_flip = spawn.stance & 1 == 0;
             mob.server_stance = spawn.stance;
-            let desired = if mob.is_immobilized() {
+            let desired = if mob.is_frozen() {
+                MobMotion::Hit
+            } else if mob.is_immobilized() {
                 MobMotion::Stand
             } else {
                 mob_motion_for_stance(spawn.stance)

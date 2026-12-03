@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use openstory_assets::{NodeValue, NxArchive};
 
@@ -25,11 +26,10 @@ const INVENTORY_COLUMNS: usize = 4;
 const INVENTORY_VISIBLE_ROWS: usize = 3;
 pub(super) const PREVIEW_START_X: f32 = 43.0;
 pub(super) const PREVIEW_FLOOR_Y: f32 = 156.0;
-pub(super) const PREVIEW_LADDER_X: f32 = 136.0;
+pub(super) const PREVIEW_LADDER_X: f32 = 150.0;
 pub(super) const PREVIEW_LADDER_TOP_Y: f32 = 52.0;
 pub(super) const PREVIEW_LEFT_BOUND: f32 = 22.0;
 pub(super) const PREVIEW_RIGHT_BOUND: f32 = 186.0;
-pub(super) const PREVIEW_STEP: f32 = 12.0;
 const PREVIEW_MOVE_SPEED: f32 = 85.0;
 
 /// A logical-coordinate region used by both the Cash Shop view and input code.
@@ -375,6 +375,7 @@ pub(super) fn render(
     ));
     if state.category == 1 {
         let labels = [
+            ("All", 0),
             ("Hat", 1),
             ("Face", 2),
             ("Eye", 3),
@@ -385,7 +386,7 @@ pub(super) fn render(
             ("Glove", 8),
             ("Weapon", 9),
             ("Ring", 10),
-            ("Premium", 12),
+            ("Other", 12),
             ("Cape", 11),
         ];
         let mut left = X + 278;
@@ -751,7 +752,9 @@ pub(super) fn render(
                 62,
             );
         }
-        let name = super::item_name(item_id, string_archive, name_cache);
+        let name = product
+            .map(|product| product.name.clone())
+            .unwrap_or_else(|| super::item_name(item_id, string_archive, name_cache));
         // The name plate occupies x=74..194 within the native card.
         let name = super::ui_foundation::ellipsize(font, &name, 11.0, 116.0);
         add_text(
@@ -1156,21 +1159,24 @@ pub(super) fn advance_preview_animation(
     look: Option<&openstory_protocol::CharacterLook>,
     item_archive: &NxArchive,
     character_archive: &NxArchive,
-    elapsed: std::time::Duration,
+    elapsed: Duration,
+    updates: u8,
+    climb_speed: f64,
 ) -> bool {
-    if elapsed.is_zero() {
-        return false;
-    }
-    let mut changed = false;
-
-    changed |= advance_preview_motion(state, elapsed);
+    let mut changed = !elapsed.is_zero() && advance_preview_motion(state, elapsed);
+    let (climbed, climb_elapsed) = advance_preview_climb(state, updates, climb_speed);
+    changed |= climbed;
 
     let Some(look) = look.map(|look| preview_look(look, state)) else {
         return changed;
     };
     changed |= advance_preview_pet_animation(state, &look, item_archive, elapsed);
-    if preview_ladder_animation_paused(state) {
-        state.preview_frame_elapsed = std::time::Duration::ZERO;
+    let animation_elapsed = if state.preview_motion == super::AvatarMotion::Ladder {
+        climb_elapsed
+    } else {
+        elapsed.min(Duration::from_secs(1))
+    };
+    if animation_elapsed.is_zero() {
         return changed;
     }
     let motion = preview_stance_candidates(state, &look)[0];
@@ -1188,14 +1194,14 @@ pub(super) fn advance_preview_animation(
     };
     if frames.len() <= 1 {
         state.preview_frame_index = 0;
-        state.preview_frame_elapsed = std::time::Duration::ZERO;
+        state.preview_frame_elapsed = Duration::ZERO;
         return changed;
     }
 
     state.preview_frame_index %= frames.len();
     state.preview_frame_elapsed = state
         .preview_frame_elapsed
-        .saturating_add(elapsed.min(std::time::Duration::from_secs(1)));
+        .saturating_add(animation_elapsed);
     loop {
         let Some(frame) = frames.get(state.preview_frame_index) else {
             state.preview_frame_index = 0;
@@ -1205,7 +1211,7 @@ pub(super) fn advance_preview_animation(
             .and_then(|delay| u64::try_from(delay).ok())
             .filter(|delay| *delay > 0)
             .unwrap_or(100);
-        let delay = std::time::Duration::from_millis(delay_ms);
+        let delay = Duration::from_millis(delay_ms);
         if state.preview_frame_elapsed < delay {
             break;
         }
@@ -1216,10 +1222,42 @@ pub(super) fn advance_preview_animation(
     changed
 }
 
-fn preview_ladder_animation_paused(state: &super::CashShopUi) -> bool {
-    state.preview_motion == super::AvatarMotion::Ladder
-        && !state.preview_up_held
-        && !state.preview_down_held
+fn advance_preview_climb(
+    state: &mut super::CashShopUi,
+    updates: u8,
+    climb_speed: f64,
+) -> (bool, Duration) {
+    if !state.preview_on_ladder || state.preview_up_held == state.preview_down_held {
+        return (false, Duration::ZERO);
+    }
+
+    let velocity = if state.preview_up_held {
+        -climb_speed
+    } else {
+        climb_speed
+    };
+    let initial_y = state.preview_y;
+    let mut animation_elapsed = Duration::ZERO;
+    for _ in 0..updates {
+        let old_y = f64::from(state.preview_y);
+        let next_y = old_y + velocity;
+        if velocity > 0.0 && next_y >= f64::from(PREVIEW_FLOOR_Y) {
+            state.preview_y = PREVIEW_FLOOR_Y;
+            state.preview_on_ladder = false;
+            state.preview_motion = super::AvatarMotion::Crouch;
+            state.preview_frame_index = 0;
+            state.preview_frame_elapsed = Duration::ZERO;
+            return (true, Duration::ZERO);
+        }
+        let y = next_y.max(f64::from(PREVIEW_LADDER_TOP_Y));
+        if y as f32 == state.preview_y {
+            break;
+        }
+        state.preview_y = y as f32;
+        let speed = if y == next_y { climb_speed } else { old_y - y };
+        animation_elapsed += super::character_movement_animation_elapsed(speed);
+    }
+    (state.preview_y != initial_y, animation_elapsed)
 }
 
 fn advance_preview_motion(state: &mut super::CashShopUi, elapsed: std::time::Duration) -> bool {
@@ -1704,14 +1742,25 @@ pub(super) fn render_preview(
         "LED Sunglasses",
         "3D Glasses",
     ];
-    let mut fixture_names = HashMap::new();
     products.sort_by_cached_key(|product| {
-        let name = super::item_name(product.item_id, string_archive, &mut fixture_names);
+        let name = &product.name;
         if variant == "long-names" {
             return usize::from(!name.contains("Horoscope Hat"));
         }
         if variant == "use-exp" {
             return usize::from(product.item_id / 1_000 != 5_211);
+        }
+        if variant == "use-gachapon" {
+            return usize::from(!matches!(product.item_id, 5_220_000 | 5_451_000));
+        }
+        if variant == "packages" {
+            return usize::from(product.item_id / 10_000 != 910);
+        }
+        if variant == "etc" {
+            return usize::from(!matches!(product.item_id / 10_000, 515 | 516 | 542));
+        }
+        if variant == "pet-misc" {
+            return usize::from(!matches!(product.item_id / 10_000, 517 | 518 | 524 | 546));
         }
         names
             .iter()
@@ -1736,7 +1785,7 @@ pub(super) fn render_preview(
     let preview_inventory = cash_shop_preview_inventory();
 
     match variant {
-        "catalog" | "catalog-tooltip" => state.category = 0,
+        "catalog" | "catalog-tooltip" | "climbing" => state.category = 0,
         "search" => {
             state.category = 0;
             state.query = "Mushroom".to_owned();
@@ -1746,7 +1795,14 @@ pub(super) fn render_preview(
             state.category = 1;
             state.subcategory = if variant == "equip-face" { 2 } else { 1 };
         }
-        "use-exp" => state.category = 2,
+        "use-exp" | "use-gachapon" => state.category = 2,
+        "equip-all" => {
+            state.category = 1;
+            state.subcategory = 0;
+        }
+        "etc" => state.category = 4,
+        "pet-misc" => state.category = 8,
+        "packages" => state.category = 10,
         "background-2" => state.preview_background = 1,
         "background-3" => state.preview_background = 2,
         "pet-gear" => {
@@ -1791,6 +1847,23 @@ pub(super) fn render_preview(
     let mut name_cache = HashMap::new();
     let mut preview_character = super::ui_preview::preview_character();
     preview_character.look.pet_ids[0] = 5_000_008;
+    if variant == "climbing" {
+        state.preview_x = PREVIEW_LADDER_X;
+        super::client_cash_skills::apply_cash_shop_preview_action(&mut state, 202, true, false);
+        let mut clock = super::FixedStepClock::default();
+        let elapsed = Duration::from_millis(16);
+        for _ in 0..16 {
+            advance_preview_animation(
+                &mut state,
+                Some(&preview_character.look),
+                item_archive,
+                character_archive,
+                elapsed,
+                clock.advance(elapsed).updates,
+                1.0,
+            );
+        }
+    }
     let mut scene = render(
         ui_archive,
         font,
@@ -1904,8 +1977,8 @@ fn draw_purchase_confirmation(
     font: &fontdue::Font,
     state: &super::CashShopUi,
     products: &[super::CashShopProduct],
-    string_archive: &NxArchive,
-    name_cache: &mut HashMap<i32, Option<String>>,
+    _string_archive: &NxArchive,
+    _name_cache: &mut HashMap<i32, Option<String>>,
     pixels: &mut [u8],
     text_pixels: &mut [u8],
     hit_regions: &mut Vec<HitRegion>,
@@ -1946,7 +2019,7 @@ fn draw_purchase_confirmation(
         .selected_sn
         .and_then(|sn| products.iter().find(|p| p.sn == sn))
     {
-        let name = super::item_name(product.item_id, string_archive, name_cache);
+        let name = &product.name;
         add_dialog_text(
             font,
             text_pixels,
@@ -2420,17 +2493,79 @@ mod tests {
     }
 
     #[test]
-    fn ladder_animation_pauses_without_a_held_direction() {
+    fn ladder_animation_stops_at_the_stage_bounds() {
         let mut state = super::super::CashShopUi::new();
         state.preview_motion = super::super::AvatarMotion::Ladder;
-        assert!(preview_ladder_animation_paused(&state));
+        state.preview_on_ladder = true;
+        state.preview_y = PREVIEW_LADDER_TOP_Y + 1.0;
         state.preview_up_held = true;
-        assert!(!preview_ladder_animation_paused(&state));
+        assert_eq!(
+            advance_preview_climb(&mut state, 5, 1.0),
+            (true, Duration::from_millis(8))
+        );
+        assert_eq!(state.preview_y, PREVIEW_LADDER_TOP_Y);
+        assert_eq!(
+            advance_preview_climb(&mut state, 5, 1.0),
+            (false, Duration::ZERO)
+        );
         state.preview_up_held = false;
         state.preview_down_held = true;
-        assert!(!preview_ladder_animation_paused(&state));
-        state.preview_down_held = false;
-        assert!(preview_ladder_animation_paused(&state));
+        state.preview_y = PREVIEW_FLOOR_Y - 2.0;
+        assert_eq!(
+            advance_preview_climb(&mut state, 5, 1.0),
+            (true, Duration::ZERO)
+        );
+        assert_eq!(state.preview_y, PREVIEW_FLOOR_Y);
+        assert!(!state.preview_on_ladder);
+        assert_eq!(state.preview_motion, super::super::AvatarMotion::Crouch);
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn shop_ladder_frames_follow_world_climb_ticks() {
+        use super::super::client_cash_skills::apply_cash_shop_preview_action as apply_action;
+
+        let directory = std::path::PathBuf::from(std::env::var_os("OPENSTORY_DATA_DIR").unwrap());
+        let items = NxArchive::open(directory.join("Item.nx")).unwrap();
+        let characters = NxArchive::open(directory.join("Character.nx")).unwrap();
+        let look = super::super::ui_preview::preview_character().look;
+        let mut state = super::super::CashShopUi::new();
+        state.preview_x = PREVIEW_LADDER_X;
+        let advance = |state: &mut super::super::CashShopUi, updates| {
+            advance_preview_animation(
+                state,
+                Some(&look),
+                &items,
+                &characters,
+                Duration::from_millis(40),
+                updates,
+                1.25,
+            )
+        };
+
+        apply_action(&mut state, 202, true, false);
+        for _ in 0..4 {
+            assert!(advance(&mut state, 5));
+        }
+        assert_eq!(state.preview_y, PREVIEW_FLOOR_Y - 25.0);
+        assert_eq!(state.preview_frame_index, 0);
+        assert_eq!(state.preview_frame_elapsed, Duration::from_millis(200));
+
+        apply_action(&mut state, 202, false, false);
+        assert!(!advance(&mut state, 5));
+        assert_eq!(state.preview_frame_elapsed, Duration::from_millis(200));
+        apply_action(&mut state, 202, true, false);
+        assert!(advance(&mut state, 5));
+        assert_eq!(state.preview_frame_index, 1);
+        assert_eq!(state.preview_frame_elapsed, Duration::ZERO);
+
+        apply_action(&mut state, 203, true, false);
+        assert!(!advance(&mut state, 5));
+        apply_action(&mut state, 202, false, false);
+        let y = state.preview_y;
+        assert!(advance(&mut state, 5));
+        assert_eq!(state.preview_y, y + 6.25);
+        assert_eq!(state.preview_frame_elapsed, Duration::from_millis(50));
     }
 
     #[test]
@@ -2443,7 +2578,7 @@ mod tests {
             &mut state,
             std::time::Duration::from_millis(16)
         ));
-        assert!(state.preview_x > start && state.preview_x < start + PREVIEW_STEP);
+        assert!((state.preview_x - start - PREVIEW_MOVE_SPEED * 0.016).abs() < 0.001);
         state.preview_move_direction = 0;
         state.preview_motion = super::super::AvatarMotion::Jump;
         state.preview_jump_elapsed = Some(std::time::Duration::ZERO);

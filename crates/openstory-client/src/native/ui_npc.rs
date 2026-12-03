@@ -42,6 +42,15 @@ fn map_string_street_name(archive: &NxArchive, map_id: i32) -> Option<String> {
     nx_string_value(archive, &format!("Map.img/{category}/{map_id}/streetName"))
 }
 
+fn dialogue_map_name(archive: &NxArchive, map_id: i32) -> Option<String> {
+    map_string_name(archive, map_id).or_else(|| match map_id {
+        // Icarus's Say.img/28272/0/yes/0 is missing the last zero. Its quest
+        // description references Kerning City Construction Site as 103010000.
+        10_301_000 => map_string_name(archive, 103_010_000),
+        _ => None,
+    })
+}
+
 fn format_npc_dialogue_text(
     text: &str,
     player_name: &str,
@@ -93,7 +102,7 @@ fn format_npc_dialogue_text(
                     .iter()
                     .collect::<String>()
                     .parse::<i32>()
-                && let Some(map_name) = map_string_name(string_archive, map_id)
+                && let Some(map_name) = dialogue_map_name(string_archive, map_id)
             {
                 output.push_str(&map_name);
                 index = map_id_end;
@@ -127,10 +136,16 @@ fn format_npc_dialogue_text(
             index += 2;
             continue;
         }
-        if code == 'h' && characters.get(index + 2) == Some(&'#') {
-            output.push_str(player_name);
-            index += 3;
-            continue;
+        if code == 'h' {
+            let mut end = index + 2;
+            while characters.get(end).is_some_and(|c| *c == ' ' || c.is_ascii_digit()) {
+                end += 1;
+            }
+            if characters.get(end) == Some(&'#') {
+                output.push_str(player_name);
+                index = end + 1;
+                continue;
+            }
         }
         if matches!(code, 'L' | 'l') {
             output.push('#');
@@ -161,7 +176,7 @@ fn format_npc_dialogue_text(
                             .unwrap_or_else(|| format!("NPC {id}")),
                     ),
                     'm' => output.push_str(
-                        &map_string_name(string_archive, id_number)
+                        &dialogue_map_name(string_archive, id_number)
                             .unwrap_or_else(|| format!("Map {id}")),
                     ),
                     'o' => output.push_str(
@@ -346,7 +361,7 @@ fn clean_npc_markup(text: &str) -> String {
                 chars.next();
             } else if let Some(next) = chars.next() {
                 if next.is_ascii_alphabetic() {
-                    if !matches!(next, 'b' | 'k' | 'r' | 'g' | 'e' | 'n' | 'h') {
+                    if !matches!(next, 'b' | 'k' | 'r' | 'd' | 'g' | 'e' | 'n' | 'h') {
                         while chars.next().is_some_and(|value| value != '#') {}
                     }
                 } else {
@@ -484,6 +499,10 @@ impl NpcDialogueLayout {
         - Self::TEXT_Y
         - 48) as usize;
     const BUTTON_Y: i32 = 236;
+
+    fn selection_start_y(text_view_height: usize) -> i32 {
+        Self::TEXT_Y + text_view_height as i32 + Self::SELECTION_TEXT_GAP
+    }
 }
 
 fn append_npc_dialogue_input(input: &mut String, message_type: i8, text: &str) {
@@ -688,9 +707,7 @@ fn npc_dialogue_selection_visible_rows(
     size: f32,
     inline_icons: &NpcInlineIcons,
 ) -> usize {
-    let first_row_y = NpcDialogueLayout::TEXT_Y
-        + text_view_height as i32
-        + NpcDialogueLayout::SELECTION_TEXT_GAP;
+    let first_row_y = NpcDialogueLayout::selection_start_y(text_view_height);
     let mut available_height = NpcDialogueLayout::SELECTION_BOTTOM_Y - first_row_y;
     let mut visible_rows = 0;
     for (_, label) in selections.iter().skip(first_visible_selection) {
@@ -702,6 +719,55 @@ fn npc_dialogue_selection_visible_rows(
         available_height -= row_height + NpcDialogueLayout::SELECTION_ROW_GAP;
     }
     visible_rows
+}
+
+#[cfg(test)]
+mod npc_dialogue_reference_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires existing local NX assets"]
+    fn character_name_macros_expand_without_consuming_other_text() {
+        let directory = AssetDirectory::resolve_and_validate(None).unwrap();
+        let strings = NxArchive::open(directory.root().join("String.nx")).unwrap();
+        let formatted = format_npc_dialogue_text(
+            "#h #, #h0#, #h#, #huh and #bblue#k.", "Mapler", &strings,
+            &mut HashMap::new(), &strings, &strings, &strings, &strings, &mut HashMap::new(),
+        ).0;
+        assert_eq!(formatted, "Mapler, Mapler, Mapler, #huh and \u{f0000}blue\u{f0001}.");
+    }
+
+    #[test]
+    #[ignore = "requires existing local NX assets"]
+    fn icarus_dialogue_resolves_the_construction_site() {
+        let directory = AssetDirectory::resolve_and_validate(None).unwrap();
+        let quests = NxArchive::open(directory.root().join("Quest.nx")).unwrap();
+        let strings = NxArchive::open(directory.root().join("String.nx")).unwrap();
+        let text = nx_string_value(&quests, "Say.img/28272/0/yes/0").unwrap();
+        let format = |text: &str| {
+            format_npc_dialogue_text(
+                text,
+                "Tester",
+                &strings,
+                &mut HashMap::new(),
+                &strings,
+                &strings,
+                &strings,
+                &strings,
+                &mut HashMap::new(),
+            )
+            .0
+        };
+        let dialogue = format(&text);
+        assert!(
+            dialogue.contains("\u{f0000}Kerning City Construction Site\u{f0001},"),
+            "{dialogue}"
+        );
+        assert_eq!(
+            format("Map 10301000, #m103000000#, #m10301001#"),
+            "Kerning City Construction Site, Kerning City, Map 10301001"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -926,16 +992,18 @@ fn render_npc_dialogue(
         inline_icons,
         text_scroll,
     );
-    ui_foundation::draw_scrollbar(
-        &mut pixels,
-        width,
-        height,
-        ui_archive,
-        NpcDialogueLayout::SCROLL_X as i32,
-        NpcDialogueLayout::TEXT_Y,
-        text_view_height,
-        ui_foundation::scroll_fraction(text_scroll, text_content_height, text_view_height),
-    );
+    if text_max_scroll > 0 {
+        ui_foundation::draw_scrollbar(
+            &mut pixels,
+            width,
+            height,
+            ui_archive,
+            NpcDialogueLayout::SCROLL_X as i32,
+            NpcDialogueLayout::TEXT_Y,
+            text_view_height,
+            ui_foundation::scroll_fraction(text_scroll, text_content_height, text_view_height),
+        );
+    }
 
     let mut buttons = Vec::new();
     if message_type == 4 {
@@ -947,10 +1015,8 @@ fn render_npc_dialogue(
             body_style.size,
             inline_icons,
         );
-        if selections.len() > visible_rows {
-            let selection_start_y = NpcDialogueLayout::TEXT_Y
-                + text_view_height as i32
-                + NpcDialogueLayout::SELECTION_TEXT_GAP;
+        let selection_start_y = NpcDialogueLayout::selection_start_y(text_view_height);
+        if visible_rows > 0 && selections.len() > visible_rows {
             let selection_scroll_height = (NpcDialogueLayout::SELECTION_BOTTOM_Y
                 - selection_start_y)
                 .max(51) as usize;
@@ -976,10 +1042,7 @@ fn render_npc_dialogue(
             .skip(first_visible_selection)
             .take(visible_rows)
         {
-            let local_y = NpcDialogueLayout::TEXT_Y
-                + text_view_height as i32
-                + NpcDialogueLayout::SELECTION_TEXT_GAP
-                + row_offset;
+            let local_y = selection_start_y + row_offset;
             let row_height = npc_dialogue_selection_row_height(
                 font,
                 label,

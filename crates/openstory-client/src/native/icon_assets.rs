@@ -296,10 +296,10 @@ fn append_map_background(
     view_width: f32,
     cache: &mut MapArtCache,
     animations: &mut Vec<MapArtAnimationAsset>,
-) -> Result<(usize, usize), String> {
+) -> Result<Vec<MapBackgroundFrame>, String> {
     let background_set = string_property(entry, "bS").unwrap_or_default();
     if background_set.is_empty() {
-        return Ok((1, 1));
+        return Ok(Vec::new());
     }
     let art_index = integer_property(entry, "no").unwrap_or(0);
     let animated = integer_property(entry, "ani").unwrap_or(0) != 0;
@@ -310,7 +310,7 @@ fn append_map_background(
         .resolve(&path)
         .map_err(|error| error.to_string())?
     else {
-        return Ok((1, 1));
+        return Ok(Vec::new());
     };
     let root_is_bitmap = art_root
         .bitmap()
@@ -324,8 +324,8 @@ fn append_map_background(
     if frame_nodes.is_empty() {
         frame_nodes.push(art_root);
     }
-    let mut frames = Vec::new();
-    let mut tile_counts = (1, 1);
+    let mut animation_frames = Vec::new();
+    let mut background_frames = Vec::new();
     for frame_node in &frame_nodes {
         let first_sprite = sprites.len();
         let frame_path = if animated && !root_is_bitmap {
@@ -336,7 +336,7 @@ fn append_map_background(
         } else {
             path.clone()
         };
-        let frame_tile_counts = append_map_background_frame(
+        if let Some(background) = append_map_background_frame(
             sprites,
             entry,
             frame_node,
@@ -345,26 +345,26 @@ fn append_map_background(
             camera_y,
             view_width,
             cache,
-        )?;
-        tile_counts.0 = tile_counts.0.max(frame_tile_counts.0);
-        tile_counts.1 = tile_counts.1.max(frame_tile_counts.1);
+        )? {
+            background_frames.push(background);
+        }
         let delay_ms = integer_property(frame_node, "delay")
             .and_then(|delay| u16::try_from(delay).ok())
             .filter(|delay| *delay > 0)
             .unwrap_or(100);
-        frames.push(SpriteFrameAsset {
+        animation_frames.push(SpriteFrameAsset {
             delay_ms,
             sprites: first_sprite..sprites.len(),
         });
     }
-    if frames.len() > 1 {
+    if animation_frames.len() > 1 {
         animations.push(MapArtAnimationAsset {
-            frames,
+            frames: animation_frames,
             environment_name: None,
             hold_last: false,
         });
     }
-    Ok(tile_counts)
+    Ok(background_frames)
 }
 
 fn append_map_background_frame(
@@ -376,9 +376,9 @@ fn append_map_background_frame(
     camera_y: f32,
     view_width: f32,
     cache: &mut MapArtCache,
-) -> Result<(usize, usize), String> {
+) -> Result<Option<MapBackgroundFrame>, String> {
     let Some(bitmap) = art.bitmap().map_err(|error| error.to_string())? else {
-        return Ok((1, 1));
+        return Ok(None);
     };
     let cache_entry = if let Some(cached) = cache.get(path) {
         cached
@@ -419,39 +419,52 @@ fn append_map_background_frame(
             + number_property(entry, "x").unwrap_or(0.0)
             + rx * (view_width * 0.5 - camera_x) / 100.0
     };
+    // Backdrop parallax uses the viewport midpoint. The lower gameplay camera
+    // anchor positions the player and must not pull the sky down with it.
+    let view_center_y = LogicalSize::LEGACY_1024X768.height * 0.5;
     let anchor_y = if vertical_mobile {
         camera_y + number_property(entry, "y").unwrap_or(0.0)
     } else {
-        GAMEPLAY_CAMERA_CENTER_Y
+        view_center_y
             + number_property(entry, "y").unwrap_or(0.0)
-            + ry * (GAMEPLAY_CAMERA_CENTER_Y - camera_y) / 100.0
+            + ry * (view_center_y - camera_y) / 100.0
     };
-    let tile_x = integer_property(entry, "cx")
-        .filter(|value| *value > 0)
-        .unwrap_or(i64::from(cache_entry.0)) as f32;
-    let tile_y = integer_property(entry, "cy")
-        .filter(|value| *value > 0)
-        .unwrap_or(i64::from(cache_entry.1)) as f32;
-    let horizontal = matches!(kind, 1 | 3 | 4 | 6);
-    let vertical = matches!(kind, 2 | 3 | 5 | 7);
+    let repeat_x = matches!(kind, 1 | 3 | 4 | 6).then(|| {
+        integer_property(entry, "cx")
+            .filter(|value| *value > 0)
+            .unwrap_or(i64::from(cache_entry.0.max(1))) as f32
+    });
+    let repeat_y = matches!(kind, 2 | 3 | 5 | 7).then(|| {
+        integer_property(entry, "cy")
+            .filter(|value| *value > 0)
+            .unwrap_or(i64::from(cache_entry.1.max(1))) as f32
+    });
     let horizontal_scrolls = horizontal_mobile || rx != 0.0;
     let vertical_scrolls = vertical_mobile || ry != 0.0;
-    let base_x = if horizontal {
-        normalize_tiled_position(anchor_x, tile_x)
-    } else {
-        anchor_x
+    let origin = (
+        f64::from(anchor_x) - f64::from(cache_entry.2.0),
+        f64::from(anchor_y) - f64::from(cache_entry.2.1),
+    );
+    let (width, height) = (cache_entry.0 as f32, cache_entry.1 as f32);
+    let start = (
+        map_background_origin(origin.0, repeat_x, width),
+        map_background_origin(origin.1, repeat_y, height),
+    );
+    // Preserve offscreen moving art so it can scroll into view.
+    if (repeat_x.is_none() && !horizontal_scrolls && (start.0 + width <= 0.0 || start.0 >= view_width))
+        || (repeat_y.is_none() && !vertical_scrolls && (start.1 + height <= 0.0 || start.1 >= 768.0))
+    {
+        return Ok(None);
+    }
+    let (columns, rows) = map_background_tile_counts(repeat_x, repeat_y, width, height, view_width);
+    let copies = columns * rows;
+    let frame = MapBackgroundFrame {
+        sprites: sprites.len()..sprites.len() + copies,
+        origin,
+        repeat_x,
+        repeat_y,
+        rows,
     };
-    let base_y = if vertical {
-        normalize_tiled_position(anchor_y, tile_y)
-    } else {
-        anchor_y
-    };
-    let start_x = base_x - cache_entry.2.0;
-    let start_y = base_y - cache_entry.2.1;
-    // Account for the NX origin when reserving the tiled copies. Two spare
-    // copies keep the viewport covered while the background scrolls.
-    let (count_x, count_y) =
-        map_background_tile_counts(kind, tile_x, tile_y, start_x, start_y, view_width);
     let opacity = integer_property(entry, "a").unwrap_or(255).clamp(0, 255) as u8;
     let flipped = integer_property(entry, "f").unwrap_or(0) != 0;
     let texture_key = map_texture_key(&path, opacity, flipped);
@@ -475,48 +488,24 @@ fn append_map_background_frame(
     } else {
         BlendMode::Alpha
     };
-    for x_index in 0..count_x {
-        for y_index in 0..count_y {
-            let x = start_x + x_index as f32 * tile_x;
-            let y = start_y + y_index as f32 * tile_y;
-            // Keep offscreen copies that can scroll into view; tiled backgrounds recycle
-            // their reserved copies as they leave the viewport.
-            if (!horizontal
-                && !horizontal_scrolls
-                && (x + cache_entry.0 as f32 <= 0.0 || x >= 1024.0))
-                || (!vertical
-                    && !vertical_scrolls
-                    && (y + cache_entry.1 as f32 <= 0.0 || y >= 768.0))
-            {
-                continue;
-            }
-            sprites.push(DecodedSprite {
-                texture_key: texture_key.clone(),
-                rect: SpriteRect {
-                    x,
-                    y,
-                    width: cache_entry.0 as f32,
-                    height: cache_entry.1 as f32,
-                    blend_mode,
-                },
-                depth_order: 0,
-                texture_width: cache_entry.0,
-                texture_height: cache_entry.1,
-                pixels: pixels.clone(),
-            });
-        }
+    for index in 0..copies {
+        let (x, y) = frame.tile_position(start, index);
+        sprites.push(DecodedSprite {
+            texture_key: texture_key.clone(),
+            rect: SpriteRect {
+                x,
+                y,
+                width,
+                height,
+                blend_mode,
+            },
+            depth_order: 0,
+            texture_width: cache_entry.0,
+            texture_height: cache_entry.1,
+            pixels: pixels.clone(),
+        });
     }
-    Ok((count_x, count_y))
-}
-
-fn normalize_tiled_position(position: f32, interval: f32) -> f32 {
-    let interval = interval.max(1.0);
-    let remainder = position.rem_euclid(interval);
-    if remainder == 0.0 {
-        0.0
-    } else {
-        remainder - interval
-    }
+    Ok(Some(frame))
 }
 
 fn map_spawn_point(map: &openstory_assets::NxNode, portal_id: u8) -> Result<(f32, f32), String> {

@@ -13,6 +13,7 @@ use std::{ops::Range, sync::Arc};
 pub(super) enum ButtonState {
     Normal,
     Hovered,
+    Pressed,
     Disabled,
 }
 
@@ -31,6 +32,7 @@ impl<'a> NxButton<'a> {
         let state = match self.state {
             ButtonState::Normal => "normal",
             ButtonState::Hovered => "mouseOver",
+            ButtonState::Pressed => "pressed",
             ButtonState::Disabled => "disabled",
         };
         format!("{}/{state}/0", self.art)

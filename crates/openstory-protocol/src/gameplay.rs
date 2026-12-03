@@ -2473,6 +2473,16 @@ pub fn take_damage_packet(
     packet.into_bytes()
 }
 
+/// Builds a v83 environmental obstacle damage report (no monster fields).
+pub fn environmental_damage_packet(timestamp: u32, damage: i32) -> Vec<u8> {
+    let mut packet = PacketWriter::new(OPCODE_TAKE_DAMAGE);
+    packet.write_u32(timestamp);
+    packet.write_i8(-3);
+    packet.write_u8(0);
+    packet.write_i32(damage);
+    packet.into_bytes()
+}
+
 /// Builds the v83 client report for passive HP/MP recovery.
 pub fn heal_over_time_packet(heal_hp: i16, heal_mp: i16) -> Vec<u8> {
     let mut packet = PacketWriter::new(OPCODE_HEAL_OVER_TIME);
@@ -4311,6 +4321,50 @@ pub fn parse_remote_character_attack(bytes: &[u8]) -> Result<RemoteCharacterAtta
 }
 
 #[cfg(test)]
+mod mp_eater_packet_tests {
+    use super::*;
+
+    #[test]
+    fn parses_server_mp_recovery_and_passive_effect() {
+        let mut stats = PacketWriter::new(OPCODE_CHARACTER_STAT_UPDATE);
+        stats.write_bool(false);
+        stats.write_u32(0x1000);
+        stats.write_u16(1234);
+        let update = parse_character_stat_update(&stats.into_bytes(), 230).unwrap();
+        assert_eq!(update.changes, vec![CharacterStatChange::Mp(1234)]);
+
+        let mut effect = PacketWriter::new(OPCODE_SHOW_ITEM_GAIN_INCHAT);
+        effect.write_u8(1);
+        effect.write_i32(2_300_000);
+        effect.write_u8(0xa9);
+        effect.write_u8(1);
+        assert_eq!(
+            parse_item_gain_in_chat(&effect.into_bytes()).unwrap(),
+            Some(ItemGainInChat::SkillUse {
+                skill_id: 2_300_000
+            })
+        );
+    }
+}
+
+#[cfg(test)]
+mod field_hp_update_tests {
+    use super::*;
+
+    #[test]
+    fn server_hp_updates_accept_damage_and_reject_truncation() {
+        let mut packet = PacketWriter::new(OPCODE_CHARACTER_STAT_UPDATE);
+        packet.write_bool(false);
+        packet.write_u32(0x400);
+        packet.write_u16(73);
+        let bytes = packet.into_bytes();
+        let update = parse_character_stat_update(&bytes, 0).unwrap();
+        assert_eq!(update.changes, vec![CharacterStatChange::Hp(73)]);
+        assert!(parse_character_stat_update(&bytes[..bytes.len() - 1], 0).is_err());
+    }
+}
+
+#[cfg(test)]
 mod remote_character_attack_tests {
     use super::*;
 
@@ -4633,5 +4687,18 @@ mod group_chat_packet_tests {
                 assert!(parse_multi_chat(&bytes[..end]).is_err());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod environmental_damage_tests {
+    use super::*;
+
+    #[test]
+    fn obstacle_damage_uses_environmental_packet_layout() {
+        assert_eq!(
+            environmental_damage_packet(0x0102_0304, 10),
+            vec![48, 0, 4, 3, 2, 1, 253, 0, 10, 0, 0, 0]
+        );
     }
 }

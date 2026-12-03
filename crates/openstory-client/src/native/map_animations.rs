@@ -1442,12 +1442,22 @@ fn append_reactor_animations(
     reactor_id: i32,
     cache: &mut MapArtCache,
 ) -> Result<ReactorArtAssets, String> {
-    let image_path = format!("{reactor_id:07}.img");
-    let reactor = archive
-        .root()
-        .resolve(&image_path)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("reactor node {image_path:?} was not found"))?;
+    let mut image_path = format!("{reactor_id:07}.img");
+    let mut visited = HashSet::new();
+    let reactor = loop {
+        if !visited.insert(image_path.clone()) || visited.len() > 32 {
+            return Err(format!("cyclic or excessively deep reactor link at {image_path:?}"));
+        }
+        let reactor = archive.root().resolve(&image_path)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("reactor node {image_path:?} was not found"))?;
+        let link = reactor.child("info").map_err(|error| error.to_string())?
+            .and_then(|info| string_property(&info, "link"));
+        let Some(link) = link.filter(|link| !link.is_empty()) else { break reactor };
+        let linked_id = link.parse::<i32>().ok().filter(|id| (0..=9_999_999).contains(id))
+            .ok_or_else(|| format!("invalid reactor link {link:?} in {image_path:?}"))?;
+        image_path = format!("{linked_id:07}.img");
+    };
     let mut states = numeric_children(&reactor)?;
     states.sort_by_key(|state| {
         state
@@ -1482,6 +1492,7 @@ fn append_reactor_animations(
     let idle = append_reactor_frame(sprites, idle, &format!("reactor:{image_path}/0/0"), cache)?
         .ok_or_else(|| format!("reactor {reactor_id} has no drawable idle frame"))?;
 
+    let mut state_frames = HashMap::new();
     let mut hits = HashMap::new();
     for state in states {
         let Some(state_id) = state
@@ -1492,6 +1503,18 @@ fn append_reactor_animations(
         else {
             continue;
         };
+        if reactor_id == HELIOS_TOWER_ELEVATOR_REACTOR_ID
+            && state_id != 0
+            && let Some(node) = state.child("0").map_err(|error| error.to_string())?
+            && let Some(frame) = append_reactor_frame(
+                sprites,
+                &node,
+                &format!("reactor:{image_path}/{state_id}/0"),
+                cache,
+            )?
+        {
+            state_frames.insert(state_id, frame);
+        }
         let Some(hit) = state.child("hit").map_err(|error| error.to_string())? else {
             continue;
         };
@@ -1516,6 +1539,7 @@ fn append_reactor_animations(
     }
     Ok(ReactorArtAssets {
         idle,
+        state_frames,
         hits,
         hittable,
     })
@@ -2013,8 +2037,13 @@ fn append_mob_animations(
             else {
                 continue;
             };
-            let slot = index as u8 + 1;
-            let action = 42 + (index as i8 * 2);
+            let slot = integer_property(&skill, "action")
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|slot| (1..=9).contains(slot))
+                .unwrap_or(index as u8 + 1);
+            // MOVE_MONSTER carries the activity with an additional facing bit;
+            // the server shifts it before interpreting skill activities 42..59.
+            let action = (42 + (slot as i8 - 1) * 2) * 2;
             skill_actions.insert((skill_id, skill_level), (slot, action));
         }
     }

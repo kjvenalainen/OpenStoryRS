@@ -3,6 +3,66 @@ use std::path::PathBuf;
 
 use openstory_core::viewport::LogicalSize;
 
+fn parse_minimap_presentation(contents: &str) -> super::minimap::Presentation {
+    contents
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find_map(|(name, value)| {
+            if name.trim() != "MiniMapSize" {
+                return None;
+            }
+            match value.trim() {
+                "minimized" => Some(super::minimap::Presentation::Collapsed),
+                "medium" => Some(super::minimap::Presentation::Normal),
+                "maximized" => Some(super::minimap::Presentation::Expanded),
+                _ => None,
+            }
+        })
+        .unwrap_or(super::minimap::Presentation::Normal)
+}
+
+#[cfg(test)]
+mod minimap_presentation_tests {
+    use super::{super::minimap::Presentation, parse_minimap_presentation};
+
+    #[test]
+    fn restores_each_size_and_defaults_to_medium_for_missing_or_invalid_values() {
+        for (value, expected) in [
+            ("minimized", Presentation::Collapsed),
+            ("medium", Presentation::Normal),
+            ("maximized", Presentation::Expanded),
+        ] {
+            assert_eq!(
+                parse_minimap_presentation(&format!("Other = value\nMiniMapSize = {value}\n")),
+                expected
+            );
+        }
+        assert_eq!(parse_minimap_presentation(""), Presentation::Normal);
+        assert_eq!(
+            parse_minimap_presentation("MiniMapSize = invalid"),
+            Presentation::Normal
+        );
+    }
+}
+
+pub(super) fn load_minimap_presentation() -> super::minimap::Presentation {
+    let contents = settings_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    parse_minimap_presentation(&contents)
+}
+
+pub(super) fn save_minimap_presentation(
+    presentation: super::minimap::Presentation,
+) -> Result<PathBuf, String> {
+    let value = match presentation {
+        super::minimap::Presentation::Collapsed => "minimized",
+        super::minimap::Presentation::Normal => "medium",
+        super::minimap::Presentation::Expanded => "maximized",
+    };
+    update_settings_file(&[("MiniMapSize", value.to_owned())], &[])
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AudioSettings {
     pub music_volume: u8,
@@ -671,6 +731,36 @@ pub(super) fn load_dialog_window_offset(name: &str) -> Option<(f32, f32)> {
 pub(super) fn save_dialog_window_offset(name: &str, x: f32, y: f32) -> Result<PathBuf, String> {
     let key = format!("DialogOffset.{name}");
     update_settings_file(&[(&key, format!("{x:.1},{y:.1}"))], &[])
+}
+
+pub(super) fn load_quest_order(character_id: i32) -> Vec<i16> {
+    let key = format!("QuestOrder{character_id}");
+    let contents = settings_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    contents
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| name.trim() == key)
+        .map(|(_, value)| {
+            value
+                .split(',')
+                .filter_map(|id| id.trim().parse::<i16>().ok())
+                .filter(|id| *id > 0)
+                .take(4096)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn save_quest_order(character_id: i32, order: &[i16]) -> Result<PathBuf, String> {
+    let key = format!("QuestOrder{character_id}");
+    let value = order
+        .iter()
+        .map(i16::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    update_settings_file(&[(&key, value)], &[])
 }
 
 fn update_settings_file(

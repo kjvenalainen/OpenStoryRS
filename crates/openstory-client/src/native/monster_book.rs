@@ -8,12 +8,22 @@ use openstory_assets::{Bitmap, NodeValue, NxArchive, NxNode};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{GpuTexture, rasterize_ui_glyph};
+use super::ui_dialog::{self, ButtonState, NxButton, NxDialog};
+use super::ui_foundation::{self, UiRect, UiTextRole};
+use super::{GpuTexture, draw_dialogue_text};
 
 const VIEW_WIDTH: f32 = 1024.0;
 const UI_POSITION_X: f32 = 300.0;
 const UI_POSITION_Y: f32 = 20.0;
+const LEFT_PAGE_X: f32 = 36.0;
+const RIGHT_PAGE_X: f32 = 270.0;
+const RIGHT_PAGE_WIDTH: f32 = 164.0;
+const BOOK_PAGER_Y: f32 = 290.0;
+const PAGE_BUTTON_WIDTH: f32 = 24.0;
+const PAGE_BUTTON_HEIGHT: f32 = 16.0;
 const CARD_COLUMNS: usize = 5;
+const CARD_STEP_X: f32 = 32.0;
+const CARD_ICON_ANCHOR_X: f32 = 15.0;
 const CARDS_PER_SIDE: usize = 25;
 const CARDS_PER_PAGE: usize = 50;
 const DETAILS_PER_PAGE: usize = 5;
@@ -61,6 +71,17 @@ impl HitRect {
 
     pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+impl From<UiRect> for HitRect {
+    fn from(bounds: UiRect) -> Self {
+        Self {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+        }
     }
 }
 
@@ -681,7 +702,8 @@ pub(super) fn render(
     }
     let panel_x = (VIEW_WIDTH - background_width as f32) / 2.0;
     let panel_y = UI_POSITION_Y;
-    let ui_anchor_x = UI_POSITION_X - panel_x;
+    let ui_anchor_x = (UI_POSITION_X - panel_x).round();
+    let origin = (panel_x, panel_y);
     let background_origin = vector_origin(&background_node).unwrap_or((0, 0));
     let width = background_width
         .saturating_add((ui_anchor_x - background_origin.0 as f32).round().max(0.0) as u16);
@@ -716,7 +738,9 @@ pub(super) fn render(
     let page = page.min(num_pages.saturating_sub(1));
     let mut set_cells = Vec::new();
     let mut detail = DetailLayout::default();
-    let mut detail_back = None;
+    let selected_index = selected_card
+        .and_then(|selected| entries.iter().position(|entry| entry.item_id == selected))
+        .filter(|_| !set_effect_open);
     if set_effect_open {
         draw_set_effect(
             &mut canvas,
@@ -734,23 +758,8 @@ pub(super) fn render(
             panel_y,
             &mut set_cells,
         )?;
-    } else if let Some(index) = selected_card
-        .and_then(|selected| entries.iter().position(|entry| entry.item_id == selected))
-    {
-        let left_x = ui_anchor_x + 50.0;
-        detail_back = Some(draw_detail_button(
-            &mut canvas,
-            font,
-            "Back",
-            false,
-            HitRect {
-                x: left_x + 108.0,
-                y: 30.0,
-                width: 45.0,
-                height: 22.0,
-            },
-            (panel_x, panel_y),
-        ));
+    } else if let Some(index) = selected_index {
+        let left_x = ui_anchor_x + LEFT_PAGE_X;
         let first = index / CARDS_PER_SIDE * CARDS_PER_SIDE;
         for (slot, entry) in entries[first..].iter().take(CARDS_PER_SIDE).enumerate() {
             draw_card(
@@ -770,6 +779,7 @@ pub(super) fn render(
         }
         detail = draw_detail(
             &mut canvas,
+            ui_archive,
             item_archive,
             character_archive,
             mob_archive,
@@ -779,9 +789,9 @@ pub(super) fn render(
             detail_page,
             icon_cache,
             font,
-            ui_anchor_x + 244.0,
-            (panel_x, panel_y),
-        );
+            ui_anchor_x + RIGHT_PAGE_X,
+            origin,
+        )?;
     } else {
         draw_book_pages(
             &mut canvas,
@@ -791,7 +801,6 @@ pub(super) fn render(
             &entries,
             cover_item_id,
             page,
-            num_pages,
             total_cards,
             total_possible,
             &category_collected,
@@ -804,109 +813,86 @@ pub(super) fn render(
         )?;
     }
 
-    let close = draw_button(
-        &mut canvas,
-        ui_archive,
-        &book,
-        "BtClose/normal/0",
-        ui_anchor_x + 440.0,
-        6.0,
-        panel_x,
-        panel_y,
-    )?
-    .unwrap_or(HitRect {
-        x: panel_x + width as f32 - 58.0,
-        y: panel_y + 6.0,
-        width: 28.0,
-        height: 20.0,
-    });
+    let right_page_x = ui_anchor_x + RIGHT_PAGE_X;
+    if !set_effect_open {
+        let page_label = if selected_index.is_some() {
+            format!("Cards {} / {num_pages}", page + 1)
+        } else {
+            format!("{} / {num_pages}", page + 1)
+        };
+        canvas.draw_text(
+            font,
+            &page_label,
+            right_page_x + RIGHT_PAGE_WIDTH / 2.0,
+            BOOK_PAGER_Y + 2.0,
+            UiTextRole::Value,
+            DETAIL_INK,
+            Align::Center,
+            RIGHT_PAGE_WIDTH - 2.0 * PAGE_BUTTON_WIDTH,
+        );
+    }
 
-    let previous_page = if page > 0 {
-        draw_button(
-            &mut canvas,
-            ui_archive,
-            &book,
-            "arrowLeft/normal/0",
-            ui_anchor_x + 280.0,
-            290.0,
-            panel_x,
-            panel_y,
-        )?
-    } else {
-        None
-    };
-    let next_page = if page + 1 < num_pages {
-        draw_button(
-            &mut canvas,
-            ui_archive,
-            &book,
-            "arrowRight/normal/0",
-            ui_anchor_x + 400.0,
-            290.0,
-            panel_x,
-            panel_y,
-        )?
-    } else {
-        // Draw the disabled right arrow if present. It remains non-interactive.
-        let _ = draw_button(
-            &mut canvas,
-            ui_archive,
-            &book,
-            "arrowRight/disabled/0",
-            ui_anchor_x + 400.0,
-            290.0,
-            panel_x,
-            panel_y,
-        )?;
-        None
-    };
+    let mut dialog = canvas.dialog(ui_archive);
+    let close = ui_dialog::close_button(ui_anchor_x + 443.0, 8.0);
+    dialog.close(close)?;
+    let mut previous_page = None;
+    let mut next_page = None;
+    if !set_effect_open {
+        for (next, target) in [(false, &mut previous_page), (true, &mut next_page)] {
+            let bounds = page_button_bounds(right_page_x, BOOK_PAGER_Y, next);
+            let enabled = if next { page + 1 < num_pages } else { page > 0 };
+            draw_page_button(&mut dialog, bounds, next, enabled)?;
+            *target = enabled.then(|| HitRect::from(bounds).offset(origin));
+        }
+    }
 
-    let button_at = |x, width| HitRect {
-        x: ui_anchor_x + x,
-        y: 30.0,
-        width,
-        height: 22.0,
+    let action_at = |x, width| UiRect::new(ui_anchor_x + x, 32.0, width, 18.0);
+    let action_button = NxButton::new("Basic.img/BtYes2", ButtonState::Normal);
+    let search = action_at(50.0, 52.0);
+    dialog.labeled_button(search, action_button, font, "Search")?;
+    let set_effect = action_at(106.0, 45.0);
+    let sets_state = if set_effect_open {
+        ButtonState::Pressed
+    } else {
+        ButtonState::Normal
     };
-    let origin = (panel_x, panel_y);
-    let search = Some(draw_detail_button(
-        &mut canvas,
-        font,
-        "Search",
-        false,
-        button_at(50.0, 52.0),
-        origin,
-    ));
-    let set_effect = Some(draw_detail_button(
-        &mut canvas,
+    dialog.labeled_button(
+        set_effect,
+        NxButton::new("Basic.img/BtYes2", sets_state),
         font,
         "Sets",
-        set_effect_open,
-        button_at(106.0, 45.0),
-        origin,
-    ));
-
+    )?;
+    let detail_back = if selected_index.is_some() {
+        let back = action_at(155.0, 45.0);
+        dialog.labeled_button(back, action_button, font, "Back")?;
+        Some(HitRect::from(back).offset(origin))
+    } else {
+        None
+    };
     for category_index in 0..9 {
-        let state = if category == Some(category_index) {
-            "selected/0"
-        } else {
-            "normal/0"
-        };
-        let path = format!("LeftTab/{category_index}/{state}");
-        if let Some(bounds) = draw_button(
-            &mut canvas,
-            ui_archive,
-            &book,
-            &path,
-            ui_anchor_x + 2.0,
-            58.0 + f32::from(category_index) * 27.0,
-            panel_x,
-            panel_y,
-        )? {
-            categories.push(CategoryHit {
-                bounds,
-                category: category_index,
-            });
+        let swatch = format!("LeftTab/{category_index}/normal/0");
+        if optional(&book, &swatch)?.is_none() {
+            continue;
         }
+        let tab = UiRect::new(
+            ui_anchor_x + 8.0,
+            58.0 + f32::from(category_index) * 27.0,
+            33.0,
+            19.0,
+        );
+        dialog.tab(tab, category == Some(category_index))?;
+        let swatch_bounds = UiRect {
+            y: tab.y + 3.0,
+            ..tab
+        };
+        dialog.buttons(&[(
+            &format!("UIWindow2.img/MonsterBook/{swatch}"),
+            swatch_bounds,
+        )])?;
+        categories.push(CategoryHit {
+            bounds: HitRect::from(tab).offset(origin),
+            category: category_index,
+        });
     }
     if search_open {
         draw_search_dialog(&mut canvas, font, search_query, search_notice);
@@ -918,11 +904,11 @@ pub(super) fn render(
         x: panel_x,
         y: panel_y,
         pixels: canvas.pixels,
-        close,
+        close: HitRect::from(close).offset(origin),
         previous_page,
         next_page,
-        search,
-        set_effect,
+        search: Some(HitRect::from(search).offset(origin)),
+        set_effect: Some(HitRect::from(set_effect).offset(origin)),
         set_cells,
         categories,
         cards: card_hits,
@@ -1246,11 +1232,25 @@ fn draw_set_effect(
     panel_y: f32,
     set_hits: &mut Vec<SetHit>,
 ) -> Result<(), String> {
-    if let Some(info) = optional(book, "pageInfo/setInfo0")? {
-        canvas.draw_node(ui_archive, &info, "pageInfo/setInfo0", ui_anchor_x, 0.0)?;
+    let score_art = optional(book, "pageInfo/setInfo0")?;
+    if let Some(info) = &score_art {
+        canvas.draw_node(
+            ui_archive,
+            info,
+            "pageInfo/setInfo0",
+            ui_anchor_x + LEFT_PAGE_X - 50.0,
+            0.0,
+        )?;
     }
-    if let Some(info) = optional(book, "pageInfo/setInfo1")? {
-        canvas.draw_node(ui_archive, &info, "pageInfo/setInfo1", ui_anchor_x, 0.0)?;
+    let grid_art = optional(book, "pageInfo/setInfo1")?;
+    if let Some(info) = &grid_art {
+        canvas.draw_node(
+            ui_archive,
+            info,
+            "pageInfo/setInfo1",
+            ui_anchor_x + RIGHT_PAGE_X - 252.5,
+            0.0,
+        )?;
     }
 
     let collected_mobs = cards
@@ -1278,29 +1278,65 @@ fn draw_set_effect(
         .filter(|(definition, collected)| *collected >= definition.mobs.len())
         .count();
 
-    let left_page_x = ui_anchor_x + 50.0;
-    let right_page_x = ui_anchor_x + 250.0;
-    let score_width = score.to_string().len() as f32 * 18.0;
-    draw_number(
-        canvas,
-        ui_archive,
-        book,
-        font,
-        "numberLarge",
-        left_page_x + 87.0 - score_width / 2.0,
-        135.0,
-        score,
-        true,
-    )?;
+    let left_page_x = ui_anchor_x + LEFT_PAGE_X;
+    let right_page_x = ui_anchor_x + RIGHT_PAGE_X;
+    if score_art.is_some() {
+        let score_width = score.to_string().len() as f32 * 18.0;
+        draw_number(
+            canvas,
+            ui_archive,
+            book,
+            font,
+            "numberLarge",
+            left_page_x + 87.0 - score_width / 2.0,
+            135.0,
+            score,
+            true,
+        )?;
+    } else {
+        canvas.draw_text(
+            font,
+            &format!("{score} set points"),
+            left_page_x + 87.0,
+            135.0,
+            UiTextRole::Emphasis,
+            DETAIL_INK,
+            Align::Center,
+            170.0,
+        );
+    }
+    let has_grid_art = grid_art.is_some();
+    let (completed, completed_x, completed_y, completed_align, completed_width) = if has_grid_art {
+        (
+            format!("{complete}/{}", set_progress.len()),
+            right_page_x + 105.5,
+            38.0,
+            Align::Left,
+            56.0,
+        )
+    } else {
+        (
+            format!("Sets completed {complete} / {}", set_progress.len()),
+            right_page_x + RIGHT_PAGE_WIDTH / 2.0,
+            27.0,
+            Align::Center,
+            RIGHT_PAGE_WIDTH,
+        )
+    };
+    let grid_ink = if has_grid_art {
+        [255, 255, 255]
+    } else {
+        DETAIL_INK
+    };
     canvas.draw_text(
         font,
-        &format!("{complete}/{}", set_progress.len()),
-        right_page_x + 108.0,
-        38.0,
-        9.0,
-        [255, 255, 255],
-        Align::Left,
-        56.0,
+        &completed,
+        completed_x,
+        completed_y,
+        UiTextRole::Small,
+        grid_ink,
+        completed_align,
+        completed_width,
     );
 
     if let Some(index) = selected_set
@@ -1322,7 +1358,7 @@ fn draw_set_effect(
             definition.name,
             left_page_x + 87.0,
             255.0,
-            10.0,
+            UiTextRole::Label,
             [24, 19, 12],
             Align::Center,
             170.0,
@@ -1332,7 +1368,7 @@ fn draw_set_effect(
             definition.bonus,
             left_page_x + 87.0,
             275.0,
-            10.0,
+            UiTextRole::Value,
             [24, 19, 12],
             Align::Center,
             170.0,
@@ -1342,8 +1378,12 @@ fn draw_set_effect(
             &format!("{collected} / {} cards", definition.mobs.len()),
             left_page_x + 87.0,
             294.0,
-            9.0,
-            [255, 255, 255],
+            UiTextRole::Small,
+            if score_art.is_some() {
+                [255, 255, 255]
+            } else {
+                DETAIL_INK
+            },
             Align::Center,
             170.0,
         );
@@ -1352,19 +1392,19 @@ fn draw_set_effect(
     const GRID_COLUMNS: usize = 3;
     const VISIBLE_ROWS: usize = 3;
     const CELL_SIZE: f32 = 52.0;
-    const CELL_STEP_X: f32 = 59.0;
+    const CELL_STEP_X: f32 = (RIGHT_PAGE_WIDTH - CELL_SIZE) / (GRID_COLUMNS - 1) as f32;
     const CELL_STEP_Y: f32 = 68.0;
-    let grid_x = right_page_x + 2.5;
     let grid_y = 57.0;
     let rows = set_progress.len().div_ceil(GRID_COLUMNS);
     let start_row = set_scroll.min(rows.saturating_sub(VISIBLE_ROWS));
+    let count_offset = if has_grid_art { CELL_SIZE + 2.0 } else { 39.0 };
     for (index, (definition, collected)) in set_progress.iter().enumerate() {
         let row = index / GRID_COLUMNS;
         if row < start_row || row >= start_row + VISIBLE_ROWS {
             continue;
         }
         let column = index % GRID_COLUMNS;
-        let x = grid_x + column as f32 * CELL_STEP_X;
+        let x = right_page_x + column as f32 * CELL_STEP_X;
         let y = grid_y + (row - start_row) as f32 * CELL_STEP_Y;
         let path = "pageInfo/setIconBack";
         if let Some(icon_back) = optional(book, path)? {
@@ -1395,9 +1435,9 @@ fn draw_set_effect(
             font,
             &format!("{collected}/{}", definition.mobs.len()),
             x + CELL_SIZE / 2.0,
-            y + CELL_SIZE + 2.0,
-            8.0,
-            [255, 255, 255],
+            y + count_offset,
+            UiTextRole::Small,
+            grid_ink,
             Align::Center,
             CELL_SIZE,
         );
@@ -1416,17 +1456,17 @@ fn draw_set_effect(
         canvas.draw_text(
             font,
             &format!(
-                "Sets {}–{} of {}  •  Scroll to browse",
-                start_row + 1,
-                (start_row + VISIBLE_ROWS).min(rows),
-                rows
+                "Sets {}–{} of {} • Scroll to browse",
+                start_row * GRID_COLUMNS + 1,
+                ((start_row + VISIBLE_ROWS) * GRID_COLUMNS).min(set_progress.len()),
+                set_progress.len()
             ),
-            right_page_x + 87.0,
-            286.0,
-            8.0,
-            [255, 255, 255],
+            right_page_x + RIGHT_PAGE_WIDTH / 2.0,
+            if has_grid_art { 286.0 } else { 276.0 },
+            UiTextRole::Small,
+            grid_ink,
             Align::Center,
-            190.0,
+            RIGHT_PAGE_WIDTH,
         );
     }
     Ok(())
@@ -1500,7 +1540,7 @@ fn draw_search_dialog(canvas: &mut Canvas, font: &Font, query: &str, notice: Opt
         "Search monster cards",
         x + 12.0,
         y + 8.0,
-        12.0,
+        UiTextRole::Title,
         [255, 226, 164],
         Align::Left,
         width - 24.0,
@@ -1515,7 +1555,7 @@ fn draw_search_dialog(canvas: &mut Canvas, font: &Font, query: &str, notice: Opt
         },
         x + 18.0,
         y + 36.0,
-        12.0,
+        UiTextRole::Body,
         if query.is_empty() {
             [160, 151, 133]
         } else {
@@ -1524,13 +1564,13 @@ fn draw_search_dialog(canvas: &mut Canvas, font: &Font, query: &str, notice: Opt
         Align::Left,
         width - 36.0,
     );
-    let help = notice.unwrap_or("Enter to search   •   Backspace to edit   •   Esc to close");
+    let help = notice.unwrap_or("Enter to search • Backspace to edit • Esc to close");
     canvas.draw_text(
         font,
         help,
         x + 12.0,
         y + 64.0,
-        9.0,
+        UiTextRole::Small,
         if notice.is_some() {
             [255, 173, 120]
         } else {
@@ -1549,7 +1589,6 @@ fn draw_book_pages(
     entries: &[CardEntry],
     cover_item_id: i32,
     page: usize,
-    num_pages: usize,
     total_cards: usize,
     total_possible: usize,
     category_collected: &[usize; 9],
@@ -1560,48 +1599,80 @@ fn draw_book_pages(
     panel_y: f32,
     card_hits: &mut Vec<CardHit>,
 ) -> Result<(), String> {
-    let left_x = ui_anchor_x + 50.0;
+    let left_x = ui_anchor_x + LEFT_PAGE_X;
     let page_y = 27.0;
-    let right_x = ui_anchor_x + 247.0;
+    let right_x = ui_anchor_x + RIGHT_PAGE_X - CARD_ICON_ANCHOR_X;
 
     if page == 0 {
-        if let Some(info) = optional(book, "pageInfo/bookInfo0")? {
-            canvas.draw_node(ui_archive, &info, "pageInfo/bookInfo0", ui_anchor_x, 0.0)?;
+        let summary_art = optional(book, "pageInfo/bookInfo0")?;
+        if let Some(info) = &summary_art {
+            canvas.draw_node(
+                ui_archive,
+                info,
+                "pageInfo/bookInfo0",
+                ui_anchor_x + LEFT_PAGE_X - 50.0,
+                0.0,
+            )?;
+            draw_number(
+                canvas,
+                ui_archive,
+                book,
+                font,
+                "numberLarge",
+                left_x + 50.0,
+                page_y + 88.0,
+                total_cards,
+                true,
+            )?;
+            draw_number(
+                canvas,
+                ui_archive,
+                book,
+                font,
+                "numberLarge",
+                left_x + 110.0,
+                page_y + 88.0,
+                total_possible,
+                true,
+            )?;
+            canvas.draw_text(
+                font,
+                "Cards",
+                left_x + 145.0,
+                page_y + 100.0,
+                UiTextRole::Label,
+                [15, 15, 15],
+                Align::Center,
+                90.0,
+            );
+        } else {
+            canvas.draw_text(
+                font,
+                "Cards collected",
+                left_x + 87.0,
+                page_y + 69.0,
+                UiTextRole::Label,
+                DETAIL_MUTED,
+                Align::Center,
+                170.0,
+            );
+            canvas.draw_text(
+                font,
+                &format!("{total_cards} / {total_possible}"),
+                left_x + 87.0,
+                page_y + 88.0,
+                UiTextRole::Emphasis,
+                DETAIL_INK,
+                Align::Center,
+                170.0,
+            );
         }
-        draw_number(
-            canvas,
-            ui_archive,
-            book,
-            font,
-            "numberLarge",
-            left_x + 50.0,
-            page_y + 88.0,
-            total_cards,
-            true,
-        )?;
-        draw_number(
-            canvas,
-            ui_archive,
-            book,
-            font,
-            "numberLarge",
-            left_x + 110.0,
-            page_y + 88.0,
-            total_possible,
-            true,
-        )?;
-        canvas.draw_text(
-            font,
-            "Cards",
-            left_x + 145.0,
-            page_y + 100.0,
-            11.0,
-            [15, 15, 15],
-            Align::Center,
-            90.0,
-        );
 
-        let order = [1_usize, 2, 3, 4, 5, 6, 7, 8, 0];
+        let order = if summary_art.is_some() {
+            [1_usize, 2, 3, 4, 5, 6, 7, 8, 0]
+        } else {
+            [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        };
         for (index, category) in order.into_iter().enumerate() {
             let column = index % 2;
             let row = index / 2;
@@ -1611,29 +1682,47 @@ fn draw_book_pages(
             let path = format!("pageInfo/cardCategory/{image_index}");
             if let Some(node) = optional(book, &path)? {
                 canvas.draw_node(ui_archive, &node, &path, x, y)?;
+                draw_number(
+                    canvas,
+                    ui_archive,
+                    book,
+                    font,
+                    "numberSmall",
+                    x + 48.0,
+                    y + 8.0,
+                    category_collected[category],
+                    false,
+                )?;
+                draw_number(
+                    canvas,
+                    ui_archive,
+                    book,
+                    font,
+                    "numberSmall",
+                    x + 68.0,
+                    y + 8.0,
+                    category_totals[category],
+                    false,
+                )?;
+            } else {
+                let path = format!("LeftTab/{category}/normal/0");
+                if let Some(tab) = optional(book, &path)? {
+                    canvas.draw_node(ui_archive, &tab, &path, x + 8.0, y)?;
+                }
+                canvas.draw_text(
+                    font,
+                    &format!(
+                        "{} / {}",
+                        category_collected[category], category_totals[category]
+                    ),
+                    x + 34.0,
+                    y + 4.0,
+                    UiTextRole::Value,
+                    DETAIL_INK,
+                    Align::Left,
+                    50.0,
+                );
             }
-            draw_number(
-                canvas,
-                ui_archive,
-                book,
-                font,
-                "numberSmall",
-                x + 48.0,
-                y + 8.0,
-                category_collected[category],
-                false,
-            )?;
-            draw_number(
-                canvas,
-                ui_archive,
-                book,
-                font,
-                "numberSmall",
-                x + 68.0,
-                y + 8.0,
-                category_totals[category],
-                false,
-            )?;
         }
         for index in 0..CARDS_PER_SIDE.min(entries.len()) {
             draw_card(
@@ -1682,16 +1771,6 @@ fn draw_book_pages(
     }
 
     let _ = cover_item_id;
-    canvas.draw_text(
-        font,
-        &format!("{} / {}", page + 1, num_pages),
-        right_x + 87.0,
-        page_y + 290.0,
-        11.0,
-        [255, 255, 255],
-        Align::Center,
-        80.0,
-    );
     Ok(())
 }
 
@@ -1711,7 +1790,7 @@ fn draw_card(
 ) -> Result<(), String> {
     let column = local_index % CARD_COLUMNS;
     let row = local_index / CARD_COLUMNS;
-    let x = page_origin_x + column as f32 * 35.0;
+    let x = page_origin_x + column as f32 * CARD_STEP_X;
     let y = page_origin_y + row as f32 * 43.0 + 50.0;
     let item_root = item_archive.root();
     let card_path = card_item_path(entry.item_id);
@@ -1732,7 +1811,7 @@ fn draw_card(
         let (origin_x, origin_y) = vector_origin(&icon)
             .or_else(|| bitmap_origin(item_archive, &icon, &icon_path).ok())
             .unwrap_or((0, 0));
-        let anchor = (x + 15.0, y + 21.0);
+        let anchor = (x + CARD_ICON_ANCHOR_X, y + 21.0);
         bounds = HitRect {
             x: (anchor.0 - origin_x as f32).round(),
             y: (anchor.1 - origin_y as f32).round(),
@@ -1779,54 +1858,37 @@ struct DetailLayout {
     page_count: usize,
 }
 
-fn draw_detail_button(
-    canvas: &mut Canvas,
-    font: &Font,
-    label: &str,
-    selected: bool,
-    bounds: HitRect,
-    panel_origin: (f32, f32),
-) -> HitRect {
-    let HitRect {
-        x,
-        y,
-        width,
-        height,
-    } = bounds;
-    let (edge, face, glint, shade) = if selected {
-        (
-            [121, 80, 32, 255],
-            [222, 176, 90, 255],
-            [255, 223, 150, 255],
-            [183, 130, 53, 255],
-        )
+fn page_button_bounds(left: f32, y: f32, next: bool) -> UiRect {
+    let x = if next {
+        left + RIGHT_PAGE_WIDTH - PAGE_BUTTON_WIDTH
     } else {
-        (
-            [154, 121, 74, 255],
-            [235, 218, 174, 255],
-            [252, 241, 208, 255],
-            [197, 165, 111, 255],
-        )
+        left
     };
-    canvas.fill_rect(x, y, width, height, edge);
-    canvas.fill_rect(x + 1.0, y + 1.0, width - 2.0, height - 2.0, face);
-    canvas.fill_rect(x + 1.0, y + 1.0, width - 2.0, 1.0, glint);
-    canvas.fill_rect(x + 1.0, y + height - 2.0, width - 2.0, 1.0, shade);
-    canvas.draw_text(
-        font,
-        label,
-        x + width / 2.0,
-        y + 4.0,
-        10.0,
-        DETAIL_INK,
-        Align::Center,
-        width - 4.0,
-    );
-    bounds.offset(panel_origin)
+    UiRect::new(x, y, PAGE_BUTTON_WIDTH, PAGE_BUTTON_HEIGHT)
+}
+
+fn draw_page_button(
+    dialog: &mut NxDialog<'_>,
+    bounds: UiRect,
+    next: bool,
+    enabled: bool,
+) -> Result<(), String> {
+    let art = if next {
+        "UIWindow.img/itemSearch/BtRight"
+    } else {
+        "UIWindow.img/itemSearch/BtLeft"
+    };
+    let state = if enabled {
+        ButtonState::Normal
+    } else {
+        ButtonState::Disabled
+    };
+    dialog.button(bounds, NxButton::new(art, state))
 }
 
 fn draw_detail(
     canvas: &mut Canvas,
+    ui_archive: &NxArchive,
     item_archive: &NxArchive,
     character_archive: &NxArchive,
     mob_archive: &NxArchive,
@@ -1838,42 +1900,40 @@ fn draw_detail(
     font: &Font,
     x: f32,
     panel_origin: (f32, f32),
-) -> DetailLayout {
-    const WIDTH: f32 = 181.0;
+) -> Result<DetailLayout, String> {
+    const TAB_GAP: f32 = 2.0;
+    const TAB_WIDTH: f32 = 53.0;
     let mut layout = DetailLayout::default();
     canvas.draw_text(
         font,
         &entry.mob_name,
-        x + WIDTH / 2.0,
+        x + RIGHT_PAGE_WIDTH / 2.0,
         30.0,
-        14.0,
+        UiTextRole::Title,
         DETAIL_INK,
         Align::Center,
-        WIDTH - 16.0,
+        RIGHT_PAGE_WIDTH,
     );
-    canvas.fill_rect(x + 20.0, 49.0, WIDTH - 40.0, 1.0, DETAIL_RULE);
+    canvas.fill_rect(x + 12.0, 49.0, RIGHT_PAGE_WIDTH - 24.0, 1.0, DETAIL_RULE);
+    let mut dialog = canvas.dialog(ui_archive);
     for (column, (section, label)) in DetailTab::ALL.into_iter().enumerate() {
-        let button = draw_detail_button(
-            canvas,
-            font,
-            label,
-            tab == section,
-            HitRect {
-                x: x + 7.0 + column as f32 * 56.0,
-                y: 55.0,
-                width: 54.0,
-                height: 21.0,
-            },
-            panel_origin,
+        let bounds = UiRect::new(
+            x + column as f32 * (TAB_WIDTH + TAB_GAP),
+            56.0,
+            TAB_WIDTH,
+            19.0,
         );
-        layout.tabs.push((button, section));
+        dialog.labeled_tab(bounds, tab == section, font, label)?;
+        layout
+            .tabs
+            .push((HitRect::from(bounds).offset(panel_origin), section));
     }
 
     if tab == DetailTab::Overview {
         let area = HitRect {
-            x: x + 7.0,
+            x,
             y: 84.0,
-            width: WIDTH - 14.0,
+            width: RIGHT_PAGE_WIDTH,
             height: 91.0,
         };
         canvas.fill_rect(
@@ -1898,7 +1958,7 @@ fn draw_detail(
         .into_iter()
         .enumerate()
         {
-            let stat_x = x + 8.0 + (index % 2) as f32 * 83.0;
+            let stat_x = x + 1.0 + (index % 2) as f32 * (RIGHT_PAGE_WIDTH / 2.0);
             let stat_y = 183.0 + (index / 2) as f32 * 36.0;
             let value = info
                 .as_ref()
@@ -1910,7 +1970,7 @@ fn draw_detail(
                 label,
                 stat_x,
                 stat_y,
-                10.0,
+                UiTextRole::Label,
                 DETAIL_MUTED,
                 Align::Left,
                 74.0,
@@ -1920,7 +1980,7 @@ fn draw_detail(
                 &value,
                 stat_x,
                 stat_y + 13.0,
-                13.0,
+                UiTextRole::Value,
                 DETAIL_INK,
                 Align::Left,
                 74.0,
@@ -1929,14 +1989,14 @@ fn draw_detail(
         canvas.draw_text(
             font,
             &format!("Card level {}", entry.level),
-            x + 8.0,
+            x + 1.0,
             263.0,
-            10.0,
+            UiTextRole::Small,
             DETAIL_MUTED,
             Align::Left,
-            WIDTH - 16.0,
+            RIGHT_PAGE_WIDTH - 2.0,
         );
-        return layout;
+        return Ok(layout);
     }
 
     let loot = tab == DetailTab::Loot;
@@ -1949,9 +2009,9 @@ fn draw_detail(
     layout.page_count = ids.len().div_ceil(DETAILS_PER_PAGE);
     let page = page.min(layout.page_count.saturating_sub(1));
     let list = HitRect {
-        x: x + 7.0,
+        x,
         y: 84.0,
-        width: WIDTH - 14.0,
+        width: RIGHT_PAGE_WIDTH,
         height: 170.0,
     };
     layout.list_area = Some(list.offset(panel_origin));
@@ -1966,12 +2026,12 @@ fn draw_detail(
             notice,
             list.x + 3.0,
             list.y + 12.0,
-            11.0,
+            UiTextRole::Value,
             DETAIL_MUTED,
             Align::Left,
             list.width - 6.0,
         );
-        return layout;
+        return Ok(layout);
     }
 
     let start = page * DETAILS_PER_PAGE;
@@ -2009,7 +2069,7 @@ fn draw_detail(
                 &name,
                 list.x + 5.0,
                 y + if street.is_some() { 2.0 } else { 9.0 },
-                11.0,
+                UiTextRole::Value,
                 DETAIL_INK,
                 Align::Left,
                 list.width - 10.0,
@@ -2020,7 +2080,7 @@ fn draw_detail(
                     &street,
                     list.x + 5.0,
                     y + 16.0,
-                    9.0,
+                    UiTextRole::Small,
                     DETAIL_MUTED,
                     Align::Left,
                     list.width - 10.0,
@@ -2033,49 +2093,39 @@ fn draw_detail(
         canvas.draw_text(
             font,
             &format!("{} / {}", page + 1, layout.page_count),
-            x + WIDTH / 2.0,
+            x + RIGHT_PAGE_WIDTH / 2.0,
             263.0,
-            10.0,
+            UiTextRole::Small,
             DETAIL_MUTED,
             Align::Center,
             75.0,
         );
-        for (target, label, left) in [
-            (page.checked_sub(1), "<", list.x),
-            (
-                (page + 1 < layout.page_count).then_some(page + 1),
-                ">",
-                list.x + list.width - 25.0,
-            ),
+        let mut dialog = canvas.dialog(ui_archive);
+        for (next, target) in [
+            (false, page.checked_sub(1)),
+            (true, (page + 1 < layout.page_count).then_some(page + 1)),
         ] {
+            let bounds = page_button_bounds(list.x, 260.0, next);
+            draw_page_button(&mut dialog, bounds, next, target.is_some())?;
             if let Some(target) = target {
-                let bounds = draw_detail_button(
-                    canvas,
-                    font,
-                    label,
-                    false,
-                    HitRect {
-                        x: left,
-                        y: 258.0,
-                        width: 25.0,
-                        height: 22.0,
-                    },
-                    panel_origin,
-                );
-                layout.pages.push((bounds, target));
+                layout
+                    .pages
+                    .push((HitRect::from(bounds).offset(panel_origin), target));
             }
         }
     }
-    layout
+    Ok(layout)
 }
 
 fn draw_loot_name(canvas: &mut Canvas, font: &Font, name: &str, x: f32, y: f32, width: f32) {
-    const SIZE: f32 = 11.0;
-    if super::ui_foundation::measure_text(font, name, SIZE) > width
+    const ROLE: UiTextRole = UiTextRole::Value;
+    let style = ROLE.style();
+    let face = ROLE.face(font);
+    if ui_foundation::measure_text(face, name, style.size) > width
         && let Some((split, _)) = name
             .match_indices(' ')
             .take_while(|(i, _)| {
-                super::ui_foundation::measure_text(font, &name[..*i], SIZE) <= width
+                ui_foundation::measure_text(face, &name[..*i], style.size) <= width
             })
             .last()
     {
@@ -2084,34 +2134,23 @@ fn draw_loot_name(canvas: &mut Canvas, font: &Font, name: &str, x: f32, y: f32, 
             &name[..split],
             x,
             y + 2.0,
-            SIZE,
+            ROLE,
             DETAIL_INK,
             Align::Left,
             width,
         );
-        let tail = super::ui_foundation::ellipsize(font, name[split..].trim_start(), SIZE, width);
         canvas.draw_text(
             font,
-            &tail,
+            name[split..].trim_start(),
             x,
-            y + 15.0,
-            SIZE,
+            y + 2.0 + style.line_height,
+            ROLE,
             DETAIL_INK,
             Align::Left,
             width,
         );
     } else {
-        let name = super::ui_foundation::ellipsize(font, name, SIZE, width);
-        canvas.draw_text(
-            font,
-            &name,
-            x,
-            y + 9.0,
-            SIZE,
-            DETAIL_INK,
-            Align::Left,
-            width,
-        );
+        canvas.draw_text(font, name, x, y + 9.0, ROLE, DETAIL_INK, Align::Left, width);
     }
 }
 
@@ -2155,44 +2194,29 @@ fn draw_number(
             let (width, _) = dimensions(ui_archive, &node, &path)?;
             anchor_x += width as f32;
         } else {
-            canvas.draw_text(
+            let (role, size) = if large {
+                (UiTextRole::Emphasis, 20.0)
+            } else {
+                (UiTextRole::Small, 9.0)
+            };
+            ui_foundation::draw_text_role_at_size(
                 font,
+                &mut canvas.pixels,
+                canvas.width,
+                canvas.height,
                 &digit.to_string(),
-                anchor_x,
-                y,
-                if large { 20.0 } else { 9.0 },
-                [255, 255, 255],
-                Align::Left,
-                digit_width,
+                anchor_x.round() as i32,
+                y.round() as i32,
+                role,
+                size,
+                digit_width as usize,
+                size as usize + 4,
+                Some([255, 255, 255]),
             );
             anchor_x += digit_width;
         }
     }
     Ok(())
-}
-
-fn draw_button(
-    canvas: &mut Canvas,
-    archive: &NxArchive,
-    book: &NxNode,
-    path: &str,
-    anchor_x: f32,
-    anchor_y: f32,
-    panel_x: f32,
-    panel_y: f32,
-) -> Result<Option<HitRect>, String> {
-    let Some(node) = optional(book, path)? else {
-        return Ok(None);
-    };
-    let (width, height) = dimensions(archive, &node, path)?;
-    let origin = vector_origin(&node).unwrap_or((0, 0));
-    canvas.draw_node(archive, &node, path, anchor_x, anchor_y)?;
-    Ok(Some(HitRect {
-        x: panel_x + anchor_x - origin.0 as f32,
-        y: panel_y + anchor_y - origin.1 as f32,
-        width: width as f32,
-        height: height as f32,
-    }))
 }
 
 fn count_categories(item_archive: &NxArchive) -> [usize; 9] {
@@ -2329,6 +2353,10 @@ impl Canvas {
         }
     }
 
+    fn dialog<'a>(&'a mut self, ui_archive: &'a NxArchive) -> NxDialog<'a> {
+        NxDialog::new(&mut self.pixels, self.width, self.height, ui_archive)
+    }
+
     fn fill_rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: [u8; 4]) {
         if !x.is_finite()
             || !y.is_finite()
@@ -2395,66 +2423,32 @@ impl Canvas {
         text: &str,
         x: f32,
         y: f32,
-        size: f32,
+        role: UiTextRole,
         color: [u8; 3],
         align: Align,
         max_width: f32,
     ) {
-        let mut advance = 0.0;
-        let mut previous = None;
-        for character in text.chars() {
-            if let Some(previous) = previous {
-                advance += font
-                    .horizontal_kern(previous, character, size)
-                    .unwrap_or(0.0);
-            }
-            advance += rasterize_ui_glyph(font, character, size).0.advance_width;
-            previous = Some(character);
-        }
-        let start_x = match align {
+        let style = role.style();
+        let face = role.face(font);
+        let max_width = max_width as usize;
+        let text = ui_foundation::ellipsize(face, text, style.size, max_width as f32);
+        let x = match align {
             Align::Left => x,
-            Align::Center => x - advance.min(max_width) / 2.0,
+            Align::Center => x - ui_foundation::measure_text(face, &text, style.size) / 2.0,
         };
-        let baseline = y.round() as i32 + size.ceil() as i32;
-        let mut pen_x = start_x;
-        previous = None;
-        for character in text.chars() {
-            if let Some(previous) = previous {
-                pen_x += font
-                    .horizontal_kern(previous, character, size)
-                    .unwrap_or(0.0);
-            }
-            let (metrics, coverage) = rasterize_ui_glyph(font, character, size);
-            let left = pen_x.round() as i32 + metrics.xmin;
-            let top = baseline - metrics.ymin - metrics.height as i32;
-            for row in 0..metrics.height {
-                for column in 0..metrics.width {
-                    let px = left + column as i32;
-                    let py = top + row as i32;
-                    if px < 0
-                        || py < 0
-                        || px >= self.width as i32
-                        || py >= self.height as i32
-                        || (px as f32) < start_x
-                        || (px as f32) >= start_x + max_width
-                    {
-                        continue;
-                    }
-                    let alpha = coverage[row * metrics.width + column];
-                    if alpha == 0 {
-                        continue;
-                    }
-                    let dest = (py as usize * self.width + px as usize) * 4;
-                    let source = [color[2], color[1], color[0], alpha];
-                    blend_bgra(&mut self.pixels[dest..dest + 4], &source);
-                }
-            }
-            pen_x += metrics.advance_width;
-            if pen_x - start_x > max_width {
-                break;
-            }
-            previous = Some(character);
-        }
+        draw_dialogue_text(
+            face,
+            &mut self.pixels,
+            self.width,
+            self.height,
+            &text,
+            x.round() as i32,
+            y.round() as i32,
+            style.size,
+            max_width,
+            style.line_height as usize,
+            color,
+        );
     }
 }
 
@@ -2520,7 +2514,7 @@ mod tests {
             "WWWWWW",
             12.0,
             4.0,
-            14.0,
+            UiTextRole::Value,
             [255, 255, 255],
             Align::Left,
             20.0,

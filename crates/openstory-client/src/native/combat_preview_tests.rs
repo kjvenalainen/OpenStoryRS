@@ -6,12 +6,14 @@ fn scene_with_mob() -> MapSceneRuntime {
             map_id: 100_000_000,
             view_width: 1024.0,
             underwater: false,
+            field_traction: 1.0,
             footholds: None,
             spawn: (0.0, 0.0),
             camera_offset: (512.0, GAMEPLAY_CAMERA_CENTER_Y),
             camera_bounds: None,
             seats: Vec::new(),
             ladders: Vec::new(),
+            hazards: Vec::new(),
             world_draw_indices: Vec::new(),
             map_backgrounds: Vec::new(),
             layer_insert_indices: [0; 8],
@@ -967,4 +969,312 @@ fn flying_mob_can_chase_a_target_directly_above() {
     mob.move_toward_aggro_target(100.0, -100.0, None);
     assert_eq!(mob.motion, MobMotion::Move);
     assert_eq!(mob.fly_direction, -1);
+}
+
+#[test]
+fn contact_hits_preserve_ladder_and_rope_until_the_player_exits() {
+    for is_ladder in [true, false] {
+        let mut scene = scene_with_mob();
+        let ladder = MapLadder {
+            x: 0,
+            y1: 10,
+            y2: 100,
+            is_ladder,
+        };
+        scene.local_ladder = Some(ladder);
+        scene.player.y = 10.0;
+        scene.player.mode = PhysicsMode::Fixated;
+        scene.apply_local_player_touch_knockback(100, 0.0, 0);
+        assert_eq!(scene.local_ladder, Some(ladder));
+        assert_eq!(scene.player.mode, PhysicsMode::Fixated);
+        assert_eq!(scene.player.horizontal_speed, 0.0);
+        assert_eq!(scene.player.vertical_force, 0.0);
+
+        scene.local_ladder = None;
+        scene.player.mode = PhysicsMode::Normal;
+        scene.apply_local_player_touch_knockback(100, -1.0, 0);
+        assert_eq!(scene.player.horizontal_speed, -1.5);
+        assert_eq!(scene.player.vertical_force, -3.5);
+    }
+}
+
+#[test]
+fn contact_misses_and_stance_prevent_knockback() {
+    let mut scene = scene_with_mob();
+    scene.apply_local_player_touch_knockback(0, -1.0, 1);
+    scene.apply_local_player_touch_knockback(100, 1.0, 1);
+    assert_eq!(scene.player.horizontal_speed, 0.0);
+    assert_eq!(scene.player.vertical_force, 0.0);
+}
+
+#[test]
+fn magical_skills_send_magic_attacks_even_without_a_wand_or_staff() {
+    use openstory_protocol::{AttackDamageTarget, AttackType, PlayerAttackPacket};
+    for weapon_type in [130, 137, 138] {
+        let attack_type = player_skill_attack_type(AttackType::Close, weapon_type, Some(true));
+        let packet = openstory_protocol::build_player_attack_packet(&PlayerAttackPacket {
+            attack_type,
+            hit_count: 1,
+            skill_id: 2_001_005,
+            charge: 0,
+            display: 0,
+            to_left: false,
+            stance: 0,
+            speed: 4,
+            targets: vec![AttackDamageTarget {
+                object_id: 123,
+                damage_lines: vec![10],
+            }],
+        })
+        .unwrap();
+        assert_eq!(
+            u16::from_le_bytes([packet[0], packet[1]]),
+            openstory_protocol::OPCODE_MAGIC_ATTACK
+        );
+    }
+    assert_eq!(
+        player_skill_attack_type(AttackType::Close, 137, None),
+        AttackType::Close
+    );
+    assert_eq!(
+        player_skill_attack_type(AttackType::Close, 130, Some(false)),
+        AttackType::Close
+    );
+}
+
+#[test]
+fn map_hazards_hit_on_overlap_and_respect_invincibility() {
+    let mut scene = scene_with_mob();
+    scene.hazards.push(MapHazard {
+        left: 5.0,
+        top: -20.0,
+        right: 15.0,
+        bottom: 5.0,
+        damage: 10,
+    });
+    assert_eq!(scene.check_map_hazard().unwrap().damage, 10);
+    scene.show_local_player_damage(10);
+    assert!(scene.check_map_hazard().is_none());
+    scene.local_invincibility_remaining = Duration::ZERO;
+    scene.player.x = 100.0;
+    assert!(scene.check_map_hazard().is_none());
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn ellinia_thorns_load_from_map_assets() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let map = archive
+        .root()
+        .resolve("Map/Map1/101000100.img")
+        .unwrap()
+        .unwrap();
+    let hazards = load_static_map_hazards(&archive, &map).unwrap();
+    assert!(
+        hazards
+            .iter()
+            .any(|hazard| hazard.damage == 1 && hazard.left < -9.0 && hazard.right > -9.0)
+    );
+}
+
+#[test]
+fn flying_mobs_turn_back_at_map_bounds() {
+    let mut scene = scene_with_mob();
+    let tree = FootholdTree::new(vec![Foothold {
+        id: 1,
+        previous: 0,
+        next: 0,
+        layer: 1,
+        x1: -200,
+        y1: 0,
+        x2: 200,
+        y2: 0,
+    }])
+    .unwrap();
+    let bounds = tree.bounds();
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.traits.can_fly = true;
+    mob.body.x = f64::from(bounds.left_wall) - 30.0;
+    mob.body.y = f64::from(bounds.top);
+    mob.body.horizontal_speed = -2.0;
+    mob.body.vertical_speed = -2.0;
+    mob.server_flip = false;
+    mob.fly_direction = -1;
+    mob.keep_flying_in_bounds(&tree);
+    assert_eq!(mob.x, f64::from(bounds.left_wall));
+    assert_eq!(mob.y, f64::from(bounds.top));
+    assert!(mob.server_flip);
+    assert_eq!(mob.fly_direction, 1);
+    assert!(mob.movement_dirty);
+    mob.body.x = f64::from(bounds.right_wall) + 30.0;
+    mob.body.y = f64::from(bounds.bottom) + 30.0;
+    mob.body.horizontal_speed = 2.0;
+    mob.fly_direction = 1;
+    mob.keep_flying_in_bounds(&tree);
+    assert_eq!(mob.x, f64::from(bounds.right_wall));
+    assert_eq!(mob.y, f64::from(bounds.bottom));
+    assert!(!mob.server_flip);
+    assert_eq!(mob.fly_direction, -1);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn stone_golem_skills_use_authored_animation_and_server_action() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&data_dir).join("Mob.nx")).unwrap();
+    let (_, _, _, _, skills) = append_mob_animations(
+        &mut Vec::new(),
+        &archive,
+        5_130_101,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert_eq!(skills.get(&(100, 1)), Some(&(1, 84)));
+    assert_eq!(skills.get(&(102, 1)), Some(&(1, 84)));
+
+    let mut scene = scene_with_mob();
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.control_mode = 1;
+    mob.skill_actions = skills;
+    mob.animations.insert(
+        MobMotion::Skill(1),
+        vec![MobFrameRuntime {
+            delay: Duration::from_millis(100),
+            head_offset: None,
+            sprites: Vec::new(),
+        }],
+    );
+    let response = openstory_protocol::MobMovementResponse {
+        object_id: 1,
+        move_id: 1,
+        use_skills: true,
+        current_mp: 100,
+        skill_id: 102,
+        skill_level: 1,
+    };
+    let packet = scene.apply_mob_movement_response(response).unwrap();
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Skill(1));
+    assert_eq!(packet[9], 84);
+    assert_eq!((packet[10], packet[11]), (102, 1));
+    assert_eq!(
+        mob_motion_for_action((packet[9] >> 1) as i8),
+        Some(MobMotion::Skill(1))
+    );
+}
+
+#[test]
+fn freeze_holds_hit_pose_and_position_until_status_clears() {
+    for control_mode in [0, 1] {
+        let mut scene = scene_with_mob();
+        scene.footholds = Some(
+            FootholdTree::new(vec![Foothold {
+                id: 1,
+                previous: 0,
+                next: 0,
+                layer: 1,
+                x1: -200,
+                y1: 0,
+                x2: 200,
+                y2: 0,
+            }])
+            .unwrap(),
+        );
+        let mob = scene.mobs.get_mut(&1).unwrap();
+        mob.control_mode = control_mode;
+        mob.body.x = 100.0;
+        mob.body.y = -80.0;
+        mob.x = 100.0;
+        mob.y = -80.0;
+        mob.body.horizontal_speed = 4.0;
+        mob.body.vertical_speed = 3.0;
+        mob.server_stance = 2;
+        mob.animations.insert(
+            MobMotion::Hit,
+            vec![
+                MobFrameRuntime {
+                    delay: Duration::from_millis(8),
+                    head_offset: None,
+                    sprites: Vec::new(),
+                },
+                MobFrameRuntime {
+                    delay: Duration::from_millis(8),
+                    head_offset: None,
+                    sprites: Vec::new(),
+                },
+            ],
+        );
+        mob.animations.insert(
+            MobMotion::Move,
+            vec![MobFrameRuntime {
+                delay: Duration::from_millis(8),
+                head_offset: None,
+                sprites: Vec::new(),
+            }],
+        );
+        scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+            object_id: 1,
+            first_mask: 0,
+            second_mask: 0x100,
+            entries: vec![openstory_protocol::MobStatusEntry {
+                group: openstory_protocol::MobStatusMaskGroup::Second,
+                flag: 0x100,
+                value: 1,
+                skill_id: 0,
+                duration: 1,
+            }],
+        });
+        scene.advance_mobs(50);
+        let movement = openstory_protocol::MapMobMovement {
+            object_id: 1,
+            skill_possible: false,
+            action: 0,
+            skill_id: 0,
+            skill_level: 0,
+            option: 0,
+            start_x: 100,
+            start_y: -80,
+            fragments: vec![openstory_protocol::MovementFragment {
+                kind: openstory_protocol::MovementKind::Absolute,
+                x: 150,
+                y: -20,
+                stance: 2,
+                ..Default::default()
+            }],
+        };
+        scene.apply_mob_movement(movement);
+        let mob = &scene.mobs[&1];
+        assert_eq!((mob.x, mob.y), (100.0, -80.0));
+        assert_eq!(
+            (mob.body.horizontal_speed, mob.body.vertical_speed),
+            (0.0, 0.0)
+        );
+        assert_eq!((mob.motion, mob.frame_index), (MobMotion::Hit, 0));
+        scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+            object_id: 1,
+            first_mask: 0,
+            second_mask: 0x100,
+        });
+        assert_eq!(scene.mobs[&1].motion, MobMotion::Move);
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn toy_trojan_box_loads_linked_reactor_art_and_hit_states() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&directory).join("Reactor.nx")).unwrap();
+    let mut sprites = Vec::new();
+    let assets = append_reactor_animations(
+        &mut sprites,
+        &archive,
+        2_201_000,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert!(assets.hittable);
+    assert!(!assets.idle.sprites.is_empty());
+    assert!(assets.hits.contains_key(&0));
+    assert_eq!(sprites[assets.idle.sprites.start].texture_width, 49);
+    assert_eq!(sprites[assets.idle.sprites.start].texture_height, 36);
 }

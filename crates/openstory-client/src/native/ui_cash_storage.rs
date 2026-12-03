@@ -1,8 +1,8 @@
 fn cash_filtered_indices(
     products: &[CashShopProduct],
     state: &CashShopUi,
-    string_archive: &NxArchive,
-    name_cache: &mut HashMap<i32, Option<String>>,
+    _string_archive: &NxArchive,
+    _name_cache: &mut HashMap<i32, Option<String>>,
 ) -> Vec<usize> {
     let query = state.query.trim().to_lowercase();
     products
@@ -19,7 +19,9 @@ fn cash_filtered_indices(
                     4 => prefix == 105, 5 => prefix == 104, 6 => prefix == 106,
                     7 => prefix == 107, 8 => prefix == 108,
                     9 => (130..=170).contains(&prefix), 10 => prefix == 111,
-                    11 => prefix == 110, _ => false,
+                    11 => prefix == 110,
+                    12 => !matches!(prefix, 100..=108 | 110 | 111 | 130..=170),
+                    _ => false,
                 };
                 if !matches { return None; }
             }
@@ -28,9 +30,7 @@ fn cash_filtered_indices(
                 if (state.subcategory == 1 && prefix != 180) || (state.subcategory == 2 && prefix != 181) { return None; }
             }
             if !query.is_empty()
-                && !item_name(product.item_id, string_archive, name_cache)
-                    .to_lowercase()
-                    .contains(&query)
+                && !product.name.to_lowercase().contains(&query)
             {
                 return None;
             }
@@ -41,18 +41,22 @@ fn cash_filtered_indices(
 
 fn cash_product_matches_category(item_id: i32, category: usize) -> bool {
     let item_type = item_id / 1_000_000;
-    let item_prefix = item_id / 10_000;
+    let prefix = item_id / 10_000;
+    let pet_misc = (182..190).contains(&prefix) || prefix == 212
+        || matches!(prefix, 517 | 518 | 524 | 546);
+    let cash_use = matches!(prefix, 504..=508 | 511..=513 | 521..=523 | 528 | 530 | 536..=539 | 551 | 552 | 557 | 561)
+        || item_id == 5_451_000;
     match category {
         0 => true,
-        1 => item_type == 1 && !(180..=183).contains(&item_prefix),
-        2 => item_type == 2 || item_id / 1_000 == 5_211,
+        1 => item_type == 1 && !(180..190).contains(&prefix),
+        2 => item_type == 2 || cash_use,
         3 => item_type == 3,
-        4 => item_type == 4,
-        5 => item_type >= 5,
-        6 => item_prefix == 500,
-        7 => item_prefix == 180 || item_prefix == 181,
-        8 => (182..190).contains(&item_prefix) || item_prefix == 212,
-        10 => item_prefix == 910,
+        4 => item_type == 4 || (item_type == 5 && prefix != 500 && !pet_misc && !cash_use),
+        5 => item_type == 5,
+        6 => prefix == 500,
+        7 => matches!(prefix, 180 | 181),
+        8 => pet_misc,
+        10 => prefix == 910,
         _ => false,
     }
 }
@@ -678,12 +682,70 @@ mod storage_layout_tests {
 
     #[test]
     fn exp_cards_are_listed_with_use_items() {
-        for item in [5_211_000, 5_211_048, 5_211_060, 2_000_000] {
+        for item in [5_211_000, 5_211_048, 5_211_060, 2_000_000, 5_220_000, 5_220_001, 5_451_000] {
             assert!(cash_product_matches_category(item, 2), "item {item}");
         }
-        for item in [5_220_000, 5_000_000, 1_002_000] {
+        for item in [5_451_001, 5_000_000, 1_002_000] {
             assert!(!cash_product_matches_category(item, 2), "item {item}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires local NX assets"]
+    fn on_sale_gachapon_tickets_are_listed_in_use_and_search() {
+        let directory = AssetDirectory::resolve_and_validate(None).unwrap();
+        let archive = |name: &str| NxArchive::open(directory.root().join(name)).unwrap();
+        let etc = archive("Etc.nx");
+        let strings = archive("String.nx");
+        let characters = archive("Character.nx");
+        let items = archive("Item.nx");
+        let products = load_cash_products(&etc, &strings, &characters, &items);
+        let mut state = CashShopUi::new();
+        state.category = 2;
+        state.query = "gachapon".to_owned();
+        let results = cash_filtered_indices(&products, &state, &strings, &mut HashMap::new());
+        for id in [5_220_000, 5_451_000] {
+            assert!(results.iter().any(|index| products[*index].item_id == id), "missing on-sale ticket {id}");
+        }
+    }
+
+    #[test]
+    fn assigns_cash_products_to_visible_sections() {
+        for (item, category) in [
+            (5_040_000, 2), (5_050_000, 2), (5_070_000, 2),
+            (5_360_000, 2), (5_510_000, 2), (5_150_000, 4),
+            (5_140_000, 4), (5_400_000, 4), (5_000_000, 6),
+            (1_800_000, 7), (5_170_000, 8), (5_180_000, 8),
+            (5_240_000, 8), (5_460_000, 8), (9_101_182, 10),
+            (1_090_000, 1), (1_120_000, 1),
+        ] {
+            assert!(cash_product_matches_category(item, category), "{item} in {category}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires local NX assets"]
+    fn every_loaded_product_has_a_visible_category_and_packages_have_art() {
+        let directory = AssetDirectory::resolve_and_validate(None).unwrap();
+        let archive = |name: &str| NxArchive::open(directory.root().join(name)).unwrap();
+        let etc = archive("Etc.nx");
+        let strings = archive("String.nx");
+        let characters = archive("Character.nx");
+        let items = archive("Item.nx");
+        let products = load_cash_products(&etc, &strings, &characters, &items);
+        assert!(!products.is_empty());
+        for product in &products {
+            assert!([1, 2, 3, 4, 6, 7, 8, 10].into_iter().any(|category| cash_product_matches_category(product.item_id, category)),
+                "uncategorized {}: {}", product.item_id, product.name);
+        }
+        let package = products.iter().find(|product| product.item_id == 9_101_182).expect("on-sale package");
+        assert_eq!(package.name, "Black Pig Package");
+        assert!(inventory_item_icon(package.item_id, &items, &characters, &mut HashMap::new()).is_some());
+        let mut state = CashShopUi::new();
+        state.category = 10;
+        state.query = "black pig".to_owned();
+        let indices = cash_filtered_indices(&products, &state, &strings, &mut HashMap::new());
+        assert!(indices.iter().any(|index| products[*index].item_id == package.item_id));
     }
 
     #[test]

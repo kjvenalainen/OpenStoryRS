@@ -34,30 +34,79 @@ fn inventory_update_touches_slot(
         })
 }
 
-fn inventory_update_touches_type(
-    update: &openstory_protocol::InventoryUpdate,
-    inventory_type: openstory_protocol::InventoryType,
-) -> bool {
+fn inventory_update_touches_equipped(update: &openstory_protocol::InventoryUpdate) -> bool {
+    use openstory_protocol::{InventoryModification, InventoryMovement, InventoryType};
     update
         .modifications
         .iter()
         .any(|modification| match modification {
-            openstory_protocol::InventoryModification::Add(item) => {
-                item.inventory_type == inventory_type
-            }
-            openstory_protocol::InventoryModification::ChangeCount {
-                inventory_type: changed_type,
+            InventoryModification::Add(item) => item.inventory_type == InventoryType::Equipped,
+            InventoryModification::ChangeCount {
+                inventory_type,
+                position,
                 ..
             }
-            | openstory_protocol::InventoryModification::Remove {
-                inventory_type: changed_type,
+            | InventoryModification::Remove {
+                inventory_type,
+                position,
+            } => *inventory_type == InventoryType::Equipped || *position < 0,
+            InventoryModification::Swap {
+                inventory_type,
+                position,
                 ..
-            }
-            | openstory_protocol::InventoryModification::Swap {
-                inventory_type: changed_type,
-                ..
-            } => *changed_type == inventory_type,
+            } => match update.movement {
+                InventoryMovement::Equip | InventoryMovement::Unequip => true,
+                InventoryMovement::Internal => {
+                    *inventory_type == InventoryType::Equipped || *position < 0
+                }
+                InventoryMovement::None => false,
+            },
         })
+}
+
+#[cfg(test)]
+mod equipped_update_tests {
+    use super::*;
+    use openstory_protocol::{
+        InventoryItem, InventoryModification as Modification, InventoryMovement as Movement,
+        InventoryType, InventoryUpdate,
+    };
+
+    #[test]
+    fn equipment_pickup_does_not_refresh_worn_appearance() {
+        let update = InventoryUpdate {
+            update_tick: false,
+            movement: Movement::Internal,
+            modifications: vec![Modification::Add(InventoryItem {
+                inventory_type: InventoryType::Equip,
+                slot: 1,
+                ..Default::default()
+            })],
+        };
+        assert!(!inventory_update_touches_equipped(&update));
+    }
+
+    #[test]
+    fn worn_equipment_changes_refresh_appearance() {
+        let mut update = InventoryUpdate {
+            update_tick: false,
+            movement: Movement::Equip,
+            modifications: vec![Modification::Swap {
+                inventory_type: InventoryType::Equip,
+                position: 1,
+                other_position: -5,
+            }],
+        };
+        assert!(inventory_update_touches_equipped(&update));
+        update.movement = Movement::Unequip;
+        assert!(inventory_update_touches_equipped(&update));
+        update.movement = Movement::Internal;
+        update.modifications = vec![Modification::Remove {
+            inventory_type: InventoryType::Equip,
+            position: -5,
+        }];
+        assert!(inventory_update_touches_equipped(&update));
+    }
 }
 
 fn inventory_update_touches_move(
@@ -1507,14 +1556,7 @@ impl ClientApp {
             openstory_protocol::OPCODE_MODIFY_INVENTORY => {
                 match openstory_protocol::parse_inventory_update(packet) {
                     Ok(update) => {
-                        let equipped_items_touched = [
-                            openstory_protocol::InventoryType::Equip,
-                            openstory_protocol::InventoryType::Equipped,
-                        ]
-                        .into_iter()
-                        .any(|inventory_type| {
-                            inventory_update_touches_type(&update, inventory_type)
-                        });
+                        let equipped_items_touched = inventory_update_touches_equipped(&update);
                         self.key_config_actions_dirty = true;
                         let inventory_drag_touched = self.inventory_drag_source.is_some_and(
                             |(inventory_type, source, _)| {
@@ -1705,7 +1747,14 @@ impl ClientApp {
                         if self.monster_book.open {
                             self.refresh_monster_book_texture();
                         }
-                        self.quest_log = quest_log.unwrap_or_default();
+                        if let Some(quest_log) = quest_log {
+                            self.quest_log = quest_log;
+                            self.restore_quest_acquisition_order(character_id);
+                        } else {
+                            self.quest_log = openstory_protocol::QuestLog::default();
+                            self.quest_order_character_id = None;
+                            self.quest_acquisition_order.clear();
+                        }
                         self.reset_quest_helper_tracking();
                         self.quest_log_tab = QuestLogTab::Active;
                         self.quest_log_selected = 0;
@@ -3182,6 +3231,7 @@ impl ClientApp {
             self.apply_skill_cooldown(cooldown.skill_id, cooldown.duration_seconds);
         }
         self.quest_log = snapshot.quest_log.clone();
+        self.restore_quest_acquisition_order(snapshot.character_id);
         self.reset_quest_helper_tracking();
         self.quest_log_tab = QuestLogTab::Active;
         self.quest_log_selected = 0;

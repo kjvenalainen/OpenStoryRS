@@ -293,7 +293,7 @@ impl FootholdTree {
                     });
             let next_y = next_ground.map_or(ground, |(_, height)| height) - 1.0;
             if self
-                .first_wall_crossing_on_layer(previous, (candidate_x, next_y), Some(layer))
+                .first_wall_crossing(previous, (candidate_x, next_y), |wall| wall.layer == layer)
                 .is_some()
             {
                 break;
@@ -353,6 +353,7 @@ impl FootholdTree {
                 .first_wall_crossing(
                     (f64::from(last_x), f64::from(y)),
                     (f64::from(candidate), f64::from(y)),
+                    |_| true,
                 )
                 .is_some()
             {
@@ -374,6 +375,20 @@ impl FootholdTree {
             f64::from(wall.x1) == x
                 && wall.blocks_vertical_range(vertical_top(y), vertical_bottom(y))
         })
+    }
+
+    fn is_hanging_platform_edge(&self, wall: Foothold) -> bool {
+        // Floating platforms can have a vertical cap attached only at the
+        // top. Its lower end is open so movement can pass under the platform.
+        let left = wall.y1 > wall.y2;
+        wall.y1 != wall.y2
+            && wall.neighbor(left) == 0
+            && self.get(wall.neighbor(!left)).is_some_and(|floor| {
+                !floor.is_wall()
+                    && floor.layer == wall.layer
+                    && floor.neighbor(left) == wall.id
+                    && floor.edge(left) == (f64::from(wall.x1), f64::from(wall.top()))
+            })
     }
 
     /// Follows a linked stair seam or an unlinked, continuous endpoint,
@@ -494,17 +509,20 @@ impl FootholdTree {
         first_contact.map(|(_, contact)| contact)
     }
 
-    /// Finds the first wall crossed by a moving character, checking its
-    /// vertical body span at the point where its horizontal path meets the wall.
-    pub(crate) fn first_wall_crossing(&self, start: (f64, f64), end: (f64, f64)) -> Option<f64> {
-        self.first_wall_crossing_on_layer(start, end, None)
-    }
-
-    fn first_wall_crossing_on_layer(
+    pub(crate) fn first_movement_wall_crossing(
         &self,
         start: (f64, f64),
         end: (f64, f64),
-        layer: Option<u8>,
+    ) -> Option<f64> {
+        self.first_wall_crossing(start, end, |wall| !self.is_hanging_platform_edge(wall))
+    }
+
+    /// Check the body span at the point where the path meets an eligible wall.
+    fn first_wall_crossing(
+        &self,
+        start: (f64, f64),
+        end: (f64, f64),
+        include_wall: impl Fn(Foothold) -> bool,
     ) -> Option<f64> {
         let (start_x, start_y) = start;
         let (end_x, end_y) = end;
@@ -535,9 +553,6 @@ impl FootholdTree {
         for bucket in first_bucket..=last_bucket {
             for &index in &self.wall_buckets[bucket] {
                 let wall = self.footholds[index];
-                if layer.is_some_and(|layer| wall.layer != layer) {
-                    continue;
-                }
                 let wall_x = f64::from(wall.x1);
                 let crosses_wall = if moving_left {
                     start_x > wall_x && end_x <= wall_x
@@ -551,6 +566,7 @@ impl FootholdTree {
                 let time = (wall_x - start_x) / delta_x;
                 let y = start_y + (end_y - start_y) * time;
                 if wall.blocks_vertical_range(vertical_top(y), vertical_bottom(y))
+                    && include_wall(wall)
                     && first_crossing.is_none_or(|(first_time, _)| time < first_time)
                 {
                     first_crossing = Some((time, wall_x));
@@ -593,12 +609,16 @@ impl FootholdTree {
         let Some(first) = self.get(first_id).copied() else {
             return outer_bound;
         };
-        if first.blocks_vertical_range(vertical_top(y), vertical_bottom(y)) {
+        if first.blocks_vertical_range(vertical_top(y), vertical_bottom(y))
+            && !self.is_hanging_platform_edge(first)
+        {
             return fallback;
         }
         let second_id = if left { first.previous } else { first.next };
         if let Some(second) = self.get(second_id).copied() {
-            if second.blocks_vertical_range(vertical_top(y), vertical_bottom(y)) {
+            if second.blocks_vertical_range(vertical_top(y), vertical_bottom(y))
+                && !self.is_hanging_platform_edge(second)
+            {
                 return if left {
                     f64::from(first.left())
                 } else {

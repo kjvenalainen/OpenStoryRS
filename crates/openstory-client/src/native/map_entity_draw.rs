@@ -445,28 +445,14 @@ fn append_map_entity_draws<'a>(
                 }
             }
             MapActor::Reactor(reactor) => {
-                let frame = reactor
-                    .active_frames
-                    .as_ref()
-                    .and_then(|frames| frames.get(reactor.frame_index))
-                    .unwrap_or(&reactor.idle_frame);
-                let offset_x = (reactor.x - scene.player.x) as f32;
-                // Reactors use the idle frame's origin as an additional ground
-                // offset, including while a hit animation is playing.
-                let idle_origin_y = reactor
-                    .idle_frame
-                    .sprites
-                    .first()
-                    .map_or(0.0, |(_, rect)| GAMEPLAY_CAMERA_CENTER_Y - rect.y);
-                let offset_y = (reactor.y - scene.player.y) as f32 - idle_origin_y;
-                for (texture_index, rect) in &frame.sprites {
-                    let Some(texture) = textures.get(*texture_index) else {
+                for (texture_index, rect) in reactor.draw_sprites((scene.player.x, scene.player.y)) {
+                    let Some(texture) = textures.get(texture_index) else {
                         continue;
                     };
                     draws.push(SpriteDraw {
                         texture,
-                        x: rect.x + offset_x,
-                        y: rect.y + offset_y,
+                        x: rect.x,
+                        y: rect.y,
                         width: rect.width,
                         height: rect.height,
                         uv: [0.0, 0.0, 1.0, 1.0],

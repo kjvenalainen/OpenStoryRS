@@ -434,22 +434,43 @@ pub(super) fn render_with_remaining(
     (height as u32, pixels)
 }
 
-pub(super) fn position(cursor: Point, height: u32) -> Point {
+pub(super) fn position(cursor: Point, height: u32, logical_width: f32) -> Point {
     let width = WIDTH as f32;
     let height = height as f32;
     Point {
-        x: if cursor.x + 18.0 + width > ui_foundation::LOGICAL_WIDTH {
+        x: if cursor.x + 18.0 + width > logical_width {
             cursor.x - width - 18.0
         } else {
             cursor.x + 18.0
         }
-        .clamp(0.0, ui_foundation::LOGICAL_WIDTH - width),
+        .clamp(0.0, (logical_width - width).max(0.0)),
         y: if cursor.y + 18.0 + height > ui_foundation::LOGICAL_HEIGHT {
             cursor.y - height - 18.0
         } else {
             cursor.y + 18.0
         }
         .clamp(0.0, ui_foundation::LOGICAL_HEIGHT - height),
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    #[test]
+    fn positions_tooltips_next_to_the_pointer_at_both_canvas_widths() {
+        for logical_width in [1024.0, 1365.0] {
+            let cursor = Point {
+                x: logical_width - 15.0,
+                y: 40.0,
+            };
+            let position = position(cursor, 200, logical_width);
+            assert_eq!(position.x, cursor.x - WIDTH as f32 - 18.0);
+            assert_eq!(position.y, 58.0);
+            assert!(position.x + WIDTH as f32 <= logical_width);
+        }
+        let position = position(Point { x: 1100.0, y: 40.0 }, 200, 1365.0);
+        assert_eq!(position.x, 1100.0 - WIDTH as f32 - 18.0);
     }
 }
 

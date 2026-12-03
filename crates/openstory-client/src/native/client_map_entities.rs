@@ -49,11 +49,9 @@ fn npc_dialogue_scrollbar_geometry(
             if visible == 0 || total <= visible {
                 return None;
             }
-            let selection_start_y = NpcDialogueLayout::TEXT_Y as usize
-                + dialogue.text_view_height
-                + NpcDialogueLayout::SELECTION_TEXT_GAP as usize;
+            let selection_start_y = NpcDialogueLayout::selection_start_y(dialogue.text_view_height);
             let track_height = (NpcDialogueLayout::SELECTION_BOTTOM_Y as usize)
-                .saturating_sub(selection_start_y)
+                .saturating_sub(selection_start_y as usize)
                 .max(51);
             if track_height > 2048 {
                 return None;
@@ -84,6 +82,82 @@ fn npc_dialogue_scrollbar_geometry(
                 page_step: visible.max(1),
             })
         }
+    }
+}
+
+fn npc_dialogue_wheel_target(
+    panel: SpriteRect,
+    text_view_height: usize,
+    text_scrollable: bool,
+    selection: Option<NpcDialogueScrollbarGeometry>,
+    cursor: Option<Point>,
+) -> Option<NpcDialogueScrollTarget> {
+    if let Some(selection) = selection {
+        let over_selection = cursor.is_some_and(|cursor| {
+            let scrollbar_x = panel.x + NpcDialogueLayout::SCROLL_X as f32;
+            let top = if cursor.x >= scrollbar_x {
+                let text_bottom =
+                    panel.y + NpcDialogueLayout::TEXT_Y as f32 + text_view_height as f32;
+                selection.track_y.max(text_bottom)
+            } else {
+                panel.y + NpcDialogueLayout::selection_start_y(text_view_height) as f32
+            };
+            (panel.x + NpcDialogueLayout::TEXT_X as f32..scrollbar_x + 15.0).contains(&cursor.x)
+                && (top..panel.y + NpcDialogueLayout::SELECTION_BOTTOM_Y as f32).contains(&cursor.y)
+        });
+        if !text_scrollable || over_selection {
+            return Some(NpcDialogueScrollTarget::Selection);
+        }
+    }
+    text_scrollable.then_some(NpcDialogueScrollTarget::Text)
+}
+
+#[cfg(test)]
+mod npc_dialogue_wheel_tests {
+    use super::*;
+
+    #[test]
+    fn wheel_routes_to_the_choice_viewport_or_the_focused_prompt() {
+        let panel = SpriteRect {
+            x: 300.0,
+            y: 200.0,
+            width: NpcDialogueLayout::WIDTH as f32,
+            height: NpcDialogueLayout::HEIGHT as f32,
+            blend_mode: BlendMode::Alpha,
+        };
+        let text_height = 104;
+        let selection = Some(NpcDialogueScrollbarGeometry {
+            track_y: panel.y + 151.0,
+            track_height: 51,
+            thumb_top: panel.y + 164.0,
+            thumb_height: 10,
+            maximum: 3,
+            offset: 0,
+            page_step: 2,
+        });
+        let over = |x, y| {
+            Some(Point {
+                x: panel.x + x,
+                y: panel.y + y,
+            })
+        };
+        for cursor in [over(450.0, 172.0), over(493.0, 154.0)] {
+            assert!(matches!(
+                npc_dialogue_wheel_target(panel, text_height, true, selection, cursor),
+                Some(NpcDialogueScrollTarget::Selection)
+            ));
+        }
+        for cursor in [None, over(450.0, 110.0), over(493.0, 151.0)] {
+            assert!(matches!(
+                npc_dialogue_wheel_target(panel, text_height, true, selection, cursor),
+                Some(NpcDialogueScrollTarget::Text)
+            ));
+        }
+        assert!(matches!(
+            npc_dialogue_wheel_target(panel, text_height, false, selection, None),
+            Some(NpcDialogueScrollTarget::Selection)
+        ));
+        assert!(npc_dialogue_wheel_target(panel, text_height, false, None, None).is_none());
     }
 }
 
@@ -242,58 +316,16 @@ impl ClientApp {
                 return;
             }
         };
-        let Some(idle_frame) = reactor_frame_runtime(&assets.idle, &draws) else {
+        let footholds = self
+            .map_scene
+            .as_ref()
+            .and_then(|scene| scene.footholds.as_ref());
+        let Some(reactor) = MapReactorRuntime::new(spawn, footholds, assets, &draws) else {
             eprintln!(
                 "OpenStory: reactor {} has no drawable idle frame",
                 spawn.reactor_id
             );
             return;
-        };
-        let Some((_, idle_rect)) = idle_frame.sprites.first() else {
-            return;
-        };
-        let hit_animations = assets
-            .hits
-            .into_iter()
-            .filter_map(|(state, frames)| {
-                let frames = frames
-                    .iter()
-                    .filter_map(|frame| reactor_frame_runtime(frame, &draws))
-                    .collect::<Vec<_>>();
-                (!frames.is_empty()).then_some((state, frames))
-            })
-            .collect();
-        let x = f64::from(spawn.x);
-        let (y, foothold_layer) = self
-            .map_scene
-            .as_ref()
-            .and_then(|scene| {
-                let footholds = scene.footholds.as_ref()?;
-                let foothold_layer = footholds
-                    .find_below(f64::from(spawn.x), f64::from(spawn.y))
-                    .and_then(|(foothold_id, _)| footholds.get(foothold_id))
-                    .map_or(0, |foothold| foothold.layer);
-                Some((
-                    f64::from(footholds.y_below(spawn.x, spawn.y)),
-                    foothold_layer,
-                ))
-            })
-            .unwrap_or((f64::from(spawn.y), 0));
-        let reactor = MapReactorRuntime {
-            reactor_id: spawn.reactor_id,
-            state: spawn.state,
-            x,
-            y,
-            foothold_layer,
-            width: f64::from(idle_rect.width),
-            height: f64::from(idle_rect.height),
-            hittable: assets.hittable,
-            idle_frame,
-            hit_animations,
-            active_frames: None,
-            frame_index: 0,
-            frame_elapsed: Duration::ZERO,
-            dead: false,
         };
         if let Some(scene) = self.map_scene.as_mut() {
             scene.reactors.insert(spawn.object_id, reactor);
@@ -867,6 +899,9 @@ impl ClientApp {
         let Some(scene) = self.map_scene.as_ref() else {
             return;
         };
+        if scene.npcs.is_empty() {
+            return;
+        }
         let npc_ids = scene
             .npcs
             .values()
@@ -1164,6 +1199,7 @@ impl ClientApp {
             &pixels,
         ) {
             Ok(texture) => {
+                let opening_dialogue = self.npc_dialogue.is_none();
                 let visible_text_chars = if dialogue.message_type == 4 {
                     text.chars().count()
                 } else {
@@ -1191,6 +1227,9 @@ impl ClientApp {
                     panel,
                     buttons,
                 });
+                if opening_dialogue {
+                    self.raise_dialog_window(DialogWindow::NpcDialogue);
+                }
             }
             Err(error) => eprintln!("OpenStory: could not render NPC dialogue: {error}"),
         }
@@ -1532,9 +1571,12 @@ impl ClientApp {
         let Some(session) = self.session.as_ref() else {
             return;
         };
-        match session.send_packet(openstory_protocol::buy_cash_item_packet(
-            currency, product.sn,
-        )) {
+        let packet = if product.item_id / 10_000 == 910 {
+            openstory_protocol::buy_cash_package_packet(currency, product.sn)
+        } else {
+            openstory_protocol::buy_cash_item_packet(currency, product.sn)
+        };
+        match session.send_packet(packet) {
             Ok(()) => {
                 if let Some(state) = self.cash_shop.as_mut() {
                     state.notice =
@@ -1817,7 +1859,7 @@ impl ClientApp {
                         11 => Some("Wish list is not available yet.".to_owned()),
                         _ => None,
                     };
-                    state.subcategory = usize::from(category == 1);
+                    state.subcategory = 0;
                     state.view = CashShopView::Catalog;
                     state.page = 0;
                     state.selected_sn = None;
@@ -1827,11 +1869,7 @@ impl ClientApp {
             cash_shop_ui::HitAction::Subcategory(index) => {
                 if let Some(state) = self.cash_shop.as_mut() {
                     state.subcategory = if state.subcategory == index { 0 } else { index };
-                    state.notice = if state.subcategory == 12 {
-                        Some("Premium catalog is not available yet.".to_owned())
-                    } else {
-                        None
-                    };
+                    state.notice = None;
                     state.page = 0;
                     state.search_focused = false;
                 }
@@ -2111,6 +2149,12 @@ impl ClientApp {
     }
 
     pub(super) fn refresh_cash_shop_tooltip_texture(&mut self) {
+        if let Some(cash_shop_ui::ItemHover::Product(index)) = self.cash_shop_hovered_item
+            && let Some(product) = self.cash_products.get(index)
+        {
+            self.item_name_cache
+                .insert(product.item_id, Some(product.name.clone()));
+        }
         self.update_item_tooltip(self.cash_shop_tooltip_item());
     }
 
@@ -2455,6 +2499,7 @@ impl ClientApp {
                     return false;
                 }
                 dialogue.first_visible_selection = next;
+                dialogue.hovered_selection = None;
                 let selection_end = next
                     .saturating_add(visible)
                     .saturating_sub(1)
@@ -2491,33 +2536,31 @@ impl ClientApp {
         }
     }
 
-    pub(super) fn scroll_npc_dialogue_selection_at(
+    pub(super) fn scroll_npc_dialogue_wheel(
         &mut self,
-        cursor: Point,
+        cursor: Option<Point>,
         direction: isize,
     ) -> bool {
         let Some(dialogue) = self.npc_dialogue.as_ref() else {
             return false;
         };
-        let Some(geometry) =
-            npc_dialogue_scrollbar_geometry(dialogue, NpcDialogueScrollTarget::Selection)
-        else {
-            return false;
-        };
-        let scrollbar_x = dialogue.panel.x + NpcDialogueLayout::SCROLL_X as f32;
-        if !(scrollbar_x..scrollbar_x + 15.0).contains(&cursor.x)
-            || !(geometry.track_y..geometry.track_y + geometry.track_height as f32)
-                .contains(&cursor.y)
-        {
-            return false;
+        let target = npc_dialogue_wheel_target(
+            dialogue.panel,
+            dialogue.text_view_height,
+            dialogue.text_max_scroll > 0,
+            npc_dialogue_scrollbar_geometry(dialogue, NpcDialogueScrollTarget::Selection),
+            cursor,
+        );
+        match target {
+            Some(NpcDialogueScrollTarget::Text) => self.scroll_npc_dialogue_text(direction),
+            Some(NpcDialogueScrollTarget::Selection) => {
+                let offset = dialogue
+                    .first_visible_selection
+                    .saturating_add_signed(direction);
+                self.set_npc_dialogue_scroll_offset(NpcDialogueScrollTarget::Selection, offset);
+            }
+            None => return false,
         }
-
-        let offset = if direction < 0 {
-            geometry.offset.saturating_sub(1)
-        } else {
-            geometry.offset.saturating_add(1)
-        };
-        self.set_npc_dialogue_scroll_offset(NpcDialogueScrollTarget::Selection, offset);
         true
     }
 
@@ -3700,8 +3743,8 @@ impl ClientApp {
         }
         if let Some(notice) = self.scrolling_notice.as_mut() {
             notice.x -= 0.5 * f32::from(updates);
-            if notice.x < -notice.width {
-                notice.x = 1024.0;
+            if notice.x <= -notice.width {
+                self.scrolling_notice = None;
             }
         }
     }

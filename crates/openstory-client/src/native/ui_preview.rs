@@ -124,6 +124,12 @@ pub(super) fn run(
     };
 
     for name in screens {
+        if *name == "hud-active-skill-tooltip-widescreen" {
+            write_widescreen_skill_tooltip_preview(
+                output_dir, map, characters, skills, strings, font,
+            )?;
+            continue;
+        }
         if *name == "hud-widescreen-layout" {
             write_widescreen_layout_preview(output_dir, map, legacy_ui, characters, font)?;
             continue;
@@ -162,12 +168,18 @@ pub(super) fn run(
                 "page-cash-shop" => "catalog",
                 "page-cash-shop-search" => "search",
                 "page-cash-shop-equip" => "equip",
+                "page-cash-shop-equip-all" => "equip-all",
+                "page-cash-shop-etc" => "etc",
+                "page-cash-shop-pet-misc" => "pet-misc",
+                "page-cash-shop-packages" => "packages",
                 "page-cash-shop-equip-face" => "equip-face",
                 "page-cash-shop-equip-notice" => "equip-notice",
                 "page-cash-shop-long-names" => "long-names",
                 "page-cash-shop-use-exp" => "use-exp",
+                "page-cash-shop-use-gachapon" => "use-gachapon",
                 "page-cash-shop-background-2" => "background-2",
                 "page-cash-shop-background-3" => "background-3",
+                "page-cash-shop-climbing" => "climbing",
                 "page-cash-shop-pet-gear" => "pet-gear",
                 "page-cash-shop-remove-all" => "remove-all",
                 "page-cash-shop-tooltip" => "catalog-tooltip",
@@ -225,32 +237,25 @@ pub(super) fn run(
             }
             continue;
         }
-        let monster_detail = match *name {
-            "panel-monster-book-detail" => Some((0, monster_book::DetailTab::Overview)),
-            "panel-monster-book-detail-move" => Some((1, monster_book::DetailTab::Overview)),
-            "panel-monster-book-detail-die" => Some((2, monster_book::DetailTab::Overview)),
-            "panel-monster-book-loot" => Some((0, monster_book::DetailTab::Loot)),
-            "panel-monster-book-habitat" => Some((0, monster_book::DetailTab::Habitat)),
+        use MonsterBookPreview::{Cards, Category, Detail, Search, Sets};
+        use monster_book::DetailTab::{Habitat, Loot, Overview};
+        let monster_book_preview = match *name {
+            "panel-monster-book" => Some(Cards(1)),
+            "panel-monster-book-summary" => Some(Cards(0)),
+            "panel-monster-book-category" => Some(Category),
+            "panel-monster-book-search" => Some(Search),
+            "panel-monster-book-sets" => Some(Sets),
+            "panel-monster-book-detail" => Some(Detail(0, Overview)),
+            "panel-monster-book-detail-move" => Some(Detail(1, Overview)),
+            "panel-monster-book-detail-die" => Some(Detail(2, Overview)),
+            "panel-monster-book-loot" => Some(Detail(0, Loot)),
+            "panel-monster-book-habitat" => Some(Detail(0, Habitat)),
             _ => None,
         };
-        let scene = if let Some((mode, tab)) = monster_detail {
-            build_monster_book_detail_scene(
-                map, ui, items, characters, mobs, strings, font, mode, tab,
-            )?
+        let scene = if let Some(preview) = monster_book_preview {
+            build_monster_book_scene(map, ui, items, characters, mobs, strings, font, preview)?
         } else if *name == "page-map-name-tags" {
             build_map_name_tags_preview(map, ui, characters, npcs, items, strings, font)?
-        } else if *name == "panel-monster-book" {
-            build_monster_book_detail_scene(
-                map,
-                ui,
-                items,
-                characters,
-                mobs,
-                strings,
-                font,
-                usize::MAX,
-                monster_book::DetailTab::Overview,
-            )?
         } else if *name == "panel-item-inventory-tabs" {
             build_inventory_tabs_scene(map, legacy_ui, characters, items, strings, font)?
         } else if name.starts_with("panel-item-inventory") {
@@ -294,6 +299,7 @@ pub(super) fn run(
         } else if matches!(
             *name,
             "panel-quests"
+                | "panel-quests-storybook"
                 | "panel-quests-available"
                 | "panel-quests-collapsed"
                 | "panel-quests-detail"
@@ -311,7 +317,10 @@ pub(super) fn run(
                 | "panel-npc-chat-long"
                 | "panel-npc-chat-long-scrolled"
                 | "panel-npc-chat-tutorial"
+                | "panel-npc-chat-icarus"
+                | "panel-npc-chat-player-name"
                 | "panel-npc-chat-menu"
+                | "panel-npc-chat-quest-reward"
                 | "panel-npc-chat-option"
                 | "panel-npc-chat-multiline-options"
                 | "panel-npc-chat-quiz"
@@ -320,17 +329,13 @@ pub(super) fn run(
                 | "panel-npc-chat-text-input"
                 | "panel-npc-chat-number-input"
         ) {
+            let backdrop = if *name == "panel-npc-chat-icarus" {
+                "page-kerning-city"
+            } else {
+                "page-first-map"
+            };
             let mut scene = build_scene(
-                "page-first-map",
-                map,
-                legacy_ui,
-                ui,
-                characters,
-                items,
-                skills,
-                etc,
-                strings,
-                font,
+                backdrop, map, legacy_ui, ui, characters, items, skills, etc, strings, font,
             )?;
             let (pixels, (x, y, width, height)) = if *name != "panel-npc-chat" {
                 let (npc_id, message_type, navigation, raw_text) = match *name {
@@ -342,6 +347,13 @@ pub(super) fn run(
                         let (text, _) = super::client_npc_interaction::npc_quest_menu(quests, 1, choices);
                         (12000, 4, None, text)
                     }
+                    "panel-npc-chat-quest-reward" => {
+                        let choice = NpcQuestChoice { quest_id: 3608, side: 1, ready: true };
+                        let character = preview_character();
+                        let rewards = quest_reward_choices(3608, quests, strings, &character, &mut HashMap::new());
+                        let (text, _) = super::client_npc_interaction::npc_quest_reward_menu(choice, &rewards);
+                        (2071001, 4, None, text)
+                    }
                     "panel-npc-chat-option" => (fixture_named_id(strings, "Npc.img", "Robin", 2007), 4, None,
                         "That is correct! You can only start raising your HP and MP using your AP after making the first job advancement. You can't do that right now. Next question! You may be a beginner right now, but after you reach a certain level, you can make a job advancement. Normally, you have to be at Level 10 to choose a job. Which one do you want?\\n\\n#L0#Warrior#l\\n#L1#Magician#l\\n#L2#Bowman#l\\n#L3#Thief#l".to_owned()),
                     "panel-npc-chat-multiline-options" => (fixture_named_id(strings, "Npc.img", "Robin", 2007), 4, None,
@@ -350,6 +362,11 @@ pub(super) fn run(
                         quest_dialogue_pages(quests, "Say.img/1036/1")[2].clone()),
                     "panel-npc-chat-feedback" => (12101, 0, None,
                         nx_string_value(quests, "Say.img/1009/1/stop/0/1").unwrap()),
+                    "panel-npc-chat-player-name" => (2_012_006, 0, Some((false, true)),
+                        "Ok #h #, I will send you to the platform for #bStation Tunnel <To Ariant>#k.".to_owned()),
+                    "panel-npc-chat-icarus" => (1_052_106, 0, None,
+                        nx_string_value(quests, "Say.img/28272/0/yes/0")
+                            .ok_or("missing Icarus's Octopus quest dialogue")?),
                     "panel-npc-chat-text-input" => (2004, 2, None,
                         "What would you like to say?".to_owned()),
                     "panel-npc-chat-number-input" => (2004, 3, None,
@@ -1441,7 +1458,7 @@ fn write_menu_comparison_preview(
         ),
         (
             "Monster Book",
-            build_monster_book_detail_scene(
+            build_monster_book_scene(
                 map,
                 ui,
                 items,
@@ -1449,8 +1466,7 @@ fn write_menu_comparison_preview(
                 mobs,
                 strings,
                 font,
-                usize::MAX,
-                monster_book::DetailTab::Overview,
+                MonsterBookPreview::Cards(1),
             )?,
             "monster-book-detail-preview",
         ),
@@ -1703,10 +1719,11 @@ fn build_scene(
         }
         "page-map-loading" => build_map_loading_preview(map, character_archive, font),
         "hud-bottom-bar" | "panel-game-menu" | "hud-gain-feed" | "page-first-map"
-        | "page-second-map" => {
+        | "page-second-map" | "page-kerning-city" => {
             let map_id = match name {
                 "page-first-map" => Some(10_000),
                 "page-second-map" => Some(20_000),
+                "page-kerning-city" => Some(103_000_000),
                 _ => None,
             };
             let mut sprites = if let Some(map_id) = map_id {
@@ -2009,17 +2026,17 @@ fn build_scene(
         | "page-world-map-link"
         | "page-world-map-marker"
         | "page-world-map-search"
+        | "page-world-map-search-long"
         | "page-world-map-search-pending"
         | "page-world-map-result"
         | "page-world-map-towns"
         | "page-world-map-teleport-confirmation" => {
-            let query = if matches!(
-                name,
-                "page-world-map-search" | "page-world-map-search-pending" | "page-world-map-result"
-            ) {
-                "Orbis"
-            } else {
-                ""
+            let query = match name {
+                "page-world-map-search-long" => "year 2215",
+                "page-world-map-search"
+                | "page-world-map-search-pending"
+                | "page-world-map-result" => "deep forest",
+                _ => "",
             };
             let search_pending = name == "page-world-map-search-pending";
             let search_catalog = world_map::load_search_catalog(map, strings)?;
@@ -2048,7 +2065,9 @@ fn build_scene(
                 search_pending,
                 matches!(
                     name,
-                    "page-world-map-search" | "page-world-map-search-pending"
+                    "page-world-map-search"
+                        | "page-world-map-search-long"
+                        | "page-world-map-search-pending"
                 ),
                 Some(&search_catalog),
                 0,
@@ -2668,7 +2687,16 @@ fn build_minimap_scene(
     })
 }
 
-fn build_monster_book_detail_scene(
+#[derive(Clone, Copy)]
+enum MonsterBookPreview {
+    Cards(usize),
+    Category,
+    Search,
+    Sets,
+    Detail(usize, monster_book::DetailTab),
+}
+
+fn build_monster_book_scene(
     map_archive: &NxArchive,
     ui_archive: &NxArchive,
     item_archive: &NxArchive,
@@ -2676,16 +2704,14 @@ fn build_monster_book_detail_scene(
     mob_archive: &NxArchive,
     string_archive: &NxArchive,
     font: &fontdue::Font,
-    detail_animation_mode: usize,
-    detail_tab: monster_book::DetailTab,
+    preview: MonsterBookPreview,
 ) -> Result<LoginSceneAssets, String> {
     let mut sprites = gameplay_backdrop(map_archive, character_archive, font)?;
     let mut icon_cache = HashMap::new();
     let mut animation_state = monster_book::State::default();
-    let detail = detail_animation_mode != usize::MAX;
-    if detail {
+    if let MonsterBookPreview::Detail(animation_mode, _) = preview {
         animation_state.select_card(2_380_000, 100_100, mob_archive);
-        for _ in 0..detail_animation_mode {
+        for _ in 0..animation_mode {
             animation_state.cycle_detail_animation();
         }
     }
@@ -2700,6 +2726,12 @@ fn build_monster_book_detail_scene(
         .filter_map(|node| node.name().ok()?.parse::<i32>().ok().map(|id| (id, 1)))
         .take(75)
         .collect::<Vec<_>>();
+    let sets = matches!(preview, MonsterBookPreview::Sets);
+    let set_card_icons = if sets {
+        monster_book::load_set_card_icons(item_archive)
+    } else {
+        HashMap::new()
+    };
     let panel = monster_book::render(
         ui_archive,
         item_archive,
@@ -2707,18 +2739,24 @@ fn build_monster_book_detail_scene(
         mob_archive,
         string_archive,
         &cards,
-        &HashMap::new(),
+        &set_card_icons,
         2_380_000,
-        if detail { 0 } else { 1 },
-        None,
-        detail.then_some(2_380_000),
-        false,
+        match preview {
+            MonsterBookPreview::Cards(page) => page,
+            _ => 0,
+        },
+        matches!(preview, MonsterBookPreview::Category).then_some(1),
+        animation_state.selected_card,
+        matches!(preview, MonsterBookPreview::Search),
         "",
         None,
-        false,
+        sets,
         0,
-        None,
-        detail_tab,
+        sets.then_some(0),
+        match preview {
+            MonsterBookPreview::Detail(_, tab) => tab,
+            _ => monster_book::DetailTab::Overview,
+        },
         0,
         &mut icon_cache,
         font,
@@ -2738,7 +2776,7 @@ fn build_monster_book_detail_scene(
         texture_height: panel.height,
         pixels: Arc::from(panel.pixels),
     });
-    if detail
+    if let MonsterBookPreview::Detail(detail_animation_mode, _) = preview
         && let Some(frame) = animation_state.refresh_detail_animation_sprite(mob_archive)?
         && let Some(draw) = animation_state.current_detail_animation_draw()
     {
@@ -2884,6 +2922,82 @@ fn gameplay_backdrop_for_map_at_width(
         &mut MapArtCache::default(),
     )?;
     Ok(map_scene.sprites)
+}
+
+fn write_widescreen_skill_tooltip_preview(
+    output_dir: &Path,
+    map: &NxArchive,
+    characters: &NxArchive,
+    skills: &NxArchive,
+    strings: &NxArchive,
+    font: &fontdue::Font,
+) -> Result<(), String> {
+    const WIDTH: u32 = 1365;
+    const HEIGHT: u32 = 768;
+    let mut sprites =
+        gameplay_backdrop_for_map_at_width(map, characters, font, 101_000_000, WIDTH as f32)?;
+    let mut skill = preview_skill_entry();
+    skill.id = 1_001_004;
+    skill.name = "Power Guard".to_owned();
+    if let Some((width, height, pixels)) = decode_nx_icon(
+        skills,
+        &format!("{:03}.img/skill/{:07}/icon", skill.id / 10_000, skill.id),
+    ) {
+        let pixels = super::render_buff_list_pixels(&[(
+            width,
+            height,
+            pixels,
+            Some(std::time::Duration::from_secs(83)),
+            180_000,
+            std::time::Duration::from_secs(97),
+        )]);
+        sprites.push(DecodedSprite {
+            texture_key: "buff-icon:widescreen-preview".to_owned(),
+            rect: SpriteRect {
+                x: (WIDTH - CANVAS_WIDTH) as f32,
+                y: BUFF_LIST_Y,
+                width: CANVAS_WIDTH as f32,
+                height: 32.0,
+                blend_mode: BlendMode::Alpha,
+            },
+            depth_order: 0,
+            texture_width: CANVAS_WIDTH,
+            texture_height: 32,
+            pixels: Arc::from(pixels),
+        });
+    }
+    let cursor = Point {
+        x: WIDTH as f32 - 19.0,
+        y: 40.0,
+    };
+    let (height, pixels) =
+        skill_tooltip::render_with_remaining(font, &skill, skills, strings, Some("1:23"));
+    let position = skill_tooltip::position(cursor, height, WIDTH as f32);
+    sprites.push(DecodedSprite {
+        texture_key: "skill-tooltip:widescreen-preview".to_owned(),
+        rect: SpriteRect {
+            x: position.x,
+            y: position.y,
+            width: skill_tooltip::WIDTH as f32,
+            height: height as f32,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 0,
+        texture_width: skill_tooltip::WIDTH,
+        texture_height: height,
+        pixels: Arc::from(pixels),
+    });
+    let image = compose_scene(&sprites, WIDTH, HEIGHT);
+    let path = preview_path(
+        output_dir,
+        "hud-active-skill-tooltip-widescreen",
+        WIDTH,
+        HEIGHT,
+    );
+    write_png(&path, WIDTH, HEIGHT, &image)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+    println!("UI preview saved in {}", path.display());
+    Ok(())
 }
 
 fn write_widescreen_layout_preview(
@@ -3156,14 +3270,14 @@ fn build_map_name_tags_preview(
 ) -> Result<LoginSceneAssets, String> {
     let mut sprites = gameplay_backdrop_for_map(map_archive, character_archive, font, 10_000)?;
     let mut look = fixture_look();
-    look.equips.push((-12, 1_112_101));
+    look.equips.push((-12, 1_112_109));
     append_map_name_tag_sprite(
         &mut sprites,
         font,
         ui_archive,
         Some(character_archive),
         Some(&look),
-        "Cash Tag Hero",
+        "MmmMapleHero",
         420.0,
         GAMEPLAY_CAMERA_CENTER_Y,
         MapNameTagKind::Character,
@@ -4721,6 +4835,15 @@ fn build_quest_log_panel_scene(
     if ids.is_empty() {
         ids.extend([1000, 1001, 1002]);
     }
+    if name == "panel-quests-storybook" {
+        ids = vec![3629];
+    }
+    if name == "panel-quests" {
+        for id in [3616, 3615, 3617] {
+            ids.retain(|existing| *existing != id);
+            ids.insert(0, id);
+        }
+    }
     if forfeit_preview && quest_is_displayable(quest_archive, 2055, font) && !ids.contains(&2055) {
         ids.push(2055);
     }
@@ -4760,7 +4883,9 @@ fn build_quest_log_panel_scene(
         Vec::new()
     };
     let visible_ids = quest_ids_for_tab(&log, &available_quests, tab, quest_archive, font);
-    let selected = if detail_flow_preview {
+    let selected = if name == "panel-quests-storybook" {
+        0
+    } else if detail_flow_preview {
         visible_ids
             .iter()
             .enumerate()
@@ -5730,7 +5855,7 @@ fn build_native_window_scene(
             skill.name = "Recovery".to_owned();
             let (height, pixels) =
                 skill_tooltip::render(font, &skill, skill_archive, string_archive);
-            let position = skill_tooltip::position(cursor, height);
+            let position = skill_tooltip::position(cursor, height, CANVAS_WIDTH as f32);
             sprites.push(DecodedSprite {
                 texture_key: "skill-tooltip:quickslot-preview".to_owned(),
                 rect: SpriteRect {
@@ -5788,7 +5913,7 @@ fn build_native_window_scene(
             string_archive,
             "1:23",
         );
-        let position = skill_tooltip::position(cursor, height);
+        let position = skill_tooltip::position(cursor, height, CANVAS_WIDTH as f32);
         sprites.push(DecodedSprite {
             texture_key: "skill-tooltip:item-active-preview".to_owned(),
             rect: SpriteRect {
@@ -5844,7 +5969,7 @@ fn build_native_window_scene(
             string_archive,
             Some("1:23"),
         );
-        let position = skill_tooltip::position(cursor, height);
+        let position = skill_tooltip::position(cursor, height, CANVAS_WIDTH as f32);
         sprites.push(DecodedSprite {
             texture_key: "skill-tooltip:tooltip-active-preview".to_owned(),
             rect: SpriteRect {
@@ -6168,7 +6293,7 @@ fn build_native_window_scene(
                     y: SKILL_BOOK_PANEL_Y + 116.0,
                 }
             };
-            let position = skill_tooltip::position(cursor, height);
+            let position = skill_tooltip::position(cursor, height, CANVAS_WIDTH as f32);
             sprites.push(DecodedSprite {
                 texture_key: "skill-tooltip:preview".to_owned(),
                 rect: SpriteRect {
@@ -6700,6 +6825,82 @@ mod portal_preview_tests;
 #[path = "menu_preview_tests.rs"]
 mod menu_preview_tests;
 
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews ladder screenshot"]
+fn aquarium_zoo_ladder_alignment_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").expect("set OPENSTORY_DATA_DIR");
+    let archive = |name| NxArchive::open(Path::new(&data_dir).join(name)).unwrap();
+    let maps = archive("Map.nx");
+    let characters = archive("Character.nx");
+    let font = load_system_font().unwrap();
+    let mut assets = load_map_scene(&maps, None, 230_000_003, 0, None, &font, 1024.0).unwrap();
+    let map = assets.map_scene.take().unwrap();
+    let ladder = map.ladders.iter().max_by_key(|ladder| ladder.y2).unwrap();
+    let (x, y) = (f64::from(ladder.x), f64::from(ladder.y1) + 44.0);
+    let camera = map.camera_bounds.unwrap().offset_for(x, y, 1024.0);
+    let mut visible = vec![false; assets.sprites.len()];
+    for &index in &map.world_draw_indices {
+        visible[index] = true;
+    }
+    for background in &map.map_backgrounds {
+        visible[background.sprites.clone()].fill(true);
+    }
+    for animation in &map.map_art_animations {
+        for frame in animation.frames.iter().skip(1) {
+            visible[frame.sprites.clone()].fill(false);
+        }
+    }
+    let mut sprites = assets
+        .sprites
+        .into_iter()
+        .zip(visible)
+        .filter(|(_, visible)| *visible)
+        .map(|(mut sprite, _)| {
+            sprite.rect.x += camera.0 - map.camera_offset.0;
+            sprite.rect.y += camera.1 - map.camera_offset.1;
+            sprite
+        })
+        .collect::<Vec<_>>();
+    let first_avatar = sprites.len();
+    append_character_avatar(
+        &mut sprites,
+        &characters,
+        &preview_character().look,
+        "ladder",
+        0,
+        x as f32 + camera.0,
+        y as f32 + camera.1,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert!(sprites.len() > first_avatar);
+
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
+    fs::create_dir_all(&output).unwrap();
+    write_png(
+        &output.join("aquarium-zoo-ladder.png"),
+        1024,
+        768,
+        &compose_scene(&sprites, 1024, 768),
+    )
+    .unwrap();
+
+    let path = "Obj/connect.img/ladder/36/0";
+    let art = maps.root().resolve(path).unwrap().unwrap();
+    let bitmap = first_bitmap_node(&art)
+        .unwrap()
+        .unwrap()
+        .bitmap()
+        .unwrap()
+        .unwrap();
+    let key = map_bitmap_texture_key(path, bitmap.cache_key(), 255, true);
+    let top = sprites
+        .iter()
+        .find(|sprite| sprite.texture_key == key && sprite.rect.y == camera.1 + 12.0)
+        .unwrap();
+    assert_eq!(top.rect.x - camera.0, -342.0);
+}
+
 #[cfg(test)]
 #[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews avatar screenshot"]
@@ -6817,6 +7018,69 @@ fn cash_weapon_climbing_frames_preview() {
         600,
         600,
         &compose_scene(&sprites, 600, 600),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews climbing equipment screenshot"]
+fn climbing_equipment_layers_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").expect("set OPENSTORY_DATA_DIR");
+    let archive = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+    let mut look = fixture_look();
+    look.hair_id = 30_060;
+    look.equips.push((9, 1_102_002));
+    let mut sprites = Vec::new();
+    let mut cache = MapArtCache::default();
+    for (with_back_gear, y) in [(false, 78.0), (true, 170.0)] {
+        if with_back_gear {
+            look.equips.retain(|(_, id)| *id != look.weapon_id);
+            look.weapon_id = 1_302_071;
+            look.equips.push((10, 1_092_000));
+        }
+        for (stance, x) in [("stand1", 60.0), ("ladder", 180.0), ("rope", 300.0)] {
+            let start = sprites.len();
+            append_character_avatar(&mut sprites, &archive, &look, stance, 0, x, y, &mut cache)
+                .unwrap();
+            let draw_index = |item: &str, part: &str| {
+                let path = format!("{item}/{stance}/0/{part}");
+                let bitmap = archive
+                    .root()
+                    .resolve(&path)
+                    .unwrap()
+                    .unwrap()
+                    .bitmap()
+                    .unwrap()
+                    .unwrap();
+                let key = map_bitmap_texture_key(&path, bitmap.cache_key(), 255, false);
+                sprites[start..]
+                    .iter()
+                    .position(|sprite| sprite.texture_key == key)
+                    .unwrap_or_else(|| panic!("missing avatar sprite for {path}"))
+            };
+            let body = draw_index("00002000.img", "body");
+            let coat = draw_index("Coat/01040002.img", "mail");
+            let cape = draw_index("Cape/01102002.img", "cape");
+            if stance == "stand1" {
+                assert!(cape < body && body < coat, "{stance}");
+            } else {
+                let hair = draw_index("Hair/00030060.img", "backHairOverCape");
+                assert!(body < coat && coat < cape && cape < hair, "{stance}");
+                if with_back_gear {
+                    let shield = draw_index("Shield/01092000.img", "shield");
+                    let weapon = draw_index("Weapon/01302071.img", "weapon");
+                    assert!(cape < shield && shield < weapon, "{stance}");
+                }
+            }
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
+    fs::create_dir_all(&output).unwrap();
+    write_png(
+        &output.join("climbing-equipment-layers.png"),
+        360,
+        188,
+        &compose_scene(&sprites, 360, 188),
     )
     .unwrap();
 }

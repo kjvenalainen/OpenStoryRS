@@ -10,7 +10,6 @@ const MAX_BITMAP_SIDE: u32 = 4096;
 const MAX_SEARCH_INDEX_ENTRIES: usize = 10_000;
 pub(super) const MAX_VISIBLE_SEARCH_RESULTS: usize = 4;
 const SEARCH_RESULT_TOP: f32 = 54.0;
-const SEARCH_RESULT_HEIGHT: f32 = 20.0;
 const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(500);
 const TOWN_QUERY_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 const TOWN_QUERY_LATE_REPLY_WINDOW: Duration = Duration::from_secs(10);
@@ -22,6 +21,7 @@ pub(super) struct SearchEntry {
     title_key: String,
     description_key: String,
     map_id_key: String,
+    marker_map_count: usize,
 }
 
 impl SearchEntry {
@@ -134,6 +134,8 @@ pub(super) struct State {
     pub hovered_link: Option<usize>,
     pub hovered_marker: Option<usize>,
     pub visited_towns: HashSet<i32>,
+    pub town_cache_character: Option<i32>,
+    pub town_cache_ready: bool,
     pub town_query_pending: bool,
     pub town_query_sent_at: Option<Instant>,
     pub town_query_received_reply: bool,
@@ -176,6 +178,8 @@ impl Default for State {
             hovered_link: None,
             hovered_marker: None,
             visited_towns: HashSet::new(),
+            town_cache_character: None,
+            town_cache_ready: false,
             town_query_pending: false,
             town_query_sent_at: None,
             town_query_received_reply: false,
@@ -227,10 +231,7 @@ impl State {
             return false;
         }
         let has_more = match parse_visited_town_reply(message) {
-            Some(VisitedTownReply::Header) => {
-                self.visited_towns.clear();
-                true
-            }
+            Some(VisitedTownReply::Header) => true,
             Some(VisitedTownReply::Empty) => {
                 self.visited_towns.clear();
                 false
@@ -244,6 +245,7 @@ impl State {
         self.town_query_pending = has_more;
         self.town_query_sent_at = has_more.then_some(now);
         self.town_query_received_reply = true;
+        self.town_cache_ready = true;
         self.town_query_timed_out = false;
         true
     }
@@ -317,6 +319,7 @@ pub(super) fn load_search_catalog(
             if map_ids.is_empty() {
                 continue;
             }
+            let marker_map_count = map_ids.len();
             let direct_title = string_child(&marker, "title");
             let direct_description = string_child(&marker, "desc");
             for map_id in map_ids {
@@ -324,9 +327,8 @@ pub(super) fn load_search_catalog(
                     continue;
                 }
                 let category = super::map_string_category(map_id);
-                let title = direct_title
-                    .clone()
-                    .or_else(|| super::map_string_name(strings, map_id))
+                let title = super::map_string_name(strings, map_id)
+                    .or_else(|| direct_title.clone())
                     .unwrap_or_else(|| "Unknown map".to_owned());
                 let description = direct_description
                     .clone()
@@ -338,15 +340,32 @@ pub(super) fn load_search_catalog(
                     })
                     .unwrap_or_default();
                 let title_key = title.to_lowercase();
-                let description_key = description.to_lowercase();
-                entries.entry(map_id).or_insert_with(|| SearchEntry {
-                    map_id,
-                    title,
-                    world_map: world_map.to_owned(),
-                    title_key,
-                    description_key,
-                    map_id_key: map_id.to_string(),
-                });
+                let description_key = format!(
+                    "{} {} {}",
+                    description,
+                    direct_title.as_deref().unwrap_or_default(),
+                    super::map_string_street_name(strings, map_id).unwrap_or_default(),
+                )
+                .to_lowercase();
+                entries
+                    .entry(map_id)
+                    .and_modify(|entry: &mut SearchEntry| {
+                        entry.description_key.push(' ');
+                        entry.description_key.push_str(&description_key);
+                        if marker_map_count < entry.marker_map_count {
+                            entry.world_map = world_map.to_owned();
+                            entry.marker_map_count = marker_map_count;
+                        }
+                    })
+                    .or_insert_with(|| SearchEntry {
+                        map_id,
+                        title,
+                        world_map: world_map.to_owned(),
+                        title_key,
+                        description_key,
+                        map_id_key: map_id.to_string(),
+                        marker_map_count,
+                    });
             }
         }
     }
@@ -772,56 +791,68 @@ pub(super) fn render(
             (marker.bounds.x - x + 10.0)
                 .clamp(8.0, border_width.saturating_sub(tooltip_width + 8) as f32)
         };
+        let title = super::wrap_dialogue_text(
+            font,
+            &marker.title,
+            14.0,
+            tooltip_width.saturating_sub(10),
+            &super::EMPTY_NPC_INLINE_ICONS,
+        );
+        let description = super::wrap_dialogue_text(
+            font,
+            &marker.description,
+            14.0,
+            tooltip_width.saturating_sub(10),
+            &super::EMPTY_NPC_INLINE_ICONS,
+        );
+        let is_route_target =
+            selected_route_map_id.is_some_and(|map_id| marker.map_ids.contains(&map_id));
+        let title_height = title.lines().count().max(1) as f32 * 16.0;
+        let detail_height =
+            description.lines().count() as f32 * 16.0 + if is_route_target { 16.0 } else { 0.0 };
+        let tooltip_height = title_height + detail_height + 6.0;
         let tooltip_y = if tooltip_in_search_panel {
             54.0
         } else {
-            (marker.bounds.y - y + 12.0).clamp(36.0, border_height.saturating_sub(70) as f32)
-        };
-        let description = marker.description.chars().collect::<Vec<_>>();
-        let description_line_one = description.iter().take(18).collect::<String>();
-        let description_line_two = description.iter().skip(18).take(18).collect::<String>();
-        let is_route_target =
-            selected_route_map_id.is_some_and(|map_id| marker.map_ids.contains(&map_id));
-        let tooltip_line_one = if is_route_target {
-            "Route selected"
-        } else {
-            description_line_one.as_str()
-        };
-        let tooltip_line_two = if is_route_target {
-            description_line_one.as_str()
-        } else {
-            description_line_two.as_str()
+            (marker.bounds.y - y + 12.0)
+                .clamp(36.0, (border_height as f32 - tooltip_height).max(36.0))
         };
         draw_shadowed_text_color(
             &mut pixels,
             width,
             height,
             font,
-            &marker.title.chars().take(22).collect::<String>(),
+            &title,
             tooltip_x + 5.0,
             tooltip_y + 3.0,
             [255, 255, 255],
         );
-        draw_shadowed_text_color(
-            &mut pixels,
-            width,
-            height,
-            font,
-            tooltip_line_one,
-            tooltip_x + 5.0,
-            tooltip_y + 19.0,
-            [255, 255, 255],
-        );
-        draw_shadowed_text_color(
-            &mut pixels,
-            width,
-            height,
-            font,
-            tooltip_line_two,
-            tooltip_x + 5.0,
-            tooltip_y + 33.0,
-            [255, 255, 255],
-        );
+        let mut detail_y = tooltip_y + 3.0 + title_height;
+        if is_route_target {
+            draw_shadowed_text_color(
+                &mut pixels,
+                width,
+                height,
+                font,
+                "Route selected",
+                tooltip_x + 5.0,
+                detail_y,
+                [255, 255, 255],
+            );
+            detail_y += 16.0;
+        }
+        if !description.is_empty() {
+            draw_shadowed_text_color(
+                &mut pixels,
+                width,
+                height,
+                font,
+                &description,
+                tooltip_x + 5.0,
+                detail_y,
+                [255, 255, 255],
+            );
+        }
     }
 
     let close_sprite = sprite(&resolve(&ui_root, super::ui_dialog::CLOSE_BUTTON_ART)?)?;
@@ -901,47 +932,55 @@ pub(super) fn render(
     let search_content_x = if search_panel_in_side {
         border_width as f32
     } else {
-        border_width.saturating_sub(220) as f32
+        border_width.saturating_sub(350) as f32
     };
     let search_input_top = if search_panel_in_side { 18.0 } else { 40.0 };
+    let input_left = search_content_x + 14.0;
+    let input_width = if search_panel_in_side {
+        let available = search_width.saturating_sub(28) as f32;
+        search_submit.map_or(available, |button| {
+            available.min((button.x - x - input_left - 4.0).max(81.0))
+        })
+    } else {
+        320.0_f32.min((border_width as f32 - input_left - 14.0).max(0.0))
+    };
     let search_input = search_open.then(|| HitRect {
-        x: x + search_content_x + 14.0,
+        x: x + input_left,
         y: y + search_input_top,
-        width: 81.0,
+        width: input_width,
         height: 20.0,
     });
     if search_input.is_some() {
-        if let Some(input_art) = optional_resolve(&ui_root, "Basic.img/ComboBox2/normal/0")?
-            .and_then(|node| sprite(&node).ok())
-        {
-            blit(
-                &mut pixels,
-                width,
-                height,
-                &input_art,
-                search_content_x + 14.0,
-                search_input_top,
-                1.0,
-            );
-        }
-        if !search_panel_in_side {
-            fill_rect(
-                &mut pixels,
-                width,
-                height,
-                search_content_x as usize + 15,
-                search_input_top as usize + 1,
-                78,
-                18,
-                [244, 246, 247, 255],
-            );
-        }
+        fill_rect(
+            &mut pixels,
+            width,
+            height,
+            input_left as usize,
+            search_input_top as usize,
+            input_width as usize,
+            20,
+            [90, 80, 71, 255],
+        );
+        fill_rect(
+            &mut pixels,
+            width,
+            height,
+            input_left as usize + 1,
+            search_input_top as usize + 1,
+            (input_width as usize).saturating_sub(2),
+            18,
+            [244, 246, 247, 255],
+        );
         let visible_query = if search_query.is_empty() {
             "Search maps"
         } else {
             search_query
         };
-        let visible_query = fit_text(font, visible_query, 76.0);
+        let visible_query = if search_focused && !search_query.is_empty() {
+            fit_search_tail(font, visible_query, input_width - 6.0)
+        } else {
+            fit_text(font, visible_query, input_width - 6.0)
+        };
         draw_text_color(
             &mut pixels,
             width,
@@ -962,7 +1001,7 @@ pub(super) fn render(
                 + if search_query.is_empty() {
                     0.0
                 } else {
-                    text_width(font, &visible_query).min(75.0)
+                    text_width(font, &visible_query).min(input_width - 5.0)
                 };
             fill_rect(
                 &mut pixels,
@@ -989,7 +1028,7 @@ pub(super) fn render(
                 height,
                 list_x,
                 search_input_top as usize + 24,
-                190,
+                input_width as usize,
                 106,
                 [90, 80, 71, 255],
             );
@@ -999,7 +1038,7 @@ pub(super) fn render(
                 height,
                 list_x + 1,
                 search_input_top as usize + 25,
-                188,
+                (input_width as usize).saturating_sub(2),
                 104,
                 [241, 242, 239, 255],
             );
@@ -1032,8 +1071,45 @@ pub(super) fn render(
         let list_width = if search_panel_in_side {
             search_width.saturating_sub(16)
         } else {
-            190
+            input_width as usize
         };
+        let mut visible_results = Vec::new();
+        let mut remaining_skip = first_result;
+        if let Some(catalog) = search_catalog {
+            for (rank, &bucket_count) in search_result_buckets.iter().enumerate() {
+                if remaining_skip >= bucket_count {
+                    remaining_skip -= bucket_count;
+                    continue;
+                }
+                let bucket_skip = remaining_skip;
+                remaining_skip = 0;
+                for result in catalog
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.match_rank(&normalized_query) == Some(rank))
+                    .skip(bucket_skip)
+                    .take(MAX_VISIBLE_SEARCH_RESULTS - visible_results.len())
+                {
+                    let wrapped = super::wrap_dialogue_text(
+                        font,
+                        &result.title,
+                        14.0,
+                        list_width.saturating_sub(8),
+                        &super::EMPTY_NPC_INLINE_ICONS,
+                    );
+                    let row_height = (wrapped.lines().count().max(1) * 16 + 4).max(20);
+                    visible_results.push((result, wrapped, row_height));
+                }
+                if visible_results.len() == MAX_VISIBLE_SEARCH_RESULTS {
+                    break;
+                }
+            }
+        }
+        let list_height = 23
+            + visible_results
+                .iter()
+                .map(|(_, _, height)| height)
+                .sum::<usize>();
         let results_label = if search_result_count == 0 {
             "No maps found".to_owned()
         } else {
@@ -1048,7 +1124,7 @@ pub(super) fn render(
                 list_x,
                 list_top,
                 list_width,
-                106,
+                list_height.max(24),
                 [90, 80, 71, 255],
             );
             fill_rect(
@@ -1058,7 +1134,7 @@ pub(super) fn render(
                 list_x + 1,
                 list_top + 1,
                 list_width - 2,
-                104,
+                list_height.saturating_sub(2).max(22),
                 [241, 242, 239, 255],
             );
         }
@@ -1085,55 +1161,33 @@ pub(super) fn render(
         } else {
             list_top as f32 + 23.0
         };
-        let mut visible_index = 0;
-        let mut remaining_skip = first_result;
-        if let Some(catalog) = search_catalog {
-            for rank in 0..search_result_buckets.len() {
-                let bucket_count = search_result_buckets[rank];
-                if remaining_skip >= bucket_count {
-                    remaining_skip -= bucket_count;
-                    continue;
-                }
-                let bucket_skip = remaining_skip;
-                remaining_skip = 0;
-                for result in catalog
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.match_rank(&normalized_query) == Some(rank))
-                    .skip(bucket_skip)
-                    .take(MAX_VISIBLE_SEARCH_RESULTS.saturating_sub(visible_index))
-                {
-                    let row_y = search_results_top + visible_index as f32 * SEARCH_RESULT_HEIGHT;
-                    draw_text_color(
-                        &mut pixels,
-                        width,
-                        height,
-                        font,
-                        &fit_text(font, &result.title, list_width.saturating_sub(8) as f32),
-                        list_x as f32 + 4.0,
-                        row_y + 1.0,
-                        if search_panel_in_side {
-                            [255, 255, 255]
-                        } else {
-                            [40, 35, 30]
-                        },
-                    );
-                    search_hits.push(SearchHit {
-                        bounds: HitRect {
-                            x: x + list_x as f32,
-                            y: y + row_y,
-                            width: list_width as f32,
-                            height: SEARCH_RESULT_HEIGHT,
-                        },
-                        map_id: result.map_id,
-                        world_map: result.world_map.clone(),
-                    });
-                    visible_index += 1;
-                }
-                if visible_index >= MAX_VISIBLE_SEARCH_RESULTS {
-                    break;
-                }
-            }
+        let mut row_y = search_results_top;
+        for (result, wrapped, row_height) in visible_results {
+            draw_text_color(
+                &mut pixels,
+                width,
+                height,
+                font,
+                &wrapped,
+                list_x as f32 + 4.0,
+                row_y + 1.0,
+                if search_panel_in_side {
+                    [255, 255, 255]
+                } else {
+                    [40, 35, 30]
+                },
+            );
+            search_hits.push(SearchHit {
+                bounds: HitRect {
+                    x: x + list_x as f32,
+                    y: y + row_y,
+                    width: list_width as f32,
+                    height: row_height as f32,
+                },
+                map_id: result.map_id,
+                world_map: result.world_map.clone(),
+            });
+            row_y += row_height as f32;
         }
     }
     let search_close = if search_panel_in_side {
@@ -1514,6 +1568,14 @@ fn text_width(font: &Font, text: &str) -> f32 {
     super::ui_foundation::measure_text(font, text, 14.0)
 }
 
+fn fit_search_tail(font: &Font, text: &str, width: f32) -> String {
+    let mut start = 0;
+    while start < text.len() && text_width(font, &text[start..]) > width {
+        start += text[start..].chars().next().map_or(0, char::len_utf8);
+    }
+    text[start..].to_owned()
+}
+
 fn fit_text(font: &Font, text: &str, width: f32) -> String {
     super::ui_foundation::ellipsize(font, text, 14.0, width)
 }
@@ -1571,6 +1633,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finds_substrings_in_map_names_and_marker_aliases() {
+        let entry = SearchEntry {
+            map_id: 105_040_100,
+            title: "Hunting Ground in the Deep Forest I".into(),
+            title_key: "hunting ground in the deep forest i".into(),
+            description_key: "sleepywood dungeon".into(),
+            map_id_key: "105040100".into(),
+            marker_map_count: 1,
+            world_map: "WorldMap012".into(),
+        };
+        assert_eq!(entry.match_rank("deep forest"), Some(2));
+        assert_eq!(entry.match_rank("hunting ground"), Some(1));
+        assert_eq!(entry.match_rank("sleepywood"), Some(4));
+        assert_eq!(entry.match_rank("105040100"), Some(3));
+        assert_eq!(entry.match_rank("perion"), None);
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn search_indexes_full_map_names_from_local_assets() {
+        let root = std::path::PathBuf::from(std::env::var("OPENSTORY_DATA_DIR").unwrap());
+        let map = NxArchive::open(root.join("Map.nx")).unwrap();
+        let strings = NxArchive::open(root.join("String.nx")).unwrap();
+        let catalog = load_search_catalog(&map, &strings).unwrap();
+        for id in [105_040_100, 105_040_200] {
+            let entry = catalog
+                .entries
+                .iter()
+                .find(|entry| entry.map_id == id)
+                .unwrap();
+            assert!(entry.title.starts_with("Hunting Ground in the Deep Forest"));
+            assert!(entry.match_rank("deep forest").is_some());
+            assert!(entry.match_rank(&entry.title.to_lowercase()).is_some());
+            assert_eq!(entry.world_map, "WorldMap012");
+        }
+    }
+
+    #[test]
     fn town_reply_consumes_unindexed_rows_and_duplicates() {
         let now = Instant::now();
         let mut state = State {
@@ -1591,6 +1691,27 @@ mod tests {
             row,
             late + TOWN_QUERY_LATE_REPLY_WINDOW + Duration::from_millis(100)
         ));
+    }
+
+    #[test]
+    fn town_refresh_keeps_cached_destinations_while_rows_arrive() {
+        let now = Instant::now();
+        let mut state = State {
+            visited_towns: HashSet::from([101_000_100]),
+            town_query_pending: true,
+            town_query_sent_at: Some(now),
+            town_cache_ready: true,
+            ..State::default()
+        };
+        assert!(state.consume_visited_town_reply("Visited towns:", now));
+        assert!(state.visited_towns.contains(&101_000_100));
+        assert!(state.consume_visited_town_reply("Town (map ID 102000000)", now));
+        assert_eq!(
+            state.visited_towns,
+            HashSet::from([101_000_100, 102_000_000])
+        );
+        assert!(state.consume_visited_town_reply("You have not visited any towns yet.", now));
+        assert!(state.visited_towns.is_empty());
     }
 
     #[test]

@@ -400,6 +400,7 @@ impl ClientApp {
                     self.audio.play_music(&self.sound_archive, &path);
                 }
                 self.current_field = Some((map_id, portal));
+                self.request_visited_towns();
                 self.show_game_menu = false;
                 self.chat_open = false;
                 self.chat_input_focused = false;

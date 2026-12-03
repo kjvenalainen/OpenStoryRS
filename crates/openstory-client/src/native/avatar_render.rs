@@ -1,3 +1,5 @@
+const CLIMBING_HAIR_OVER_CAPE_DEPTH: i16 = 15;
+
 fn append_character_avatar(
     sprites: &mut Vec<DecodedSprite>,
     archive: &NxArchive,
@@ -52,6 +54,7 @@ fn append_character_avatar(
         .resolve(&hair_path)
         .map_err(|error| error.to_string())?;
     let cap_type = character_cap_type(archive, look)?;
+    let climbing = matches!(stance, "ladder" | "rope");
 
     if let Some(hair_frame) = hair_frame.as_ref() {
         for part_name in ["backHairOverCape", "hairBelowBody"] {
@@ -65,7 +68,11 @@ fn append_character_avatar(
                 face_offset,
                 cache,
             )?;
-            let depth = if part_name == "hairBelowBody" { 0 } else { 3 };
+            let depth = match part_name {
+                "hairBelowBody" => 0,
+                _ if climbing => CLIMBING_HAIR_OVER_CAPE_DEPTH,
+                _ => 3,
+            };
             set_sprite_depth(sprites, first_sprite, depth);
         }
 
@@ -363,6 +370,7 @@ fn append_character_equipment(
 ) -> Result<(), String> {
     let mut equips = character_visual_equips(look);
     equips.sort_by_key(|(slot, item_id)| (*slot, *item_id));
+    let climbing = matches!(stance, "ladder" | "rope");
     let two_handed = match stance {
         "stand1" | "walk1" => false,
         "stand2" | "walk2" => true,
@@ -416,7 +424,14 @@ fn append_character_equipment(
                 },
                 _ => anchors.body,
             };
-            let depth = equipment_depth(prefix, z.as_deref(), &part_name, two_handed, cap_type);
+            let depth = equipment_depth(
+                prefix,
+                z.as_deref(),
+                &part_name,
+                two_handed,
+                cap_type,
+                climbing,
+            );
             let sprite_index = sprites.len();
             append_map_art_sprite(
                 sprites,
@@ -595,12 +610,23 @@ fn equipment_depth(
     part_name: &str,
     two_handed: bool,
     cap_type: AvatarCapType,
+    climbing: bool,
 ) -> i16 {
     if part_name == "mailArm" {
         return if two_handed { 26 } else { 28 };
     }
+    // A climbing avatar presents its back. Put the cape over the torso and keep
+    // the authored hair, shield, and weapon overlays in front of it.
+    let cape_depth = if climbing { 14 } else { 1 };
     match z.unwrap_or("") {
-        "cape" => 1,
+        "cape" => cape_depth,
+        "backCape" | "backWing" if climbing => cape_depth,
+        "backHairOverCape" if climbing => CLIMBING_HAIR_OVER_CAPE_DEPTH,
+        "capeOverHead" if climbing => 36,
+        "backWeapon" if climbing => 13,
+        "backWeaponOverHead" if climbing => 28,
+        "backShield" | "shieldOverHair" if climbing => 29,
+        "backWeaponOverGlove" | "backWeaponOverShield" if climbing => 31,
         "backWeapon" => 0,
         "backShield" | "shieldBelowBody" => 4,
         "backWeaponOverGlove" => 7,
@@ -651,7 +677,7 @@ fn equipment_depth(
             107 => 9,
             108 => 30,
             109 => 22,
-            110 => 1,
+            110 => cape_depth,
             111 => 20,
             112..=114 => 20,
             130..=170 => {

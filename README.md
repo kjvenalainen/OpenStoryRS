@@ -102,8 +102,11 @@ background frames using their NX delays. Scene images share bounded GPU atlas pa
 reduce texture changes while preserving authored draw order. Background entries honor
 their parallax, tiling,
 and horizontal or vertical motion type; server obstacle packets toggle map environments.
-The v83 `SET_TRACTION` update also adjusts player friction on slippery fields. The
-v83 `SHOW_COMBO` packet updates the Aran combo counter overlay, including its
+Map friction is read from NX data, and the v83 `SET_TRACTION` update can change it.
+Equipped snowshoes and spike-scroll shoes restore normal traction on slippery fields. The
+server controls periodic field HP loss, including cold-map damage and equipment protection;
+the client applies the resulting HP updates. Support depends on the connected server.
+The v83 `SHOW_COMBO` packet updates the Aran combo counter overlay, including its
 three-second display after a reset.
 The first `SET_FIELD` transition
 uses the selected character's map and portal from the character list. The map scene shows
@@ -154,9 +157,9 @@ the World Map. Messenger handles
 server invitations, three v83 room slots, chat, invite/decline, and dragging the window.
 The server-requested World Map opens its NX-backed regional panel, shows the current-map
 marker, and lets you navigate regional links. The search field filters regional markers
-by map name, description, or ID as you type. It also searches the localized map catalog
-across regions, ranks exact and prefix name matches first, and shows a scrollable list of
-results. Selecting a result opens its regional map and highlights the matching marker;
+by full or partial map name, description, or ID as you type. It also searches the localized
+map catalog across regions, ranks exact and prefix name matches first, and shows a scrollable
+list with long names wrapped. Selecting a result opens its regional map and highlights the matching marker;
 this is map browsing, not character travel. Hovered markers show their map details and
 optional NX route image. Automatic travel remains open work.
 The client sends v83 movement snapshots when position, prior position, foothold, or
@@ -198,8 +201,9 @@ animation returns to stand when it finishes.
 `DROP_LOOT` and `REMOVE_LOOT` update map drops with item or meso icons from the existing
 NX archives. Drops animate while falling, float after landing, and fade or move to a looter
 when collected; meso icons animate from their NX frame data. Press Z near a drop to send
-`PICKUP_ITEM`. Reactor spawn, hit, and removal packets load art from `Reactor.nx`, place
-reactors on map footholds, and play their state-specific hit animations. Basic attacks
+`PICKUP_ITEM`. Reactor spawn, hit, and removal packets load art from `Reactor.nx`, including
+linked reactor definitions, place reactors on map footholds, and play their state-specific hit animations.
+The Helios Tower elevator doors use their authored anchors and display the server's door state. Basic attacks
 send server-authoritative `DAMAGE_REACTOR` requests when a hittable reactor intersects the
 attack arc. Regular portals animate from `MapHelper.img`; hidden portals reveal their
 animation when approached. Hold Up or W in a portal to request a server map change;
@@ -211,7 +215,8 @@ NPC clicks and the bound NPC Chat key also open available quest conversations.
 Unscripted tutorial quests read their pages from `Quest.nx/Say.img` and send the v83
 quest action only after confirmation; scripted quests keep their server-authored dialogue.
 The NPC menu lists every available or active quest alongside Talk, so normal server
-scripts and services remain reachable. Local quizzes use the NX answer and feedback
+scripts and services remain reachable. Repeatable quests can be requested again after
+completion; the server enforces any repeat cooldown. Local quizzes use the NX answer and feedback
 branches; Rain's quizzes and Robin's multi-page quiz must be answered before turn-in.
 Pio's recycling returns to its starting NPC when the end NPC is omitted. Lucas's
 training turn-in checks all prerequisite quests. NPC scripts and services stay
@@ -242,14 +247,15 @@ live HP, MP, and EXP fills plus character level, name, job, and resource values.
 display a two-second bar, and positive HP deltas float the legacy blue healing digits from
 `Effect.nx` above the character. The native toolbar opens Status, Use/Equip inventory,
 Skills, key settings, quick slots, Cash Shop, Options, and a menu for quests, social panels,
-the Monster Book, and World Map. Its Trade button opens the `/trade` composer. Stun, freeze,
-and shadow-web hold mobs in their stand animation until the server
-cancels those statuses. `DAMAGE_MONSTER` packets float the legacy digits
+the Monster Book, and World Map. Its Trade button opens the `/trade` composer. Stun and shadow-web hold mobs in their stand animation. Freeze stops mobs in place
+and holds their hit-reaction pose until the server cancels the status. `DAMAGE_MONSTER` packets float the legacy digits
 from `Effect.nx` above the mob with a 1.5-second rise and fade. Controlled mobs use the
 shared foothold physics and v83 `MOVE_MONSTER` updates, while remote movement remains
 server-authoritative. Movable controlled mobs pursue the player who lands a positive hit,
 while the server’s aggressive control mode keeps them pursuing the controlling player.
-They stop nearby while preserving their normal hit reaction. In a field, press Enter to open
+They stop nearby while preserving their normal hit reaction. Static map obstacles such as
+thorns use their NX collision bounds and damage values and report hits to the server.
+Animated obstacle hazards are not yet supported. In a field, press Enter to open
 the public chat composer, type a message, and press Enter to send. After sending, gameplay
 keys control the character again while the chat panel may remain open; press Enter to type
 another message. Escape closes the panel. Server chat broadcasts appear in a scrolling HUD
@@ -359,7 +365,8 @@ Hover a skill to see its description, current-level costs and effects, and next-
 effects when below its mastery cap. Tooltips follow the pointer and stay inside the logical canvas.
 Learned levels update from server packets, skill points can be spent, active skills can be
 used, and attack skills use their NX damage type, scaling, hit count, and target count in the
-attack request path. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
+attack request path. Using a keybound stat buff toggles automatic recasting; using it again
+disables recasting while the current buff lasts until it expires or is canceled. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
 before sending a request; v83 `ADD_COOLDOWN` updates block casts until the server-provided
 cooldown expires. Inventory consumption remains server-authoritative. Attack target
 selection uses the skill level's NX hit rectangle and
@@ -385,16 +392,17 @@ Using a skill or mastery book now parses the v83 result and shows a success or f
 message; learned skill levels still come from the server's skill update.
 Press J to open the available/active/completed quest log; its state
 comes from the initial character packet and server quest updates, while names, eligibility,
-and descriptions come from `Quest.nx`. Talk to the quest NPC to start an available quest.
-Ready active quests can be turned in through v83 quest actions. Objective rows show held item counts and
+and descriptions come from `Quest.nx`. In-progress and completed quests keep their
+acquisition order per character; existing quests initially use the order supplied by the server.
+Talk to the quest NPC to start an available quest. Ready active quests can be turned in through v83 quest actions. Objective rows show held item counts and
 server-reported monster progress, and nearby NPCs show available, active, or ready markers.
 The field Quest Helper shows up to five active quests with their current item and monster counts.
 Click **Quest Helper** in the quest log footer to reopen it.
-A quest with non-scripted selectable rewards displays an item chooser in its detail panel; use
-its arrows or Left/Right to pick the item, and the chosen v83 selection index is sent when
-turning in the quest. Quests marked with `startscript` or `endscript` use the corresponding
-scripted v83 action and the existing server-driven NPC dialogue. A quest must be explicitly confirmed before forfeiting it. Server quest-clear packets
-play the completion sound and NX light-pillar effect. Learned weapon mastery, Angel's Blessing, and Berserk contribute
+A quest with non-scripted selectable rewards offers an item chooser during its NPC
+turn-in, and the selected reward is sent to the server. Quests marked with `startscript` or `endscript` use the corresponding
+scripted v83 action and the existing server-driven NPC dialogue. Use the mouse wheel to scroll
+longer dialogue or lists of choices. A quest must be explicitly confirmed before forfeiting it.
+Server quest-clear packets play the completion sound and NX light-pillar effect. Learned weapon mastery, Angel's Blessing, and Berserk contribute
 their NX values to local attacks. `GIVE_BUFF` and `CANCEL_BUFF` use bounded v83 mask
 decoding, retain timed statuses, and apply Maple Warrior, Weapon Attack, Accuracy, and
 Hyper Body HP/MP effects to local combat and HUD values. Booster combines with equipped
@@ -511,10 +519,13 @@ the panel waits for the authoritative stat update. Server `FORCED_STAT_SET` upda
 apply to combat and movement totals, appear in the stats panel, and are cleared by the
 server's `RECALCULATE_STATS` packet. Use the Cash Shop binding or the HUD Cash Shop button to enter the
 rebuilt Cash Shop. Its resizable catalog reads only
-on-sale products with a valid commodity SN from `Etc.nx/Commodity.img`; experience cards appear
-in the Use section. The shop supports search, category and equipment-slot filters, item icons,
-background selection, and avatar try-on previews. The preview supports movement, jumping, and
-ladder climbing. Server scrolling notices remain visible above the shop. The shop also provides
+on-sale products with a valid commodity SN from `Etc.nx/Commodity.img`; experience cards and
+Gachapon tickets appear in the Use section. The catalog groups pet supplies and other
+cash items into the corresponding sections, and on-sale packages with valid contents appear
+in Package. The shop supports search, category and equipment-slot filters, item icons,
+background selection, and avatar try-on previews. The preview supports movement and jumping.
+Hold Up or Down on the ladder to climb at the same pace as in the field.
+Server scrolling notices remain visible above the shop. The shop also provides
 inventory tabs, slot-expansion purchases, currency balance refresh, purchase confirmation, and a scrollable
 server-backed cash locker. Click an item in the locker strip or locker list to move it into the
 character inventory. Charge feedback confirms when NX increases and explains when the server

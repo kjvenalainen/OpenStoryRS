@@ -354,6 +354,7 @@ impl ClientApp {
             remote_chalkboard_textures: HashMap::new(),
             pet_speech_textures: HashMap::new(),
             inventory_icon_cache: HashMap::new(),
+            anti_slip_shoe_cache: HashMap::new(),
             show_inventory: false,
             show_equipment_inventory: false,
             equipment_tab: EquipmentTab::Equip,
@@ -548,6 +549,8 @@ impl ClientApp {
             auto_mp_potion_cooldown: Duration::ZERO,
             teleport_rock_locations: openstory_protocol::TeleportRockLocations::default(),
             quest_log: openstory_protocol::QuestLog::default(),
+            quest_order_character_id: None,
+            quest_acquisition_order: Vec::new(),
             quest_helper_order: Vec::new(),
             quest_helper_progress: HashMap::new(),
             quest_helper_tracking_initialized: false,
@@ -578,6 +581,7 @@ impl ClientApp {
             prefetched_map_scene_bytes: 0,
             show_login_fields: true,
             map_scene: None,
+            minimap_presentation: settings::load_minimap_presentation(),
             last_npc_talk_at: None,
             pending_scripted_quest_end: None,
             last_local_skill_cast: None,
@@ -664,7 +668,8 @@ impl ClientApp {
     }
 
     pub(super) fn advance_auto_potions(&mut self, elapsed: Duration, is_dead: bool) {
-        const AUTO_POTION_COOLDOWN: Duration = Duration::from_secs(4);
+        // The legacy client waits 120 simulation ticks (8 ms each) between uses.
+        const AUTO_POTION_COOLDOWN: Duration = Duration::from_millis(960);
         self.auto_hp_potion_cooldown = self.auto_hp_potion_cooldown.saturating_sub(elapsed);
         self.auto_mp_potion_cooldown = self.auto_mp_potion_cooldown.saturating_sub(elapsed);
 
@@ -818,8 +823,35 @@ impl ClientApp {
             self.weather_overlay.advance(frame.updates, texture_width);
             self.advance_scrolling_notice(frame.updates);
         }
-        if self.cash_shop.is_some() {
+        if let Some(shop) = self.cash_shop.as_mut() {
             self.gameplay_input = GameplayInput::default();
+            let character = self.active_character.as_ref();
+            let mut climb_speed = 1.0;
+            if shop.preview_on_ladder
+                && shop.preview_up_held != shop.preview_down_held
+                && frame.updates > 0
+                && let Some(character) = character
+            {
+                climb_speed = player_movement_forces(
+                    character,
+                    &self.character_archive,
+                    &self.active_buffs,
+                    &self.forced_equipment_stats,
+                    false,
+                )
+                .2;
+            }
+            if cash_shop_ui::advance_preview_animation(
+                shop,
+                character.map(|character| &character.look),
+                &self.item_archive,
+                &self.character_archive,
+                elapsed,
+                frame.updates,
+                climb_speed,
+            ) {
+                self.refresh_cash_shop_texture();
+            }
             return;
         }
         if frame.updates == 0 {
@@ -857,10 +889,16 @@ impl ClientApp {
                         is_slowed,
                     )
                 });
+        let anti_slip = equipped_shoes_prevent_slipping(
+            self.inventory.as_ref(),
+            &self.character_archive,
+            &mut self.anti_slip_shoe_cache,
+        );
         let Some(scene) = self.map_scene.as_mut() else {
             self.gameplay_input.jump_buffer = 0;
             return;
         };
+        scene.player.traction = effective_ground_traction(scene.field_traction, anti_slip);
         let local_character_id = self.active_character.as_ref().map(|character| character.id);
         scene.advance_map_art_animations(frame.updates);
         scene.advance_climb_cooldown(frame.updates);
@@ -1094,7 +1132,9 @@ impl ClientApp {
                                 }
                             };
                             if direction != 0.0 {
-                                scene.player.apply_force(direction * walk_force, 0.0);
+                                scene
+                                    .player
+                                    .apply_ground_walking_force(direction * walk_force);
                             }
                             if self.gameplay_input.jump_buffer > 0 && !is_stunned && !attack_active
                             {
@@ -1331,7 +1371,6 @@ impl ClientApp {
                 openstory_protocol::BuffMaskGroup::Second,
                 0x10,
             )) / 100.0;
-            let knockback = damage > 0 && scene.next_attack_random() > stance;
             self.pending_zombify_heal_feedback_until = None;
             scene.show_local_player_damage(damage);
             if damage > 0 {
@@ -1341,10 +1380,7 @@ impl ClientApp {
                     (rounded_i16(scene.player.x), rounded_i16(scene.player.y)),
                 );
             }
-            if knockback {
-                let horizontal_speed = if direction == 0 { -1.5 } else { 1.5 };
-                scene.apply_local_player_knockback(horizontal_speed, -3.5);
-            }
+            scene.apply_local_player_touch_knockback(damage, stance, direction);
             let timestamp = self.client_started_at.elapsed().as_millis() as u32;
             let packet = openstory_protocol::take_damage_packet(
                 timestamp,
@@ -1357,6 +1393,31 @@ impl ClientApp {
                 && let Err(error) = session.send_packet(packet)
             {
                 eprintln!("OpenStory: could not report touch damage: {error}");
+                self.channel_connected = false;
+            }
+        }
+
+        if self.channel_connected
+            && active_character.is_some_and(|character| character.stats.hp > 0)
+            && !scene.gm_hidden
+            && let Some(hazard) = scene.check_map_hazard()
+        {
+            self.pending_zombify_heal_feedback_until = None;
+            scene.show_local_player_damage(hazard.damage);
+            self.audio.play_world_sound(
+                &self.sound_archive,
+                "Game.img/Damage",
+                (rounded_i16(scene.player.x), rounded_i16(scene.player.y)),
+            );
+            let direction = u8::from((hazard.left + hazard.right) * 0.5 <= scene.player.x);
+            scene.apply_local_player_touch_knockback(hazard.damage, 0.0, direction);
+            let timestamp = self.client_started_at.elapsed().as_millis() as u32;
+            if let Some(session) = self.session.as_ref()
+                && let Err(error) = session.send_packet(
+                    openstory_protocol::environmental_damage_packet(timestamp, hazard.damage),
+                )
+            {
+                eprintln!("OpenStory: could not report environmental damage: {error}");
                 self.channel_connected = false;
             }
         }
@@ -1604,9 +1665,11 @@ impl ClientApp {
                 return;
             }
         };
-        if skill.is_some() && matches!(attack_stats.weapon_type, 137 | 138) {
-            attack_stats.attack_type = openstory_protocol::AttackType::Magic;
-        }
+        attack_stats.attack_type = player_skill_attack_type(
+            attack_stats.attack_type,
+            attack_stats.weapon_type,
+            skill.map(|skill| skill.magic_damage),
+        );
         if let Some(skill) = skill {
             attack_stats.magic_damage = skill.magic_damage;
             attack_stats.fixed_damage = skill.fixed_damage;
@@ -4053,15 +4116,9 @@ impl ClientApp {
             login_buttons,
             save_id_indicator_draws,
         } = scene;
-        let minimap_presentation = self
-            .map_scene
-            .as_ref()
-            .map(|scene| scene.minimap_presentation);
         let mut map_scene = map_scene.map(|scene| MapSceneRuntime::new(scene, &mut draws));
         if let Some(scene) = map_scene.as_mut() {
-            if let Some(presentation) = minimap_presentation {
-                scene.minimap_presentation = presentation;
-            }
+            scene.minimap_presentation = self.minimap_presentation;
             scene.local_name_label_draw_index = local_name_label_index;
             scene.local_name_label =
                 local_name_label_index.and_then(|index| draws.get(index).copied());
@@ -4073,6 +4130,13 @@ impl ClientApp {
         }
         self.sprite_textures = textures;
         self.texture_indices = texture_indices;
+        // Quit dialog draws index the scene's texture table, which has just been replaced.
+        self.quit_confirmation_draws.clear();
+        self.quit_confirmation_buttons = [None; 2];
+        if self.quit_confirmation {
+            self.quit_confirmation = false;
+            self.open_quit_confirmation();
+        }
         self.remote_art_cache.clear();
         // Runtime frame caches contain indices into the sprite table above.
         // Replacing the scene rebuilds that table, so cached frames must be
@@ -4177,6 +4241,40 @@ impl ClientApp {
     }
 }
 
+fn effective_ground_traction(field_traction: f64, anti_slip: bool) -> f64 {
+    if anti_slip {
+        field_traction.max(1.0)
+    } else {
+        field_traction
+    }
+}
+
+fn equipped_shoes_prevent_slipping(
+    inventory: Option<&openstory_protocol::InventorySnapshot>,
+    archive: &NxArchive,
+    cache: &mut HashMap<i32, bool>,
+) -> bool {
+    let Some(shoes) = inventory.and_then(|inventory| {
+        inventory.items.iter().find(|item| {
+            item.inventory_type == openstory_protocol::InventoryType::Equipped && item.slot == 7
+        })
+    }) else {
+        return false;
+    };
+    if shoes.flags & 0x02 != 0 {
+        return true;
+    }
+    *cache.entry(shoes.item_id).or_insert_with(|| {
+        archive
+            .root()
+            .resolve(&format!("Shoes/{:08}.img/info", shoes.item_id))
+            .ok()
+            .flatten()
+            .and_then(|info| integer_property(&info, "fs"))
+            .is_some_and(|value| value > 0)
+    })
+}
+
 fn auto_potion_needed(current: u16, maximum: u16, warning_threshold: u8) -> bool {
     let threshold = warning_threshold.saturating_add(10).clamp(50, 100);
     maximum > 0
@@ -4265,4 +4363,57 @@ fn projectile_range_extension(
         })
         .max()
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod traction_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn icy_maps_and_snowshoes_apply_their_asset_traction() {
+        let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let maps = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+        let characters = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+        let map = |path| maps.root().resolve(path).unwrap().unwrap();
+        let ice = map_field_traction(&map("Map/Map2/211000000.img")).unwrap();
+        let normal = map_field_traction(&map("Map/Map1/100000000.img")).unwrap();
+        assert!((ice - 0.2).abs() < 0.0001);
+        assert_eq!(normal, 1.0);
+        let mut inventory = openstory_protocol::InventorySnapshot::default();
+        let mut cache = HashMap::new();
+        let mut shoes = openstory_protocol::InventoryItem {
+            inventory_type: openstory_protocol::InventoryType::Equipped,
+            slot: 7,
+            item_id: 1_072_168,
+            ..Default::default()
+        };
+        inventory.items.push(shoes.clone());
+        let protected = equipped_shoes_prevent_slipping(Some(&inventory), &characters, &mut cache);
+        assert!(protected);
+        assert_eq!(effective_ground_traction(ice, protected), 1.0);
+        shoes.item_id = 1_070_000;
+        inventory.items[0] = shoes.clone();
+        assert!(!equipped_shoes_prevent_slipping(
+            Some(&inventory),
+            &characters,
+            &mut cache
+        ));
+        shoes.flags = 0x02;
+        inventory.items[0] = shoes;
+        assert!(equipped_shoes_prevent_slipping(
+            Some(&inventory),
+            &characters,
+            &mut cache
+        ));
+        inventory.items.clear();
+        assert!(!equipped_shoes_prevent_slipping(
+            Some(&inventory),
+            &characters,
+            &mut cache
+        ));
+        assert_eq!(effective_ground_traction(ice, false), ice);
+        assert_eq!(effective_ground_traction(normal, false), normal);
+    }
 }

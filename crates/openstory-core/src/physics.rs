@@ -80,6 +80,16 @@ impl PhysicsBody {
         self.vertical_force += vertical;
     }
 
+    /// Apply player walking input while preserving normal walking speed on ice.
+    pub fn apply_ground_walking_force(&mut self, horizontal: f64) {
+        // Match the flat-ground drag ratio so lower traction slows acceleration
+        // and braking without raising the equilibrium walking speed.
+        let traction = self.traction.clamp(0.0, 1.0);
+        let drag_ratio =
+            (GROUND_FRICTION * traction + SLOPE_FACTOR) / (GROUND_FRICTION + SLOPE_FACTOR);
+        self.apply_force(horizontal * drag_ratio, 0.0);
+    }
+
     fn stop_horizontal(&mut self) {
         self.horizontal_speed = 0.0;
         self.flags.turn_at_edges = false;
@@ -253,7 +263,7 @@ impl PhysicsEngine {
         let end_x = body.x + body.horizontal_speed;
         let target_y = body.y + body.vertical_speed;
         let mut limit = self.horizontal_limit(tree, body, end_x, true);
-        if let Some(wall) = tree.first_wall_crossing(start, (end_x, target_y))
+        if let Some(wall) = tree.first_movement_wall_crossing(start, (end_x, target_y))
             && limit
                 .is_none_or(|linked_limit| (wall - body.x).abs() < (linked_limit - body.x).abs())
         {
@@ -402,6 +412,47 @@ mod tests {
     }
 
     #[test]
+    fn slippery_ground_retains_more_momentum_than_normal_ground() {
+        let tree = FootholdTree::new(vec![floor(1, 0, 0, -1000, 100, 1000, 100)]).unwrap();
+        let mut normal = PhysicsBody::new(0.0, 100.0);
+        normal.foothold_id = 1;
+        normal.on_ground = true;
+        normal.horizontal_speed = 2.0;
+        let mut ice = normal.clone();
+        ice.traction = 0.2;
+        for _ in 0..10 {
+            PhysicsEngine.move_body(&tree, &mut normal);
+            PhysicsEngine.move_body(&tree, &mut ice);
+        }
+        assert!(ice.horizontal_speed > normal.horizontal_speed);
+        assert!(ice.x > normal.x);
+    }
+
+    #[test]
+    fn slippery_walking_retains_normal_top_speed_and_slides_longer() {
+        let tree = FootholdTree::new(vec![floor(1, 0, 0, -30000, 100, 30000, 100)]).unwrap();
+        for walk_force in [0.105, 0.16, 0.204] {
+            let mut normal = PhysicsBody::new(0.0, 100.0);
+            normal.foothold_id = 1;
+            normal.on_ground = true;
+            let mut ice = normal.clone();
+            ice.traction = 0.2;
+            for _ in 0..500 {
+                normal.apply_ground_walking_force(walk_force);
+                ice.apply_ground_walking_force(walk_force);
+                PhysicsEngine.move_body(&tree, &mut normal);
+                PhysicsEngine.move_body(&tree, &mut ice);
+            }
+            assert!((normal.horizontal_speed - ice.horizontal_speed).abs() < 1e-8);
+            for _ in 0..10 {
+                PhysicsEngine.move_body(&tree, &mut normal);
+                PhysicsEngine.move_body(&tree, &mut ice);
+            }
+            assert!(ice.horizontal_speed > normal.horizontal_speed);
+        }
+    }
+
+    #[test]
     fn grounded_vertical_force_applies_contact_knockback_without_replacing_velocity() {
         let tree = FootholdTree::new(vec![floor(1, 0, 0, 0, 100, 100, 100)]).unwrap();
         let mut body = PhysicsBody::new(50.0, 100.0);
@@ -508,6 +559,62 @@ mod tests {
         PhysicsEngine.move_body(&tree, &mut jumping);
         assert!(jumping.y < 100.0);
         assert!(!jumping.on_ground);
+    }
+
+    #[test]
+    fn jumps_clear_hanging_platform_edges_and_land_on_adjacent_ledges() {
+        // The ledge and overhead edge heights match Ludibrium map 220050000.
+        let tree = FootholdTree::new(vec![
+            floor(1, 0, 0, 0, 612, 200, 612),
+            floor(2, 0, 3, 0, 510, 0, 492),
+            floor(3, 2, 4, 0, 492, 200, 492),
+            floor(4, 3, 0, 200, 492, 200, 510),
+            floor(5, 0, 0, -180, 552, -23, 552),
+            floor(6, 0, 0, 223, 552, 380, 552),
+        ])
+        .unwrap();
+
+        for (x, direction, landing) in [(23.0, -1.0, 5), (177.0, 1.0, 6)] {
+            let mut body = PhysicsBody::new(x, 612.0);
+            body.on_ground = true;
+            body.foothold_id = 1;
+            body.horizontal_speed = direction * 1.2;
+            body.apply_ground_walking_force(direction * 0.16);
+            body.apply_force(0.0, -4.5);
+
+            for _ in 0..75 {
+                PhysicsEngine.move_body(&tree, &mut body);
+                if body.on_ground {
+                    break;
+                }
+            }
+
+            assert!(body.on_ground);
+            assert_eq!(
+                body.foothold_id, landing,
+                "jump ended at ({}, {})",
+                body.x, body.y
+            );
+        }
+    }
+
+    #[test]
+    fn airborne_sweep_stops_at_standalone_walls_and_walls_rising_from_a_floor() {
+        for (floor_next, wall_previous) in [(0, 0), (2, 1)] {
+            let tree = FootholdTree::new(vec![
+                floor(1, 0, floor_next, -100, 100, 10, 100),
+                floor(2, wall_previous, 0, 10, 100, 10, 20),
+                floor(3, 0, 0, -100, 150, 100, 150),
+            ])
+            .unwrap();
+            let mut body = PhysicsBody::new(12.0, 95.0);
+            body.horizontal_speed = -4.0;
+
+            PhysicsEngine.move_body(&tree, &mut body);
+
+            assert_eq!(body.x, 10.0);
+            assert_eq!(body.horizontal_speed, 0.0);
+        }
     }
 
     fn assert_walk_stays_on_ground(

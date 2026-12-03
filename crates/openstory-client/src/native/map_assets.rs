@@ -374,7 +374,12 @@ fn append_map_art_sprite_with_culling(
         Some(_) => return Err(format!("map art {path:?} has a malformed origin")),
         None => (0.0, 0.0),
     };
-    let x = anchor_x - origin.0;
+    // The pixels are flipped below, so mirror their placement about the NX anchor.
+    let x = if flipped {
+        anchor_x + origin.0 - width as f32
+    } else {
+        anchor_x - origin.0
+    };
     let y = anchor_y - origin.1;
     if cull_offscreen {
         const CAMERA_CULL_MARGIN: f32 = 1024.0;

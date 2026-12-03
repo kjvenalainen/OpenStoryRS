@@ -35,6 +35,20 @@ fn is_stat_buff_skill_stats(stats: &openstory_assets::NxNode) -> bool {
     has_positive_stat || is_attack_speed_booster
 }
 
+fn skill_has_attack_damage(
+    skill_id: i32,
+    damage: i64,
+    mad: i64,
+    fixed: i64,
+    stat_buff: bool,
+    has_hit_effect: bool,
+) -> bool {
+    is_known_attack_skill(skill_id)
+        || damage > 0
+        || fixed > 0
+        || (mad > 0 && (!stat_buff || has_hit_effect))
+}
+
 pub(super) fn skill_points_for_book(
     stats: &openstory_protocol::CharacterStats,
     tab: u8,
@@ -84,7 +98,7 @@ pub(super) fn can_spend_skill_point(
             .all(|(id, required)| skills.get(id).map_or(0, |learned| learned.level) >= *required)
 }
 
-fn apply_cash_shop_preview_action(
+pub(super) fn apply_cash_shop_preview_action(
     shop: &mut CashShopUi,
     action: i32,
     pressed: bool,
@@ -95,12 +109,6 @@ fn apply_cash_shop_preview_action(
         shop.preview_up_held = pressed;
     } else if action == 203 {
         shop.preview_down_held = pressed;
-    }
-    if !pressed && matches!(action, 202 | 203) && shop.preview_motion == AvatarMotion::Ladder {
-        if !shop.preview_up_held && !shop.preview_down_held {
-            shop.preview_frame_elapsed = Duration::ZERO;
-        }
-        changed = true;
     }
     match action {
         200 | 201 => {
@@ -151,50 +159,29 @@ fn apply_cash_shop_preview_action(
                 changed = true;
             }
         }
-        202 if pressed => {
-            if shop.preview_on_ladder
-                || (shop.preview_x - cash_shop_ui::PREVIEW_LADDER_X).abs() <= 16.0
-            {
-                shop.preview_on_ladder = true;
-                shop.preview_x = cash_shop_ui::PREVIEW_LADDER_X;
-                shop.preview_y = (shop.preview_y - cash_shop_ui::PREVIEW_STEP)
-                    .max(cash_shop_ui::PREVIEW_LADDER_TOP_Y);
-                if shop.preview_motion != AvatarMotion::Ladder {
-                    shop.preview_frame_index = 0;
-                    shop.preview_frame_elapsed = Duration::ZERO;
-                }
-                shop.preview_motion = AvatarMotion::Ladder;
-                changed = true;
-            }
+        202 if pressed
+            && !shop.preview_on_ladder
+            && !shop.preview_down_held
+            && (shop.preview_x - cash_shop_ui::PREVIEW_LADDER_X).abs() <= 16.0 =>
+        {
+            shop.preview_on_ladder = true;
+            shop.preview_x = cash_shop_ui::PREVIEW_LADDER_X;
+            shop.preview_jump_elapsed = None;
+            shop.preview_motion = AvatarMotion::Ladder;
+            shop.preview_frame_index = 0;
+            shop.preview_frame_elapsed = Duration::ZERO;
+            changed = true;
         }
-        203 if pressed => {
-            if shop.preview_on_ladder {
-                let next_y = shop.preview_y + cash_shop_ui::PREVIEW_STEP;
-                if next_y >= cash_shop_ui::PREVIEW_FLOOR_Y {
-                    shop.preview_y = cash_shop_ui::PREVIEW_FLOOR_Y;
-                    shop.preview_on_ladder = false;
-                    shop.preview_motion = AvatarMotion::Stand;
-                    shop.preview_frame_index = 0;
-                    shop.preview_frame_elapsed = Duration::ZERO;
-                } else {
-                    shop.preview_y = next_y;
-                    if shop.preview_motion != AvatarMotion::Ladder {
-                        shop.preview_frame_index = 0;
-                        shop.preview_frame_elapsed = Duration::ZERO;
-                    }
-                    shop.preview_motion = AvatarMotion::Ladder;
-                }
-                changed = true;
-            } else {
-                if shop.preview_motion != AvatarMotion::Crouch {
-                    shop.preview_frame_index = 0;
-                    shop.preview_frame_elapsed = Duration::ZERO;
-                }
-                shop.preview_motion = AvatarMotion::Crouch;
-                changed = true;
-            }
+        203 if pressed
+            && !shop.preview_on_ladder
+            && shop.preview_motion != AvatarMotion::Crouch =>
+        {
+            shop.preview_motion = AvatarMotion::Crouch;
+            shop.preview_frame_index = 0;
+            shop.preview_frame_elapsed = Duration::ZERO;
+            changed = true;
         }
-        202 | 203 if !pressed && shop.preview_motion == AvatarMotion::Crouch => {
+        203 if !pressed && shop.preview_motion == AvatarMotion::Crouch => {
             shop.preview_motion = AvatarMotion::Stand;
             shop.preview_frame_index = 0;
             shop.preview_frame_elapsed = Duration::ZERO;
@@ -1118,6 +1105,7 @@ impl ClientApp {
                     .flatten()
                     .or_else(|| level_nodes.first().cloned());
                 let stat_buff = stats.as_ref().is_some_and(is_stat_buff_skill_stats);
+                let has_hit_effect = node.child("hit").ok().flatten().is_some();
                 let (
                     attack,
                     magic_damage,
@@ -1137,8 +1125,14 @@ impl ClientApp {
                         let damage = integer_property(&stats, "damage").unwrap_or(0);
                         let mad = integer_property(&stats, "mad").unwrap_or(0);
                         let fixed = integer_property(&stats, "fixdamage").unwrap_or(0);
-                        let attack =
-                            is_known_attack_skill(id) || damage > 0 || mad > 0 || fixed > 0;
+                        let attack = skill_has_attack_damage(
+                            id,
+                            damage,
+                            mad,
+                            fixed,
+                            stat_buff,
+                            has_hit_effect,
+                        );
                         let bounded_count = |key| {
                             integer_property(&stats, key)
                                 .and_then(|value| u8::try_from(value).ok())
@@ -1514,10 +1508,11 @@ mod cash_shop_preview_input_tests {
         apply_cash_shop_preview_action(&mut shop, 202, true, false);
         apply_cash_shop_preview_action(&mut shop, 202, true, true);
         assert_eq!(shop.preview_motion, AvatarMotion::Ladder);
+        assert_eq!(shop.preview_y, cash_shop_ui::PREVIEW_FLOOR_Y);
         shop.preview_frame_elapsed = Duration::from_millis(80);
         apply_cash_shop_preview_action(&mut shop, 202, false, false);
         assert!(!shop.preview_up_held);
-        assert_eq!(shop.preview_frame_elapsed, Duration::ZERO);
+        assert_eq!(shop.preview_frame_elapsed, Duration::from_millis(80));
         apply_cash_shop_preview_action(&mut shop, 203, true, false);
         assert!(shop.preview_down_held);
         assert_eq!(shop.preview_motion, AvatarMotion::Ladder);
@@ -1528,5 +1523,44 @@ mod cash_shop_preview_input_tests {
         assert_eq!(shop.preview_motion, AvatarMotion::Crouch);
         apply_cash_shop_preview_action(&mut shop, 203, false, false);
         assert_eq!(shop.preview_motion, AvatarMotion::Stand);
+    }
+}
+
+#[cfg(test)]
+mod stat_buff_classification_tests {
+    use super::skill_has_attack_damage;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn cold_beam_and_meditation_use_their_asset_metadata() {
+        use super::*;
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        for (id, expected_attack) in [(2_201_004, true), (2_201_001, false)] {
+            let skill = archive
+                .root()
+                .resolve(&format!("220.img/skill/{id}"))
+                .unwrap()
+                .unwrap();
+            let stats = skill.resolve("level/1").unwrap().unwrap();
+            let is_buff = is_stat_buff_skill_stats(&stats);
+            let attack = skill_has_attack_damage(
+                id,
+                integer_property(&stats, "damage").unwrap_or(0),
+                integer_property(&stats, "mad").unwrap_or(0),
+                integer_property(&stats, "fixdamage").unwrap_or(0),
+                is_buff,
+                skill.child("hit").unwrap().is_some(),
+            );
+            assert_eq!(attack, expected_attack, "skill {id}");
+        }
+    }
+
+    #[test]
+    fn magic_attack_buff_is_not_classified_as_an_attack() {
+        assert!(!skill_has_attack_damage(2_101_001, 0, 20, 0, true, false));
+        assert!(skill_has_attack_damage(2_101_001, 0, 20, 0, false, false));
+        assert!(skill_has_attack_damage(2_101_001, 100, 20, 0, true, false));
+        assert!(skill_has_attack_damage(2_201_004, 0, 13, 0, true, true));
     }
 }

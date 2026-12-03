@@ -351,8 +351,9 @@ and sends the matching selection index.
   hover and open the linked region when clicked. The legacy `UIWorldMap.cpp` creates
   `BtAutoFly_1` and `BtNaviRegister` controls, but `button_pressed` has no actions for either
   ID, and the matching Cosmic source has no world-map travel/register packet. Rust adds a
-  `World View` button that follows `parentMap` to the overview. Opening the map sends a hidden
-  `@towns` request and uses the server's response as the authority for visited-town markers; the
+  `World View` button that follows `parentMap` to the overview. Entering a map sends a hidden
+  `@towns` request and caches visited towns for the active character, so the world map can use
+  them immediately; the
   request and its multi-line reply stay out of chat. A successful hidden `@town <map ID>` response
   adds its destination to the current marker set. Double-clicking a visited town opens a
   confirmation; accepting sends the travel request, while the server enforces town, visit-history,
@@ -530,8 +531,9 @@ and sends the matching selection index.
   flying, and swimming physics now have a fixed-tick body model with slope traversal,
   gravity, traction, linked foothold walls/edges, and interpolated positions. Grounded
   movement follows every stair seam it crosses within the tick. Airborne movement
-  lands on the first floor crossed within that floor's actual span. Map footholds
-  drive initial spawn height and local movement/camera tracking. The client now emits
+  passes beneath hanging platform edges and lands on the first floor crossed
+  within that floor's actual span. Map footholds drive initial spawn height and
+  local movement/camera tracking. The client now emits
   v83 absolute player movement fragments when its rounded position, previous position,
   foothold, or stance changes. Map `ladderRope` geometry now supports directional Up/Down
   grabs, x snapping, fixed-step ladder/rope movement, native ladder and rope stances/animations, bounds drop-off,

@@ -179,6 +179,16 @@ pub fn buy_cash_item_packet(currency: u8, commodity_sn: i32) -> Vec<u8> {
     packet.into_bytes()
 }
 
+/// Purchases a package, which the server expands into its component items.
+pub fn buy_cash_package_packet(currency: u8, commodity_sn: i32) -> Vec<u8> {
+    let mut packet = PacketWriter::new(OPCODE_BUY_CASH_ITEM);
+    packet.write_u8(0x1e);
+    packet.write_u8(0);
+    packet.write_i32(i32::from(currency));
+    packet.write_i32(commodity_sn);
+    packet.into_bytes()
+}
+
 /// Purchases four inventory or storage slots using the server's standard price.
 pub fn expand_cash_shop_slots_packet(currency: u8, inventory_type: Option<u8>) -> Vec<u8> {
     let mut packet = PacketWriter::new(OPCODE_BUY_CASH_ITEM);
@@ -238,6 +248,15 @@ fn expect_opcode(packet: &mut PacketReader<'_>, expected: u16) -> Result<(), Pac
 #[cfg(test)]
 mod slot_tests {
     use super::*;
+
+    #[test]
+    fn package_purchase_uses_server_package_action() {
+        let item = buy_cash_item_packet(1, 12345678);
+        let package = buy_cash_package_packet(1, 12345678);
+        assert_eq!(package[2], 0x1e);
+        assert_eq!(item[2], 0x03);
+        assert_eq!(&package[3..], &item[3..]);
+    }
 
     #[test]
     fn slot_expansion_requests_follow_v83_wire_format() {

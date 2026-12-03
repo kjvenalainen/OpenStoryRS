@@ -275,6 +275,13 @@ impl UiTextRole {
             },
         }
     }
+
+    pub(super) fn face(self, regular: &fontdue::Font) -> &fontdue::Font {
+        match self.style().weight {
+            UiTextWeight::Regular => regular,
+            UiTextWeight::Bold => bold_font().unwrap_or(regular),
+        }
+    }
 }
 
 pub(super) fn measure_text(font: &fontdue::Font, text: &str, size: f32) -> f32 {
@@ -440,11 +447,7 @@ pub(super) fn draw_text_role_at_size(
     let color = color.unwrap_or(style.color);
     let x = snap(x as f32) as i32;
     let y = snap(y as f32) as i32;
-    let face = if style.weight == UiTextWeight::Bold {
-        bold_font().unwrap_or(font)
-    } else {
-        font
-    };
+    let face = role.face(font);
     let text = ellipsize(face, text, size, max_width as f32);
     super::draw_dialogue_text(
         face, pixels, width, height, &text, x, y, size, max_width, max_height, color,

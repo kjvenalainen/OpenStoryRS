@@ -94,7 +94,6 @@ impl QuestLog {
                 } else {
                     self.started.push(QuestEntry { id, data });
                 }
-                self.started.sort_by_key(|quest| quest.id);
             }
             QuestUpdate::Completed { id, timestamp } => {
                 self.started.retain(|quest| quest.id != id);
@@ -103,7 +102,6 @@ impl QuestLog {
                 } else {
                     self.completed.push(CompletedQuest { id, timestamp });
                 }
-                self.completed.sort_by_key(|quest| quest.id);
             }
         }
     }
@@ -135,8 +133,6 @@ pub(crate) fn parse_initial_quest_log(
             log.completed.push(CompletedQuest { id, timestamp });
         }
     }
-    log.started.sort_by_key(|quest| quest.id);
-    log.completed.sort_by_key(|quest| quest.id);
     Ok(log)
 }
 
@@ -360,6 +356,28 @@ fn expect_opcode(packet: &mut PacketReader<'_>, expected: u16) -> Result<(), Pac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quest_snapshot_retains_server_order_and_updates_do_not_reorder() {
+        let mut packet = PacketWriter::new(0);
+        packet.write_i16(3);
+        for id in [3617, 1000, 3615] {
+            packet.write_i16(id);
+            packet.write_string("").unwrap();
+        }
+        packet.write_i16(0);
+        let bytes = packet.into_bytes();
+        let mut reader = PacketReader::new(&bytes[2..]);
+        let mut log = parse_initial_quest_log(&mut reader).unwrap();
+        log.apply(QuestUpdate::Progress {
+            id: 3617,
+            data: "001".into(),
+        });
+        assert_eq!(
+            log.started.iter().map(|quest| quest.id).collect::<Vec<_>>(),
+            [3617, 1000, 3615]
+        );
+    }
 
     #[test]
     fn parses_script_info_text_used_by_title_quests() {

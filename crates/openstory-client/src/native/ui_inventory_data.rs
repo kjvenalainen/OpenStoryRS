@@ -427,6 +427,10 @@ fn load_cash_products(
     let Ok(entries) = commodity_root.children() else {
         return Vec::new();
     };
+    let commodity_sns: HashSet<i32> = entries.iter()
+        .filter_map(|entry| cash_commodity_integer(entry, "SN"))
+        .filter(|sn| *sn > 0)
+        .collect();
     let mut products = Vec::new();
     for entry in entries {
         let Some(sn) = cash_commodity_integer(&entry, "SN") else {
@@ -455,19 +459,32 @@ fn load_cash_products(
         } else {
             item_archive
         };
-        if icon_archive
-            .root()
-            .resolve(&icon_path)
-            .ok()
-            .flatten()
-            .is_none()
-            || item_string_node(item_id, string_archive, "name").is_none()
-        {
+        if icon_archive.root().resolve(&icon_path).ok().flatten().is_none() {
             continue;
         }
+        let name = if item_id / 10_000 == 910 {
+            let package_path = format!("CashPackage.img/{item_id}/SN");
+            let components = etc_archive.root().resolve(&package_path).ok().flatten()
+                .and_then(|node| node.children().ok());
+            if components.is_none_or(|components| {
+                components.is_empty() || components.len() > u8::MAX as usize
+                    || components.into_iter().any(|component| match component.value() {
+                        Ok(NodeValue::Integer(sn)) => i32::try_from(sn).ok()
+                            .is_none_or(|sn| !commodity_sns.contains(&sn)),
+                        _ => true,
+                    })
+            }) {
+                continue;
+            }
+            nx_string_value(item_archive, &format!("Special/0910.img/{item_id}/name"))
+        } else {
+            item_string_property(item_id, string_archive, "name")
+        };
+        let Some(name) = name else { continue; };
         products.push(CashShopProduct {
             sn,
             item_id,
+            name,
             price: price.max(0),
             count,
             period: cash_commodity_integer(&entry, "Period").unwrap_or(0),
@@ -533,6 +550,7 @@ fn inventory_icon_path(item_id: i32) -> Option<(bool, String)> {
             false,
             format!("Etc/0{item_prefix}.img/{item_node}/info/{icon_node}"),
         ),
+        9 if item_prefix == 910 => (false, format!("Special/0910.img/{item_id}/icon")),
         5 if item_prefix == 500 => (false, format!("Pet/{item_id}.img/info/{icon_node}")),
         5 => (
             false,

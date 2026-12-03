@@ -100,7 +100,64 @@ impl ClientApp {
                 if let Some(choice) = current.into_iter().find(|current| {
                     current.quest_id == choice.quest_id && current.side == choice.side
                 }) {
-                    self.open_npc_quest_conversation(npc_id, choice, None);
+                    let rewards = if choice.side == 1 && choice.ready {
+                        self.active_character
+                            .as_ref()
+                            .map_or_else(Vec::new, |character| {
+                                quest_reward_choices(
+                                    choice.quest_id,
+                                    &self.quest_archive,
+                                    &self.string_archive,
+                                    character,
+                                    &mut self.item_name_cache,
+                                )
+                            })
+                    } else {
+                        Vec::new()
+                    };
+                    if rewards.is_empty() {
+                        self.open_npc_quest_conversation(npc_id, choice, None);
+                    } else {
+                        let (text, actions) = npc_quest_reward_menu(choice, &rewards);
+                        self.show_npc_dialogue(openstory_protocol::NpcDialogue {
+                            npc_id,
+                            message_type: 4,
+                            speaker: 0,
+                            text,
+                            number_bounds: None,
+                            navigation: None,
+                        });
+                        if let Some(ui) = self.npc_dialogue.as_mut() {
+                            ui.local_menu = actions;
+                        }
+                    }
+                }
+            }
+            Some(NpcMenuAction::QuestReward(choice, selection)) => {
+                let current = npc_quest_choices(
+                    npc_id,
+                    &self.quest_log,
+                    &self.quest_archive,
+                    &self.quest_start_npc_index,
+                    self.active_character.as_ref(),
+                    self.inventory.as_ref(),
+                );
+                let reward_count = self.active_character.as_ref().map_or(0, |character| {
+                    quest_reward_choices(
+                        choice.quest_id,
+                        &self.quest_archive,
+                        &self.string_archive,
+                        character,
+                        &mut self.item_name_cache,
+                    )
+                    .len()
+                });
+                if usize::try_from(selection).is_ok_and(|index| index < reward_count)
+                    && let Some(choice) = current.into_iter().find(|current| {
+                        current.quest_id == choice.quest_id && current.side == 1 && current.ready
+                    })
+                {
+                    self.open_npc_quest_conversation(npc_id, choice, Some(selection));
                 }
             }
             Some(NpcMenuAction::Talk(object_id)) => self.send_npc_talk_request(object_id),
@@ -358,16 +415,25 @@ fn npc_quest_choices(
             });
         }
     }
-    choices.extend(
-        available_quest_entries(log, archive, index, character, inventory)
-            .into_iter()
-            .filter(|(id, npc)| *npc == npc_id && quest_start_items_met(archive, *id, inventory))
-            .map(|(quest_id, _)| NpcQuestChoice {
-                quest_id,
-                side: 0,
-                ready: true,
-            }),
-    );
+    if let Some(character) = character {
+        choices.extend(
+            index
+                .get(&npc_id)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|quest_id| {
+                    quest_is_available_for_player(
+                        *quest_id, npc_id, log, archive, character, inventory,
+                    )
+                })
+                .map(|quest_id| NpcQuestChoice {
+                    quest_id,
+                    side: 0,
+                    ready: true,
+                }),
+        );
+    }
     choices.sort_by_key(|choice| {
         (
             if choice.side == 1 && choice.ready {
@@ -608,6 +674,244 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires existing local NX assets; audits Korean Folk Town storybook quests"]
+    fn korean_folk_town_storybook_quests_remain_available_and_completable() {
+        use openstory_protocol::{
+            CompletedQuest, InventoryItem, InventorySnapshot, InventoryType, QuestEntry, QuestLog,
+        };
+        let directory = AssetDirectory::resolve_and_validate(None).unwrap();
+        let quests = NxArchive::open(directory.root().join("Quest.nx")).unwrap();
+        let index = build_quest_start_npc_index(&quests);
+        let mut character = ui_preview::preview_character();
+        character.stats.level = 100;
+        let inventory_with = |item_id, count| InventorySnapshot {
+            items: vec![InventoryItem {
+                inventory_type: InventoryType::Etc,
+                slot: 1,
+                item_id,
+                count,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for (quest_id, book) in [
+            (3615, 4031235),
+            (3616, 4031236),
+            (3617, 4031237),
+            (3618, 4031238),
+            (3630, 4031270),
+            (3633, 4031280),
+            (3639, 4031298),
+        ] {
+            let available = npc_quest_choices(
+                2040052,
+                &QuestLog::default(),
+                &quests,
+                &index,
+                Some(&character),
+                None,
+            );
+            assert!(
+                available
+                    .iter()
+                    .any(|choice| choice.quest_id == quest_id && choice.side == 0 && choice.ready),
+                "quest {quest_id} should be offered to high-level players"
+            );
+            let log = QuestLog {
+                started: vec![QuestEntry {
+                    id: quest_id,
+                    data: String::new(),
+                }],
+                completed: vec![],
+            };
+            let no_book = npc_quest_choices(2040052, &log, &quests, &index, Some(&character), None);
+            assert!(
+                no_book
+                    .iter()
+                    .any(|choice| choice.quest_id == quest_id && choice.side == 1 && !choice.ready)
+            );
+            let inventory = inventory_with(book, 1);
+            let with_book = npc_quest_choices(
+                2040052,
+                &log,
+                &quests,
+                &index,
+                Some(&character),
+                Some(&inventory),
+            );
+            assert!(
+                with_book
+                    .iter()
+                    .any(|choice| choice.quest_id == quest_id && choice.side == 1 && choice.ready),
+                "quest {quest_id} must accept its storybook"
+            );
+        }
+        for (quest_id, npc_id, prerequisite, parent, book) in [
+            (3624, 2071003, 3605, 3617, 4031237),
+            (3625, 2071004, 3621, 3616, 4031236),
+            (3626, 2071001, 3608, 3615, 4031235),
+            (3627, 2071002, 3607, 3615, 4031235),
+            (3628, 2071000, 3611, 3618, 4031238),
+            (3634, 2071009, 3632, 3633, 4031280),
+            (3640, 2071010, 3636, 3639, 4031298),
+        ] {
+            let log = QuestLog {
+                started: vec![QuestEntry {
+                    id: parent,
+                    data: String::new(),
+                }],
+                completed: vec![
+                    CompletedQuest {
+                        id: prerequisite,
+                        timestamp: 0,
+                    },
+                    CompletedQuest {
+                        id: quest_id,
+                        timestamp: 0,
+                    },
+                ],
+            };
+            let choices = npc_quest_choices(npc_id, &log, &quests, &index, Some(&character), None);
+            assert!(
+                choices
+                    .iter()
+                    .any(|choice| choice.quest_id == quest_id && choice.side == 0 && choice.ready),
+                "replacement quest {quest_id} must be repeatable after losing the book"
+            );
+            let inventory = inventory_with(book, 1);
+            let choices = npc_quest_choices(
+                npc_id,
+                &log,
+                &quests,
+                &index,
+                Some(&character),
+                Some(&inventory),
+            );
+            assert!(
+                !choices
+                    .iter()
+                    .any(|choice| choice.quest_id == quest_id && choice.side == 0),
+                "replacement quest {quest_id} must require a missing book"
+            );
+        }
+        // Unlike the other replacement-book quests, 3631 has no repeat interval
+        // in the server data and can only be started once.
+        let mut sun_moon_log = QuestLog {
+            started: vec![QuestEntry {
+                id: 3630,
+                data: String::new(),
+            }],
+            completed: vec![CompletedQuest {
+                id: 3629,
+                timestamp: 0,
+            }],
+        };
+        let choices = npc_quest_choices(
+            2071008,
+            &sun_moon_log,
+            &quests,
+            &index,
+            Some(&character),
+            None,
+        );
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice.quest_id == 3631 && choice.side == 0 && choice.ready)
+        );
+        sun_moon_log.completed.push(CompletedQuest {
+            id: 3631,
+            timestamp: 0,
+        });
+        let choices = npc_quest_choices(
+            2071008,
+            &sun_moon_log,
+            &quests,
+            &index,
+            Some(&character),
+            None,
+        );
+        assert!(
+            !choices
+                .iter()
+                .any(|choice| choice.quest_id == 3631 && choice.side == 0)
+        );
+
+        let log = QuestLog {
+            started: vec![],
+            completed: vec![
+                CompletedQuest {
+                    id: 3606,
+                    timestamp: 0,
+                },
+                CompletedQuest {
+                    id: 3609,
+                    timestamp: 0,
+                },
+            ],
+        };
+        let choices = npc_quest_choices(2071006, &log, &quests, &index, Some(&character), None);
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice.quest_id == 3609 && choice.side == 0 && choice.ready),
+            "the repeatable replacement seed quest has no end check"
+        );
+        let log = QuestLog {
+            started: vec![QuestEntry {
+                id: 3609,
+                data: String::new(),
+            }],
+            completed: vec![],
+        };
+        let choices = npc_quest_choices(2071006, &log, &quests, &index, Some(&character), None);
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice.quest_id == 3609 && choice.side == 1 && choice.ready)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires existing local NX assets; checks storybook reward choices"]
+    fn storybook_quest_reward_menu_sends_the_selected_reward() {
+        let directory = AssetDirectory::resolve_and_validate(None).unwrap();
+        let quests = NxArchive::open(directory.root().join("Quest.nx")).unwrap();
+        let strings = NxArchive::open(directory.root().join("String.nx")).unwrap();
+        let character = ui_preview::preview_character();
+        for (quest_id, expected) in [(3607, 3), (3608, 2), (3611, 3)] {
+            let rewards =
+                quest_reward_choices(quest_id, &quests, &strings, &character, &mut HashMap::new());
+            assert_eq!(rewards.len(), expected, "quest {quest_id}");
+            let choice = NpcQuestChoice {
+                quest_id,
+                side: 1,
+                ready: true,
+            };
+            let (text, actions) = npc_quest_reward_menu(choice, &rewards);
+            let selections = parse_npc_selections(&text).1;
+            assert_eq!(selections.len(), expected);
+            for (index, action) in actions.iter().enumerate() {
+                let NpcMenuAction::QuestReward(selected_quest, selection) = action else {
+                    panic!("expected reward option")
+                };
+                assert_eq!(selected_quest.quest_id, quest_id);
+                assert_eq!(*selection as usize, index);
+                let packet = openstory_protocol::complete_quest_packet(
+                    quest_id,
+                    2071000,
+                    Some(*selection),
+                    false,
+                );
+                assert_eq!(
+                    i16::from_le_bytes(packet[packet.len() - 2..].try_into().unwrap()),
+                    *selection
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires existing local NX assets; checks Dalair title quest turn-ins"]
     fn dalair_title_quests_allow_valid_turn_ins() {
         use openstory_protocol::{QuestEntry, QuestLog};
@@ -692,6 +996,27 @@ mod tests {
             );
         }
     }
+}
+
+pub(super) fn npc_quest_reward_menu(
+    choice: NpcQuestChoice,
+    rewards: &[QuestRewardChoice],
+) -> (String, Vec<NpcMenuAction>) {
+    let mut text = "Choose a reward:\r\n".to_owned();
+    let mut actions = Vec::new();
+    for (index, reward) in rewards.iter().enumerate() {
+        let Ok(selection) = i16::try_from(index) else {
+            break;
+        };
+        let quantity = if reward.count > 1 {
+            format!(" (x{})", reward.count)
+        } else {
+            String::new()
+        };
+        text.push_str(&format!("#L{index}#{}{quantity}#l\r\n", reward.name));
+        actions.push(NpcMenuAction::QuestReward(choice, selection));
+    }
+    (text, actions)
 }
 
 pub(super) fn npc_quest_menu(

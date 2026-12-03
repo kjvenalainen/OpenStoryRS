@@ -20,18 +20,31 @@ impl ClientApp {
         self.world_map.hovered_marker = None;
         self.world_map.map_id = Some(map_id);
         self.world_map.map_path = None;
-        self.world_map.visited_towns.clear();
-        self.world_map.town_query_pending = false;
-        self.world_map.town_query_sent_at = None;
-        self.world_map.town_query_received_reply = false;
-        self.world_map.town_query_timed_out = false;
         self.world_map.last_marker_click = None;
+        if !self.world_map.town_cache_ready
+            || self.world_map.town_cache_character != self.active_character.as_ref().map(|c| c.id)
+        {
+            self.request_visited_towns();
+        }
         self.refresh_world_map_texture();
-        self.request_visited_towns();
     }
 
-    fn request_visited_towns(&mut self) {
-        if !self.channel_connected {
+    pub(super) fn request_visited_towns(&mut self) {
+        let Some(character_id) = self.active_character.as_ref().map(|character| character.id)
+        else {
+            return;
+        };
+        if self.world_map.town_cache_character != Some(character_id) {
+            self.world_map.visited_towns.clear();
+            self.world_map.town_cache_character = Some(character_id);
+            self.world_map.town_cache_ready = false;
+            self.world_map.town_query_pending = false;
+            self.world_map.town_query_sent_at = None;
+            self.world_map.town_query_received_reply = false;
+            self.world_map.town_query_timed_out = false;
+        }
+        self.world_map.expire_town_query(Instant::now());
+        if !self.channel_connected || self.world_map.town_query_pending {
             return;
         }
         let Some(session) = self.session.as_ref() else {
@@ -1214,10 +1227,6 @@ impl ClientApp {
                     self.show_server_notice_popup(
                         "Connect to the game server to check visited towns.",
                     );
-                } else if self.world_map.town_query_pending {
-                    self.show_server_notice_popup(
-                        "Visited towns are still loading. Please try again.",
-                    );
                 } else if !marker.is_town {
                     self.show_server_notice_popup("This location is not a town destination.");
                 } else if let Some(map_id) = marker
@@ -1226,7 +1235,9 @@ impl ClientApp {
                     .find(|map_id| self.world_map.visited_towns.contains(map_id))
                 {
                     self.confirm_town_teleport(*map_id, &marker.title);
-                } else if query_expired && let Some(map_id) = marker.map_ids.first() {
+                } else if (query_expired || self.world_map.town_query_pending)
+                    && let Some(map_id) = marker.map_ids.first()
+                {
                     // The server validates both town status and visit history if its list
                     // reply was lost, so the first click remains responsive after timeout.
                     self.confirm_town_teleport(*map_id, &marker.title);
@@ -1272,7 +1283,7 @@ impl ClientApp {
         }
         let previous_query = self.world_map.search_query.clone();
         for character in text.chars() {
-            if !character.is_control() && self.world_map.search_query.chars().count() < 48 {
+            if !character.is_control() && self.world_map.search_query.chars().count() < 256 {
                 self.world_map.search_query.push(character);
             }
         }

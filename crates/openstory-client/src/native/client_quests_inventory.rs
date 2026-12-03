@@ -1,6 +1,56 @@
 use super::*;
 
+fn sync_quest_acquisition_order(
+    log: &mut openstory_protocol::QuestLog,
+    order: &mut Vec<i16>,
+) -> bool {
+    let previous = order.clone();
+    let present: HashSet<i16> = log
+        .started
+        .iter()
+        .map(|quest| quest.id)
+        .chain(log.completed.iter().map(|quest| quest.id))
+        .collect();
+    let mut seen = HashSet::new();
+    order.retain(|id| present.contains(id) && seen.insert(*id));
+    for id in log
+        .started
+        .iter()
+        .map(|quest| quest.id)
+        .chain(log.completed.iter().map(|quest| quest.id))
+    {
+        if seen.insert(id) {
+            order.push(id);
+        }
+    }
+    let positions: HashMap<i16, usize> = order
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect();
+    log.started.sort_by_key(|quest| positions[&quest.id]);
+    log.completed.sort_by_key(|quest| positions[&quest.id]);
+    *order != previous
+}
+
 impl ClientApp {
+    pub(super) fn restore_quest_acquisition_order(&mut self, character_id: i32) {
+        self.quest_order_character_id = Some(character_id);
+        self.quest_acquisition_order = settings::load_quest_order(character_id);
+        self.sync_and_save_quest_order();
+    }
+
+    fn sync_and_save_quest_order(&mut self) {
+        if sync_quest_acquisition_order(&mut self.quest_log, &mut self.quest_acquisition_order)
+            && let Some(character_id) = self.quest_order_character_id
+            && let Err(error) =
+                settings::save_quest_order(character_id, &self.quest_acquisition_order)
+        {
+            eprintln!("OpenStoryRS: could not save quest order: {error}");
+        }
+    }
+
     pub(super) fn reset_quest_helper_tracking(&mut self) {
         self.quest_helper_order = self
             .quest_log
@@ -109,6 +159,7 @@ impl ClientApp {
             self.pending_scripted_quest_end = None;
         }
         self.quest_log.apply(update);
+        self.sync_and_save_quest_order();
         self.refresh_npc_quest_marks();
         self.refresh_quest_helper_texture();
         if self.show_quest_log {
@@ -2202,5 +2253,77 @@ impl ClientApp {
         }
         self.refresh_local_mount(look);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod quest_acquisition_order_tests {
+    use super::*;
+    use openstory_protocol::{CompletedQuest, QuestEntry, QuestLog, QuestUpdate};
+
+    #[test]
+    fn keeps_acquisition_order_through_updates_reload_and_forfeit() {
+        let mut log = QuestLog::default();
+        let mut order = Vec::new();
+        for id in [3617, 1000, 3615] {
+            log.apply(QuestUpdate::Progress {
+                id,
+                data: String::new(),
+            });
+            sync_quest_acquisition_order(&mut log, &mut order);
+        }
+        assert_eq!(order, [3617, 1000, 3615]);
+        log.apply(QuestUpdate::Progress {
+            id: 3617,
+            data: "001".into(),
+        });
+        assert!(!sync_quest_acquisition_order(&mut log, &mut order));
+        log.apply(QuestUpdate::Completed {
+            id: 1000,
+            timestamp: 1,
+        });
+        sync_quest_acquisition_order(&mut log, &mut order);
+        assert_eq!(order, [3617, 1000, 3615]);
+        let mut reloaded = QuestLog {
+            started: vec![
+                QuestEntry {
+                    id: 3615,
+                    data: String::new(),
+                },
+                QuestEntry {
+                    id: 3617,
+                    data: String::new(),
+                },
+            ],
+            completed: vec![CompletedQuest {
+                id: 1000,
+                timestamp: 1,
+            }],
+        };
+        assert!(!sync_quest_acquisition_order(&mut reloaded, &mut order));
+        assert_eq!(
+            reloaded
+                .started
+                .iter()
+                .map(|quest| quest.id)
+                .collect::<Vec<_>>(),
+            [3617, 3615]
+        );
+        reloaded.apply(QuestUpdate::Forfeited { id: 3617 });
+        sync_quest_acquisition_order(&mut reloaded, &mut order);
+        reloaded.apply(QuestUpdate::Progress {
+            id: 3617,
+            data: String::new(),
+        });
+        sync_quest_acquisition_order(&mut reloaded, &mut order);
+        assert_eq!(order, [1000, 3615, 3617]);
+        assert_eq!(
+            reloaded
+                .started
+                .iter()
+                .map(|quest| quest.id)
+                .collect::<Vec<_>>(),
+            [3615, 3617]
+        );
     }
 }

@@ -1,3 +1,12 @@
+fn map_field_traction(map: &NxNode) -> Result<f64, String> {
+    Ok(map
+        .child("info")
+        .map_err(|error| error.to_string())?
+        .and_then(|info| number_property(&info, "fs"))
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map_or(1.0, f64::from))
+}
+
 fn load_map_scene(
     archive: &NxArchive,
     character_archive: Option<&NxArchive>,
@@ -16,6 +25,7 @@ fn load_map_scene(
         .resolve(&map_path)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("map node {map_path:?} was not found"))?;
+    let field_traction = map_field_traction(&map)?;
     let underwater = map
         .child("info")
         .map_err(|error| error.to_string())?
@@ -46,6 +56,7 @@ fn load_map_scene(
     let camera_y = camera_offset.1;
     let seats = load_map_seats(&map)?;
     let ladders = load_map_ladders(&map)?;
+    let hazards = load_static_map_hazards(archive, &map)?;
     let mut sprites = Vec::with_capacity(64);
     let mut cache = MapArtCache::default();
     let mut map_art_animations = Vec::new();
@@ -54,12 +65,54 @@ fn load_map_scene(
 
     if let Some(back) = map.child("back").map_err(|error| error.to_string())? {
         let entries = numeric_children(&back)?;
+        // An empty first background set is the NX convention for a black
+        // screen fill, used by the New Leaf City subway interior.
+        if entries.first().is_some_and(|entry| {
+            string_property(entry, "bS").is_none_or(|name| name.is_empty())
+        }) {
+            let index = sprites.len();
+            sprites.push(DecodedSprite {
+                texture_key: "solid:map-background-black".to_owned(),
+                rect: SpriteRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: view_width,
+                    height: 768.0,
+                    blend_mode: BlendMode::Alpha,
+                },
+                depth_order: 0,
+                texture_width: 1,
+                texture_height: 1,
+                pixels: Arc::from([0_u8, 0, 0, 255]),
+            });
+            map_backgrounds.push(MapBackgroundAsset {
+                sprites: index..index + 1,
+                environment_name: None,
+                frames: Vec::new(),
+                horizontal_mobile: false,
+                vertical_mobile: false,
+                horizontal_speed: 0.0,
+                vertical_speed: 0.0,
+                horizontal_parallax: 0.0,
+                vertical_parallax: 0.0,
+            });
+        }
         for entry in entries
             .iter()
             .filter(|entry| integer_property(entry, "front").unwrap_or(0) == 0)
         {
+            // Magatia's fixed copy restarts the same sky gradient midway down
+            // the moving copy. The moving gradient already fades into the base sky.
+            if map_id == 261_000_000
+                && string_property(entry, "bS").as_deref() == Some("nightDesert")
+                && integer_property(entry, "no") == Some(1)
+                && integer_property(entry, "y") == Some(-64)
+                && integer_property(entry, "ry") == Some(0)
+            {
+                continue;
+            }
             let first_sprite = sprites.len();
-            let tile_counts = append_map_background(
+            let mut frames = append_map_background(
                 &mut sprites,
                 archive,
                 entry,
@@ -69,13 +122,17 @@ fn load_map_scene(
                 &mut cache,
                 &mut map_art_animations,
             )?;
-            align_map_background_to_viewport(map_id, entry, &mut sprites[first_sprite..]);
+            align_map_background_to_viewport(
+                map_id,
+                entry,
+                &mut sprites[first_sprite..],
+                &mut frames,
+            );
             if let Some(background) = map_background_asset(
                 entry,
                 first_sprite..sprites.len(),
-                &sprites,
                 None,
-                tile_counts,
+                frames,
             ) {
                 map_backgrounds.push(background);
             }
@@ -146,7 +203,7 @@ fn load_map_scene(
             .filter(|entry| integer_property(entry, "front").unwrap_or(0) != 0)
         {
             let first_sprite = sprites.len();
-            let tile_counts = append_map_background(
+            let mut frames = append_map_background(
                 &mut sprites,
                 archive,
                 entry,
@@ -156,13 +213,17 @@ fn load_map_scene(
                 &mut cache,
                 &mut map_art_animations,
             )?;
-            align_map_background_to_viewport(map_id, entry, &mut sprites[first_sprite..]);
+            align_map_background_to_viewport(
+                map_id,
+                entry,
+                &mut sprites[first_sprite..],
+                &mut frames,
+            );
             if let Some(background) = map_background_asset(
                 entry,
                 first_sprite..sprites.len(),
-                &sprites,
                 None,
-                tile_counts,
+                frames,
             ) {
                 map_backgrounds.push(background);
             }
@@ -174,7 +235,7 @@ fn load_map_scene(
             let name = entry.name().map_err(|error| error.to_string())?;
             let first_sprite = sprites.len();
             let first_animation = map_art_animations.len();
-            let tile_counts = append_map_background(
+            let frames = append_map_background(
                 &mut sprites,
                 archive,
                 &entry,
@@ -190,9 +251,8 @@ fn load_map_scene(
             if let Some(environment) = map_background_asset(
                 &entry,
                 first_sprite..sprites.len(),
-                &sprites,
                 Some(name),
-                tile_counts,
+                frames,
             ) {
                 map_backgrounds.push(environment);
             }
@@ -229,12 +289,14 @@ fn load_map_scene(
             map_id,
             view_width,
             underwater,
+            field_traction,
             footholds,
             spawn: (f64::from(spawn.0), f64::from(spawn_y)),
             camera_offset,
             camera_bounds,
             seats,
             ladders,
+            hazards,
             world_draw_indices,
             map_backgrounds,
             layer_insert_indices,
@@ -304,35 +366,21 @@ type MapArtEntry = (u32, u32, (f32, f32), Arc<[u8]>);
 fn map_background_asset(
     entry: &openstory_assets::NxNode,
     sprites: Range<usize>,
-    draws: &[DecodedSprite],
     environment_name: Option<String>,
-    (tile_count_x, tile_count_y): (usize, usize),
+    frames: Vec<MapBackgroundFrame>,
 ) -> Option<MapBackgroundAsset> {
-    let sample = draws.get(sprites.start)?;
+    if frames.is_empty() {
+        return None;
+    }
     let kind = integer_property(entry, "type").unwrap_or(0);
-    let horizontal_tiled = matches!(kind, 1 | 3 | 4 | 6);
-    let vertical_tiled = matches!(kind, 2 | 3 | 5 | 7);
     let rx = number_property(entry, "rx").unwrap_or(0.0);
     let ry = number_property(entry, "ry").unwrap_or(0.0);
     let horizontal_mobile = matches!(kind, 4 | 6) && rx != 0.0;
     let vertical_mobile = matches!(kind, 5 | 7) && ry != 0.0;
-    let tile_width = integer_property(entry, "cx")
-        .filter(|value| *value > 0)
-        .map_or(sample.rect.width, |value| value as f32)
-        .max(1.0);
-    let tile_height = integer_property(entry, "cy")
-        .filter(|value| *value > 0)
-        .map_or(sample.rect.height, |value| value as f32)
-        .max(1.0);
     Some(MapBackgroundAsset {
         sprites,
         environment_name,
-        horizontal_tiled,
-        vertical_tiled,
-        tile_width,
-        tile_height,
-        tile_count_x,
-        tile_count_y,
+        frames,
         horizontal_mobile,
         vertical_mobile,
         horizontal_speed: if horizontal_mobile { rx / 16.0 } else { 0.0 },
@@ -342,33 +390,69 @@ fn map_background_asset(
     })
 }
 
+fn map_background_origin(position: f64, repeat: Option<f32>, extent: f32) -> f32 {
+    let Some(repeat) = repeat else {
+        return position as f32;
+    };
+    // Start at the first copy that can reach the viewport, even when the
+    // authored spacing overlaps the images. Snap once for the entire grid.
+    let extent = f64::from(extent);
+    ((position + extent).rem_euclid(f64::from(repeat)) - extent).round() as f32
+}
+
 fn map_background_tile_counts(
-    kind: i64,
-    tile_width: f32,
-    tile_height: f32,
-    first_x: f32,
-    first_y: f32,
+    repeat_x: Option<f32>,
+    repeat_y: Option<f32>,
+    width: f32,
+    height: f32,
     view_width: f32,
 ) -> (usize, usize) {
-    let horizontal = matches!(kind, 1 | 3 | 4 | 6);
-    let vertical = matches!(kind, 2 | 3 | 5 | 7);
-    let count_x = if horizontal {
-        (((view_width - first_x) / tile_width.max(1.0)).ceil() as usize + 2).clamp(1, 32)
-    } else {
-        1
+    // Bound the two-dimensional grid while allowing narrow strips to fill the viewport.
+    const MAX_COPIES: usize = 4096;
+    let copies = |repeat: Option<f32>, view_extent: f32, image_extent: f32| {
+        repeat.map_or(1, |pitch| {
+            ((view_extent + image_extent) / pitch).ceil() as usize + 1
+        })
     };
-    let count_y = if vertical {
-        (((768.0 - first_y) / tile_height.max(1.0)).ceil() as usize + 2).clamp(1, 32)
-    } else {
-        1
-    };
-    (count_x, count_y)
+    let columns = copies(repeat_x, view_width, width).min(MAX_COPIES);
+    let rows = copies(repeat_y, 768.0, height).min(MAX_COPIES / columns);
+    (columns, rows)
+}
+
+#[cfg(test)]
+mod map_background_tiling_tests {
+    use super::*;
+
+    #[test]
+    fn tile_grid_keeps_shared_edges_at_fractional_camera_positions() {
+        let frame = MapBackgroundFrame {
+            sprites: 0..4,
+            origin: (-0.5, -0.5),
+            repeat_x: Some(265.0),
+            repeat_y: Some(180.0),
+            rows: 2,
+        };
+        for offset in [0.0, 0.25, 765.5, -499.5] {
+            let start = (
+                map_background_origin(frame.origin.0 + offset, frame.repeat_x, 265.0),
+                map_background_origin(frame.origin.1 + offset, frame.repeat_y, 180.0),
+            );
+            let first = frame.tile_position(start, 0);
+            let diagonal = frame.tile_position(start, 3);
+            assert_eq!(first.0 + 265.0, diagonal.0);
+            assert_eq!(first.1 + 180.0, diagonal.1);
+            assert!(first.0 <= 0.0 && first.0 + 265.0 >= 0.0);
+            assert!(first.1 <= 0.0 && first.1 + 180.0 >= 0.0);
+        }
+        assert_eq!(map_background_origin(10.25, None, 265.0), 10.25);
+    }
 }
 
 fn align_map_background_to_viewport(
     map_id: i32,
     entry: &openstory_assets::NxNode,
     sprites: &mut [DecodedSprite],
+    frames: &mut [MapBackgroundFrame],
 ) {
     // This full-width backdrop in map 30001 starts 112px into the 1024px
     // viewport, exposing a vertical strip of the flat sky layer on the left.
@@ -378,6 +462,9 @@ fn align_map_background_to_viewport(
     {
         for sprite in sprites {
             sprite.rect.x -= 112.0;
+        }
+        for frame in frames {
+            frame.origin.0 -= 112.0;
         }
     }
 }
@@ -465,4 +552,38 @@ impl MapArtCache {
         self.access_clock += 1;
         self.access_clock
     }
+}
+
+// Static obstacle frames carry their collision rectangle relative to the object anchor.
+fn load_static_map_hazards(archive: &NxArchive, map: &NxNode) -> Result<Vec<MapHazard>, String> {
+    let mut hazards = Vec::new();
+    for layer in numeric_children(map)? {
+        let Some(objects) = layer.child("obj").map_err(|error| error.to_string())? else { continue };
+        for object in numeric_children(&objects)? {
+            let (Some(set), Some(l0), Some(l1), Some(l2)) = (
+                string_property(&object, "oS"), string_property(&object, "l0"),
+                string_property(&object, "l1"), string_property(&object, "l2"),
+            ) else { continue };
+            let path = format!("Obj/{set}.img/{l0}/{l1}/{l2}");
+            let Some(art) = archive.root().resolve(&path).map_err(|error| error.to_string())? else { continue };
+            if integer_property(&art, "obstacle").unwrap_or(0) == 0 { continue; }
+            let Some(damage) = integer_property(&art, "damage").and_then(|n| i32::try_from(n).ok()).filter(|n| *n > 0) else { continue };
+            let frames = numeric_children(&art)?;
+            if frames.len() != 1 { continue; }
+            let point = |name| -> Option<(f64, f64)> {
+                match frames[0].child(name).ok().flatten()?.value().ok()? {
+                    NodeValue::Vector { x, y } => Some((f64::from(x), f64::from(y))),
+                    _ => None,
+                }
+            };
+            let (Some((left, top)), Some((right, bottom))) = (point("lt"), point("rb")) else { continue };
+            let x = f64::from(number_property(&object, "x").unwrap_or(0.0));
+            let y = f64::from(number_property(&object, "y").unwrap_or(0.0));
+            let (left, right) = if integer_property(&object, "f").unwrap_or(0) != 0 { (-right, -left) } else { (left, right) };
+            if left < right && top < bottom {
+                hazards.push(MapHazard { left: x + left, top: y + top, right: x + right, bottom: y + bottom, damage });
+            }
+        }
+    }
+    Ok(hazards)
 }

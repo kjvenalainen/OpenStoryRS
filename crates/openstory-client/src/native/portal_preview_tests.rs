@@ -24,24 +24,238 @@ fn orbis_ground_teleport_ignores_walls_on_other_layers() {
 #[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews forest background screenshot"]
 fn render_forest_background_preview() {
+    render_moving_background_preview(101_000_100, 1024, "forest-background-101000100.png");
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews widescreen background screenshot"]
+fn render_orbis_background_preview() {
+    render_moving_background_preview(200_000_000, 1365, "orbis-background-widescreen.png");
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews animated background screenshot"]
+fn render_magatia_background_preview() {
+    render_moving_background_preview(261_000_000, 1365, "magatia-background-widescreen.png");
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews elevator screenshots"]
+fn render_helios_tower_elevator_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let reactor_archive = NxArchive::open(Path::new(&data_dir).join("Reactor.nx")).unwrap();
+    let authored_reactor = archive
+        .root()
+        .resolve("Map/Map2/222020100.img/reactor/0")
+        .unwrap()
+        .unwrap();
+    let spawn = openstory_protocol::MapReactorSpawn {
+        object_id: 1,
+        reactor_id: string_property(&authored_reactor, "id")
+            .unwrap()
+            .parse()
+            .unwrap(),
+        state: 0,
+        x: integer_property(&authored_reactor, "x")
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        y: integer_property(&authored_reactor, "y")
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    };
+    let font = load_system_font().unwrap();
+    let mut assets = load_map_scene(&archive, None, 222_020_100, 0, None, &font, 1024.0).unwrap();
+    let mut draws = assets
+        .sprites
+        .iter()
+        .enumerate()
+        .map(|(index, sprite)| (index, sprite.rect))
+        .collect::<Vec<_>>();
+    let mut scene = MapSceneRuntime::new(assets.map_scene.take().unwrap(), &mut draws);
+
+    let mut reactor_sprites = Vec::new();
+    let reactor_art = append_reactor_animations(
+        &mut reactor_sprites,
+        &reactor_archive,
+        spawn.reactor_id,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let reactor_draws = reactor_sprites
+        .iter()
+        .enumerate()
+        .map(|(index, sprite)| (index, sprite.rect))
+        .collect::<Vec<_>>();
+    let reactor =
+        MapReactorRuntime::new(spawn, scene.footholds.as_ref(), reactor_art, &reactor_draws)
+            .unwrap();
+    let layer_end = scene.layer_insert_indices[usize::from(reactor.foothold_layer)];
+    scene.reactors.insert(spawn.object_id, reactor);
+
+    let camera_anchor = (
+        f64::from(512.0 - scene.camera_offset.0),
+        f64::from(GAMEPLAY_CAMERA_CENTER_Y - scene.camera_offset.1),
+    );
+    let sprites = map_preview_sprites(assets.sprites, draws, &scene);
+    let insert_at = sprites.partition_point(|(index, _)| *index < layer_end);
+    let mut sprites: Vec<_> = sprites.into_iter().map(|(_, sprite)| sprite).collect();
+    let mut previous_frame = None;
+    for state in [0, 1, 0] {
+        scene.set_reactor_state(spawn.object_id, state);
+        let reactor = &scene.reactors[&spawn.object_id];
+        assert_eq!(reactor.active_frames.is_some(), previous_frame.is_some());
+        let (_, transition_rect) = reactor.draw_sprites(camera_anchor).next().unwrap();
+        for _ in 0..4 {
+            scene.advance_reactors(32);
+        }
+        let reactor = &scene.reactors[&spawn.object_id];
+        assert!(reactor.active_frames.is_none());
+        let (index, rect) = reactor.draw_sprites(camera_anchor).next().unwrap();
+        assert_eq!(
+            (
+                rect.x - scene.camera_offset.0,
+                rect.y - scene.camera_offset.1
+            ),
+            (-281.0, 201.0)
+        );
+        assert_eq!((transition_rect.x, transition_rect.y), (rect.x, rect.y));
+        assert_ne!(previous_frame, Some(index));
+        previous_frame = Some(index);
+        let art = &reactor_sprites[index];
+        sprites.insert(
+            insert_at,
+            DecodedSprite {
+                texture_key: art.texture_key.clone(),
+                rect,
+                depth_order: art.depth_order,
+                texture_width: art.texture_width,
+                texture_height: art.texture_height,
+                pixels: Arc::clone(&art.pixels),
+            },
+        );
+        let filename = format!("helios-tower-elevator-state-{state}.png");
+        write_map_preview(&sprites, 1024, &filename);
+        sprites.remove(insert_at);
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews subway screenshot"]
+fn render_subway_background_preview() {
     let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
     let archive = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
     let font = load_system_font().unwrap();
-    let mut scene = load_map_scene(&archive, None, 101_000_100, 0, None, &font, 1024.0).unwrap();
-    for background in &scene.map_scene.as_ref().unwrap().map_backgrounds {
-        for sprite in &mut scene.sprites[background.sprites.clone()] {
-            sprite.rect = super::super::event_loop::map_background_draw_rect(
-                sprite.rect,
-                background.horizontal_tiled,
-                background.vertical_tiled,
-            );
+    for map_id in [600_010_003, 600_010_005] {
+        let assets = load_map_scene(&archive, None, map_id, 0, None, &font, 1024.0).unwrap();
+        let scene = assets.map_scene.unwrap();
+        let fill = &scene.map_backgrounds[0];
+        assert_eq!(
+            assets.sprites[fill.sprites.start].pixels.as_ref(),
+            &[0, 0, 0, 255]
+        );
+        assert!(!scene.world_draw_indices.contains(&fill.sprites.start));
+    }
+    render_moving_background_preview(600_010_003, 1024, "subway-background.png");
+}
+
+fn render_moving_background_preview(map_id: i32, width: u32, filename: &str) {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let font = load_system_font().unwrap();
+    let mut assets = load_map_scene(&archive, None, map_id, 0, None, &font, width as f32).unwrap();
+    let mut draws = assets
+        .sprites
+        .iter()
+        .enumerate()
+        .map(|(index, sprite)| (index, sprite.rect))
+        .collect::<Vec<_>>();
+    let mut scene = MapSceneRuntime::new(assets.map_scene.take().unwrap(), &mut draws);
+    for (dx, dy) in [(0.0, 0.0), (-0.5, 0.5), (913.75, -411.5), (-963.5, 448.25)] {
+        scene.advance_map_art_animations(32);
+        scene.advance_background_positions(dx, dy, 32, &mut draws);
+        for &index in &scene.world_draw_indices {
+            draws[index].1.x += dx;
+            draws[index].1.y += dy;
+        }
+        for frame in scene.map_backgrounds.iter().flat_map(|layer| &layer.frames) {
+            let tiles = &draws[frame.sprites.clone()];
+            let first = tiles[0].1;
+            let last = tiles[tiles.len() - 1].1;
+            if frame.repeat_x == Some(first.width) {
+                assert!(first.x <= 0.0 && last.x + last.width >= width as f32);
+                for (left, right) in tiles.iter().zip(tiles.iter().skip(frame.rows)) {
+                    assert_eq!(left.1.x + left.1.width, right.1.x);
+                }
+            }
+            if frame.repeat_y == Some(first.height) {
+                assert!(first.y <= 0.0 && last.y + last.height >= 768.0);
+                for column in tiles.chunks_exact(frame.rows) {
+                    for pair in column.windows(2) {
+                        assert_eq!(pair[0].1.y + pair[0].1.height, pair[1].1.y);
+                    }
+                }
+            }
         }
     }
-    let image = compose_scene(&scene.sprites, 1024, 768);
+    if map_id == 261_000_000 {
+        let mut gradients = scene.map_backgrounds.iter().filter(|background| {
+            assets.sprites[background.sprites.start]
+                .texture_key
+                .starts_with("Back/nightDesert.img/back/1:")
+        });
+        let gradient = gradients.next().unwrap();
+        assert!(gradients.next().is_none());
+        let cap = scene
+            .map_backgrounds
+            .iter()
+            .find(|background| {
+                assets.sprites[background.sprites.start]
+                    .texture_key
+                    .starts_with("Back/nightDesert.img/back/2:")
+            })
+            .unwrap();
+        let cap = draws[cap.sprites.start].1;
+        let gradient = draws[gradient.sprites.start].1;
+        assert!(cap.y <= 0.0 && cap.y + cap.height >= gradient.y);
+    }
+    let sprites = map_preview_sprites(assets.sprites, draws, &scene)
+        .into_iter()
+        .map(|(_, sprite)| sprite)
+        .collect::<Vec<_>>();
+    write_map_preview(&sprites, width, filename);
+}
+
+fn map_preview_sprites(
+    sprites: Vec<DecodedSprite>,
+    draws: Vec<(usize, SpriteRect)>,
+    scene: &MapSceneRuntime,
+) -> Vec<(usize, DecodedSprite)> {
+    sprites
+        .into_iter()
+        .zip(draws)
+        .filter_map(|(mut sprite, (index, rect))| {
+            if scene.portal_frame_indices.contains(&index)
+                || (scene.map_art_animation_draw_indices.contains(&index)
+                    && !scene.active_map_art_draw_indices.contains(&index))
+            {
+                return None;
+            }
+            sprite.rect = rect;
+            Some((index, sprite))
+        })
+        .collect()
+}
+
+fn write_map_preview(sprites: &[DecodedSprite], width: u32, filename: &str) {
+    let image = compose_scene(sprites, width, 768);
     let output = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/ui-previews/forest-background-101000100.png");
+        .join("../../target/ui-previews")
+        .join(filename);
     fs::create_dir_all(output.parent().unwrap()).unwrap();
-    write_png(&output, 1024, 768, &image).unwrap();
+    write_png(&output, width, 768, &image).unwrap();
 }
 
 #[test]

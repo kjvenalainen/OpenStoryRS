@@ -2,6 +2,18 @@ fn teleport_cast_blocked(skill_id: i32, scene: Option<&MapSceneRuntime>) -> bool
     is_teleport_skill(skill_id) && scene.is_some_and(|scene| scene.teleport_cooldown > 0)
 }
 
+fn player_skill_attack_type(
+    basic_type: openstory_protocol::AttackType,
+    weapon_type: i32,
+    skill_is_magic: Option<bool>,
+) -> openstory_protocol::AttackType {
+    if skill_is_magic.is_some_and(|magic| magic || matches!(weapon_type, 137 | 138)) {
+        openstory_protocol::AttackType::Magic
+    } else {
+        basic_type
+    }
+}
+
 fn skill_use_block_reason(
     skill: &SkillUiEntry,
     character: &openstory_protocol::CharacterInfo,

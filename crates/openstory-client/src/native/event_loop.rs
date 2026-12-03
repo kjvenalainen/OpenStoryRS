@@ -44,22 +44,8 @@ fn map_background_hidden_for_quality(
     })
 }
 
-pub(super) fn map_background_draw_rect(
-    mut rect: SpriteRect,
-    horizontal_tiled: bool,
-    vertical_tiled: bool,
-) -> SpriteRect {
-    if horizontal_tiled {
-        rect.x = rect.x.round();
-    }
-    if vertical_tiled {
-        rect.y = rect.y.round();
-    }
-    rect
-}
-
 #[cfg(test)]
-mod background_draw_tests {
+mod window_placement_tests {
     use super::*;
 
     #[test]
@@ -70,37 +56,6 @@ mod background_draw_tests {
         assert!(!window_position_visible((3000, 50), &monitors));
         assert!(!window_position_visible((0, 1430), &monitors));
         assert!(window_position_visible((3000, 50), &[]));
-    }
-
-    #[test]
-    fn tiled_backgrounds_share_edges_without_changing_their_size() {
-        let tile = SpriteRect {
-            x: 10.4,
-            y: 20.6,
-            width: 265.0,
-            height: 265.0,
-            blend_mode: BlendMode::Additive,
-        };
-        let first = map_background_draw_rect(tile, true, true);
-        let next = map_background_draw_rect(
-            SpriteRect {
-                x: tile.x + tile.width,
-                y: tile.y + tile.height,
-                ..tile
-            },
-            true,
-            true,
-        );
-        assert_eq!(
-            (first.x, first.y, first.width, first.height),
-            (10.0, 21.0, 265.0, 265.0)
-        );
-        assert_eq!(
-            (first.x + first.width, first.y + first.height),
-            (next.x, next.y)
-        );
-        let untiled = map_background_draw_rect(tile, false, false);
-        assert_eq!((untiled.x, untiled.y), (tile.x, tile.y));
     }
 }
 
@@ -1309,6 +1264,9 @@ impl ApplicationHandler for ClientApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32,
                 };
+                if amount == 0.0 || !amount.is_finite() {
+                    return;
+                }
                 let cursor = self
                     .cursor
                     .map(|cursor| self.dialog_window_input_cursor(cursor));
@@ -1342,6 +1300,21 @@ impl ApplicationHandler for ClientApp {
                     };
                     self.refresh_chat_texture();
                     return;
+                }
+                if self.npc_dialogue.is_some() {
+                    let hovered = self.cursor.and_then(|p| self.topmost_dialog_window_at(p));
+                    let target = hovered.or_else(|| self.focused_dialog_window());
+                    if target == Some(DialogWindow::NpcDialogue)
+                        && self.scroll_npc_dialogue_wheel(
+                            cursor.filter(|_| hovered.is_some()),
+                            if amount > 0.0 { -1 } else { 1 },
+                        )
+                    {
+                        if let Some(window) = self.window.as_ref() {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
                 }
                 if self.event_list_open
                     && self.cursor.is_some_and(|cursor| {
@@ -1536,54 +1509,7 @@ impl ApplicationHandler for ClientApp {
                     }
                     return;
                 }
-                let npc_dialogue_is_topmost = self.cursor.is_some_and(|cursor| {
-                    self.topmost_dialog_window_at(cursor) == Some(DialogWindow::NpcDialogue)
-                });
-                let scroll_npc_selection_scrollbar = npc_dialogue_is_topmost
-                    && cursor.is_some_and(|cursor| {
-                        self.scroll_npc_dialogue_selection_at(
-                            cursor,
-                            if amount > 0.0 { -1 } else { 1 },
-                        )
-                    });
-                if scroll_npc_selection_scrollbar {
-                    if let Some(window) = self.window.as_ref() {
-                        window.request_redraw();
-                    }
-                    return;
-                }
-                let scroll_npc_choices = npc_dialogue_is_topmost
-                    && self.npc_dialogue.as_ref().is_some_and(|dialogue| {
-                        let visible_choices = dialogue
-                            .buttons
-                            .iter()
-                            .filter(|button| matches!(button.action, NpcDialogueAction::Select(_)))
-                            .collect::<Vec<_>>();
-                        dialogue.state.message_type == 4
-                            && dialogue.selections.len() > visible_choices.len()
-                            && cursor.is_some_and(|cursor| {
-                                rect_contains(dialogue.panel, cursor)
-                                    && visible_choices
-                                        .iter()
-                                        .any(|button| rect_contains(button.rect, cursor))
-                            })
-                    });
-                if scroll_npc_choices {
-                    self.move_npc_dialogue_selection(if amount > 0.0 { -1 } else { 1 });
-                    if let Some(window) = self.window.as_ref() {
-                        window.request_redraw();
-                    }
-                } else if npc_dialogue_is_topmost
-                    && self.npc_dialogue.as_ref().is_some_and(|dialogue| {
-                        dialogue.text_max_scroll > 0
-                            && cursor.is_some_and(|cursor| rect_contains(dialogue.panel, cursor))
-                    })
-                {
-                    self.scroll_npc_dialogue_text(if amount > 0.0 { -1 } else { 1 });
-                    if let Some(window) = self.window.as_ref() {
-                        window.request_redraw();
-                    }
-                } else if self.npc_shop.is_some()
+                if self.npc_shop.is_some()
                     && self.cursor.is_some_and(|cursor| {
                         self.dialog_window_hit_test(DialogWindow::NpcShop, cursor)
                     })
@@ -3791,21 +3717,6 @@ impl ApplicationHandler for ClientApp {
                         continue;
                     }
                     if let Some(texture) = self.sprite_textures.get(*texture_index) {
-                        let background = self.map_scene.as_ref().and_then(|scene| {
-                            scene
-                                .map_backgrounds
-                                .iter()
-                                .find(|background| background.sprites.contains(&draw_index))
-                        });
-                        let (horizontal_tiled, vertical_tiled) = background
-                            .map(|background| {
-                                (background.horizontal_tiled, background.vertical_tiled)
-                            })
-                            .unwrap_or((false, false));
-                        // Adjacent tiles share a pixel-aligned edge without overlapping;
-                        // overlap would brighten translucent and additive backgrounds.
-                        let rect =
-                            map_background_draw_rect(*rect, horizontal_tiled, vertical_tiled);
                         draws.push(SpriteDraw {
                             texture,
                             x: rect.x,
@@ -5321,7 +5232,11 @@ impl ApplicationHandler for ClientApp {
                 if let (Some(texture), Some(cursor)) =
                     (self.skill_tooltip_texture.as_ref(), self.cursor)
                 {
-                    let position = skill_tooltip::position(cursor, self.skill_tooltip_height);
+                    let position = skill_tooltip::position(
+                        cursor,
+                        self.skill_tooltip_height,
+                        self.logical_width(),
+                    );
                     draws.push(SpriteDraw {
                         texture,
                         x: position.x,
@@ -5595,24 +5510,6 @@ impl ApplicationHandler for ClientApp {
         }
         let elapsed = now.saturating_duration_since(self.last_simulation_update);
         self.last_simulation_update = now;
-        let cash_shop_preview_changed = if let Some(shop) = self.cash_shop.as_mut() {
-            let look = self
-                .active_character
-                .as_ref()
-                .map(|character| &character.look);
-            cash_shop_ui::advance_preview_animation(
-                shop,
-                look,
-                &self.item_archive,
-                &self.character_archive,
-                elapsed,
-            )
-        } else {
-            false
-        };
-        if cash_shop_preview_changed {
-            self.refresh_cash_shop_texture();
-        }
         self.advance_avatar_megaphone(elapsed, now);
         self.advance_maple_tv_animations(elapsed);
         if self.map_loading_started_at.is_none() {

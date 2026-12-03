@@ -118,10 +118,8 @@ fn append_map_name_tag_sprite_scaled_with_style(
         return None;
     }
     let font_size = MAP_NAME_TAG_FONT_SIZE * scale;
-    let measured_width = measured_text_width(font, name, font_size)
-        .ceil()
-        .clamp(1.0, (MAP_NAME_TAG_MAX_WIDTH as f32 * scale - 16.0 * scale).max(1.0))
-        as usize;
+    let measured_width = measured_text_width(font, name, font_size).ceil().max(1.0);
+    let max_width = (MAP_NAME_TAG_MAX_WIDTH as f32 * scale).round().max(1.0) as i32;
 
     let style = style_override
         .and_then(|style| load_name_tag_style(ui_archive, style, kind))
@@ -132,63 +130,76 @@ fn append_map_name_tag_sprite_scaled_with_style(
                 .into_iter()
                 .find_map(|style| load_name_tag_style(ui_archive, style, kind))
         });
-    let (width, height, min_x, min_y, mut pixels, text_color, style_key, text_baseline) =
+    let mut shortened_name = None;
+    let (width, height, min_x, min_y, mut pixels, text_color, style_key, text_center_x) =
         if let Some(style) = style {
-            let half_text_width = measured_width as f32 / 2.0;
-            let name_center_x = 0.0_f32;
+            let w_width = (style.w.width as f32 * scale).round().max(1.0) as i32;
+            let e_width = (style.e.width as f32 * scale).round().max(1.0) as i32;
+            let w_origin = (style.w.origin_x as f32 * scale).round() as i32;
+            let e_origin = (style.e.origin_x as f32 * scale).round() as i32;
+            let max_text_width = (max_width - w_origin.max(0) - (e_width - e_origin).max(0)).max(1);
+            let text_width = if measured_width > max_text_width as f32 {
+                let fitted = ui_foundation::ellipsize(font, name, font_size, max_text_width as f32);
+                let width = measured_text_width(font, &fitted, font_size).ceil().max(1.0) as i32;
+                shortened_name = Some(fitted);
+                width
+            } else {
+                measured_width as i32
+            };
+
+            let text_left = -(text_width + 1) / 2;
+            let text_right = text_left + text_width;
+            let w_x = text_left - w_origin;
+            let e_x = text_right - e_origin;
+            // The stretched center spans the text and bridges the caps. Its NX
+            // x-origin belongs to the original bitmap, before it was stretched.
+            let c_x = text_left.min(w_x + w_width);
+            let c_right = text_right.max(e_x);
             let tag_y = 5.0_f32 * scale;
-            let w_x = name_center_x - half_text_width - style.w.origin_x as f32 * scale;
-            let c_x = name_center_x - half_text_width - style.c.origin_x as f32 * scale;
-            let e_x = name_center_x + half_text_width - style.e.origin_x as f32 * scale;
             let w_y = tag_y - style.w.origin_y as f32 * scale;
             let c_y = tag_y - style.c.origin_y as f32 * scale;
             let e_y = tag_y - style.e.origin_y as f32 * scale;
-            let min_x = w_x.min(c_x).min(e_x).floor() as i32;
+            let min_x = w_x.min(c_x).min(e_x);
+            let max_x = (w_x + w_width).max(c_right).max(e_x + e_width);
             let min_y = w_y.min(c_y).min(e_y).floor() as i32;
-            let max_x = (w_x + style.w.width as f32 * scale)
-                .max(c_x + measured_width as f32)
-                .max(e_x + style.e.width as f32 * scale)
-                .ceil() as i32;
             let max_y = (w_y + style.w.height as f32 * scale)
                 .max(c_y + style.c.height as f32 * scale)
                 .max(e_y + style.e.height as f32 * scale)
                 .ceil() as i32;
-            let max_width = (MAP_NAME_TAG_MAX_WIDTH as f32 * scale).round() as i32;
             let max_height = (40.0 * scale).round() as i32;
-            let width = (max_x - min_x).clamp(1, max_width.max(1)) as usize;
+            let width = (max_x - min_x).clamp(1, max_width) as usize;
             let height = (max_y - min_y).clamp(1, max_height.max(1)) as usize;
             let mut pixels = vec![0_u8; width * height * 4];
             blit_map_name_tag_bitmap(
                 &mut pixels,
                 width,
                 height,
-                &style.w,
-                w_x.floor() as i32 - min_x,
-                w_y.floor() as i32 - min_y,
-                (style.w.width as f32 * scale).round().max(1.0) as usize,
-                (style.w.height as f32 * scale).round().max(1.0) as usize,
-            );
-            blit_map_name_tag_bitmap(
-                &mut pixels,
-                width,
-                height,
                 &style.c,
-                c_x.floor() as i32 - min_x,
+                c_x - min_x,
                 c_y.floor() as i32 - min_y,
-                measured_width.max(1),
+                (c_right - c_x) as usize,
                 (style.c.height as f32 * scale).round().max(1.0) as usize,
             );
             blit_map_name_tag_bitmap(
                 &mut pixels,
                 width,
                 height,
+                &style.w,
+                w_x - min_x,
+                w_y.floor() as i32 - min_y,
+                w_width as usize,
+                (style.w.height as f32 * scale).round().max(1.0) as usize,
+            );
+            blit_map_name_tag_bitmap(
+                &mut pixels,
+                width,
+                height,
                 &style.e,
-                e_x.floor() as i32 - min_x,
+                e_x - min_x,
                 e_y.floor() as i32 - min_y,
-                (style.e.width as f32 * scale).round().max(1.0) as usize,
+                e_width as usize,
                 (style.e.height as f32 * scale).round().max(1.0) as usize,
             );
-            let text_baseline = map_name_tag_text_baseline(height, font_size);
             (
                 width,
                 height,
@@ -197,21 +208,22 @@ fn append_map_name_tag_sprite_scaled_with_style(
                 pixels,
                 style.color,
                 style.key,
-                text_baseline,
+                (text_left - min_x) as f32 + text_width as f32 / 2.0,
             )
         } else {
             let (r, g, b) = match kind {
                 MapNameTagKind::Character | MapNameTagKind::Pet => (255, 255, 255),
                 MapNameTagKind::Npc => (255, 255, 0),
             };
-            let width = (measured_width + (8.0 * scale).round() as usize)
-                .min((MAP_NAME_TAG_MAX_WIDTH as f32 * scale).round() as usize);
+            let measured_width = measured_width
+                .min(((MAP_NAME_TAG_MAX_WIDTH as f32 - 16.0) * scale).max(1.0))
+                as usize;
+            let width = (measured_width + (8.0 * scale).round() as usize).min(max_width as usize);
             let height = (22.0 * scale).round().max(1.0) as usize;
             let mut pixels = vec![0_u8; width * height * 4];
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.copy_from_slice(&[0, 0, 0, 150]);
             }
-            let baseline = map_name_tag_text_baseline(height, font_size);
             (
                 width,
                 height,
@@ -220,7 +232,7 @@ fn append_map_name_tag_sprite_scaled_with_style(
                 pixels,
                 (r, g, b, 255),
                 "default".to_owned(),
-                baseline,
+                width as f32 / 2.0,
             )
         };
 
@@ -229,10 +241,11 @@ fn append_map_name_tag_sprite_scaled_with_style(
         width,
         height,
         font,
-        name,
+        shortened_name.as_deref().unwrap_or(name),
         font_size,
         text_color,
-        text_baseline,
+        text_center_x,
+        map_name_tag_text_baseline(height, font_size),
     );
     let panel_y_offset = match kind {
         MapNameTagKind::Character | MapNameTagKind::Pet => CHARACTER_NAME_TAG_Y_OFFSET * scale,
@@ -408,10 +421,11 @@ fn draw_map_name_tag_text(
     text: &str,
     font_size: f32,
     color: (u8, u8, u8, u8),
+    center_x: f32,
     baseline: i32,
 ) {
     let text_width = measured_text_width(font, text, font_size);
-    let mut pen_x = ((canvas_width as f32 - text_width) / 2.0).max(0.0);
+    let mut pen_x = (center_x - text_width / 2.0).max(0.0);
     let mut previous = None;
     for character in text.chars() {
         if let Some(previous) = previous {
@@ -471,6 +485,53 @@ fn blend_map_name_tag_pixel(canvas: &mut [u8], target_index: usize, source: &[u8
             / output_alpha) as u8;
     }
     canvas[target_index + 3] = output_alpha as u8;
+}
+
+#[cfg(test)]
+mod map_name_tag_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn ornamental_name_tag_center_joins_both_caps() {
+        let data_dir = PathBuf::from(std::env::var_os("OPENSTORY_DATA_DIR").unwrap());
+        let ui = NxArchive::open(data_dir.join("UI.nx")).unwrap();
+        let characters = NxArchive::open(data_dir.join("Character.nx")).unwrap();
+        let font = load_system_font().unwrap();
+        let look = openstory_protocol::CharacterLook {
+            equips: vec![(-12, 1_112_109)],
+            ..Default::default()
+        };
+        let mut sprites = Vec::new();
+        let oversized_name = "M".repeat(64);
+        for name in ["MmmMapleHero", oversized_name.as_str()] {
+            for scale in [1.0, 1.25] {
+                let index = append_map_name_tag_sprite_scaled(
+                    &mut sprites,
+                    &font,
+                    &ui,
+                    Some(&characters),
+                    Some(&look),
+                    name,
+                    512.0,
+                    100.0,
+                    MapNameTagKind::Character,
+                    scale,
+                )
+                .unwrap();
+                let tag = &sprites[index];
+                assert!(tag.texture_key.starts_with("map-name-tag:styled:11:"));
+                let width = tag.texture_width as usize;
+                assert!(width <= (MAP_NAME_TAG_MAX_WIDTH as f32 * scale).round() as usize);
+                assert!(
+                    tag.pixels
+                        .chunks_exact(width * 4)
+                        .any(|row| row.chunks_exact(4).all(|pixel| pixel[3] != 0)),
+                    "Scoreboard name tag has a gap at scale {scale} for {name}"
+                );
+            }
+        }
+    }
 }
 
 fn append_map_name_tag_draws<'a>(

@@ -1009,6 +1009,8 @@ impl ClientApp {
                 minimap::Presentation::Normal => minimap::Presentation::Expanded,
                 minimap::Presentation::Expanded => minimap::Presentation::Collapsed,
             };
+            let presentation = scene.minimap_presentation;
+            self.remember_minimap_presentation(presentation);
             self.refresh_minimap_texture();
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
@@ -1030,9 +1032,20 @@ impl ClientApp {
                 (minimap::Presentation::Normal, false) => minimap::Presentation::Collapsed,
                 (presentation, _) => presentation,
             };
+            let presentation = scene.minimap_presentation;
+            self.remember_minimap_presentation(presentation);
             self.refresh_minimap_texture();
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
+            }
+        }
+    }
+
+    fn remember_minimap_presentation(&mut self, presentation: minimap::Presentation) {
+        if self.minimap_presentation != presentation {
+            self.minimap_presentation = presentation;
+            if let Err(error) = settings::save_minimap_presentation(presentation) {
+                eprintln!("OpenStoryRS: could not save minimap size: {error}");
             }
         }
     }
