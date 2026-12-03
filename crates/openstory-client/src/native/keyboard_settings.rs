@@ -142,9 +142,10 @@ pub(super) fn tray_entries(
         .iter()
         .enumerate()
         .filter(|(_, action)| {
-            !bindings
-                .iter()
-                .any(|binding| binding.kind == action.kind && binding.action == action.action)
+            !matches!(action.kind, 2 | 3)
+                && !bindings
+                    .iter()
+                    .any(|binding| binding.kind == action.kind && binding.action == action.action)
         })
         .collect::<Vec<_>>();
     let mut occupied = HashSet::new();
@@ -159,6 +160,12 @@ pub(super) fn tray_entries(
             overflow.push(index);
         }
     }
+    // A bound setting's slot stays empty instead of taking an overflow action.
+    occupied.extend(
+        actions
+            .iter()
+            .filter_map(|action| preferred_cell(action.kind, action.action)),
+    );
     let mut next = 0;
     for index in overflow {
         while occupied.contains(&next) {
@@ -1067,6 +1074,41 @@ mod tests {
         );
         assert_eq!(
             tray_action_at(TRAY.x + 33.0, TRAY.y, 0, &actions, &bindings),
+            None
+        );
+    }
+
+    #[test]
+    fn tray_excludes_inventory_items_and_leaves_bound_settings_cells_empty() {
+        let actions = [
+            (4, 16),
+            (4, 11),
+            (2, 2_000_000),
+            (3, 5_000_000),
+            (1, 2_101_001),
+            (8, 0),
+        ]
+        .map(|(kind, action)| KeyConfigAction {
+            label: String::new(),
+            kind,
+            action,
+            assignable: true,
+        });
+        let bindings = [KeyBinding {
+            kind: 4,
+            action: 16,
+        }];
+
+        assert_eq!(tray_entries(&actions, &bindings), [(1, 2), (4, 0), (5, 3)]);
+        let bound_cell = TRAY.cell(1);
+        assert_eq!(
+            tray_action_at(
+                bound_cell.x + 1.0,
+                bound_cell.y + 1.0,
+                0,
+                &actions,
+                &bindings
+            ),
             None
         );
     }

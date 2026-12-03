@@ -51,6 +51,7 @@ impl ClientApp {
             &self.worlds,
             self.selected_world,
             self.selected_channel,
+            &mut self.login_backdrops,
         );
         match scene.and_then(|scene| self.replace_scene(scene)) {
             Ok(()) => {}
@@ -59,7 +60,11 @@ impl ClientApp {
     }
 
     pub(super) fn return_to_login(&mut self) {
-        let scene = load_login_scene(&self.map_archive, &self.legacy_ui_archive);
+        let scene = load_login_scene(
+            &self.map_archive,
+            &self.legacy_ui_archive,
+            &mut self.login_backdrops,
+        );
         match scene.and_then(|scene| self.replace_scene(scene)) {
             Ok(()) => {
                 self.character_list = None;
@@ -367,6 +372,7 @@ impl ClientApp {
             self.selected_world
                 .and_then(|id| self.worlds.iter().find(|world| world.id == id))
                 .map(|world| (world.name.as_str(), self.selected_channel)),
+            &mut self.login_backdrops,
         );
         match scene.and_then(|scene| self.replace_scene(scene)) {
             Ok(()) => self.show_login_fields = false,
@@ -677,6 +683,7 @@ impl ClientApp {
             self.character_selection_status.as_deref(),
             &self.font,
             self.character_action_focus,
+            &mut self.login_backdrops,
         );
         match scene.and_then(|scene| self.replace_scene(scene)) {
             Ok(()) => {}

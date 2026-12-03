@@ -5,6 +5,7 @@
 //! frame art, portals, and caller-provided actor markers into a compact panel.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use fontdue::Font;
 use openstory_assets::{Bitmap, NodeValue, NxArchive, NxNode};
@@ -25,6 +26,14 @@ const MAP_LABEL_OUTLINE: [u8; 3] = [20, 24, 32];
 const EXPANDED_LABEL_X: f32 = 48.0;
 const EXPANDED_LABEL_RIGHT_INSET: f32 = 10.0;
 const NPC_TOOLTIP_SIZE: f32 = 12.0;
+const NPC_PIN_SCALE: f32 = 0.75;
+const SEARCH_WIDTH: f32 = 142.0;
+const SEARCH_TOP: f32 = 29.0;
+const SEARCH_HEIGHT: f32 = 20.0;
+const SEARCH_LIST_TOP: f32 = 51.0;
+const SEARCH_ROW_HEIGHT: f32 = 18.0;
+const SEARCH_VISIBLE_ROWS: usize = 5;
+const SEARCH_TEXT_SIZE: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum MarkerKind {
@@ -53,6 +62,7 @@ pub(super) struct Marker<'a> {
     pub y: f32,
     pub facing_left: bool,
     pub name: Option<&'a str>,
+    pub npc_object_id: Option<i32>,
     /// Optional caller-owned actor frame. When present, the legacy minimap actor
     /// scale is applied; otherwise a small `MapHelper.img/minimap` icon is used.
     pub sprite: Option<MarkerSprite<'a>>,
@@ -101,6 +111,197 @@ pub(super) struct Panel {
     pub pixels: Vec<u8>,
     pub hit_regions: Vec<HitRegion>,
     pub npc_hit_regions: Vec<NpcHitRegion>,
+    pub search: Option<SearchLayout>,
+}
+
+#[derive(Default)]
+pub(super) struct NpcSearch {
+    pub focused: bool,
+    pub layout: Option<SearchLayout>,
+    pub key_text_for_ime_dedup: Option<String>,
+    query: String,
+    first_result: usize,
+    active_result: usize,
+    selected: Option<NpcSelection>,
+}
+
+#[derive(Clone, Copy)]
+struct NpcSelection {
+    map_id: i32,
+    object_id: Option<i32>,
+    x: f32,
+    y: f32,
+    since: Instant,
+}
+
+pub(super) struct SearchLayout {
+    pub input: HitRect,
+    pub clear: Option<HitRect>,
+    pub list: Option<HitRect>,
+    pub results: Vec<(HitRect, i32)>,
+    first_result: usize,
+    total_results: usize,
+}
+
+impl NpcSearch {
+    pub fn blur(&mut self) -> bool {
+        self.key_text_for_ime_dedup = None;
+        std::mem::take(&mut self.focused)
+    }
+
+    pub fn clear(&mut self) {
+        self.query.clear();
+        self.selected = None;
+        self.reset_results();
+    }
+
+    pub fn edit(&mut self, text: &str) {
+        let remaining = MAX_MAP_LABEL_CHARS.saturating_sub(self.query.chars().count());
+        self.query
+            .extend(text.chars().filter(|c| !c.is_control()).take(remaining));
+        self.reset_results();
+    }
+
+    pub fn backspace(&mut self) {
+        self.query.pop();
+        self.reset_results();
+    }
+
+    fn reset_results(&mut self) {
+        self.first_result = 0;
+        self.active_result = 0;
+    }
+
+    fn matching_npcs<'a>(&self, markers: &[Marker<'a>]) -> Vec<(i32, &'a str)> {
+        if !self.focused {
+            return Vec::new();
+        }
+        let query = self.query.trim().to_lowercase();
+        let mut matches: Vec<_> = markers
+            .iter()
+            .filter(|marker| marker.kind == MarkerKind::Npc)
+            .filter_map(|marker| {
+                let object_id = marker.npc_object_id?;
+                let name = marker.name?.trim();
+                let key = name.to_lowercase();
+                (!name.is_empty() && key.contains(&query))
+                    .then(|| (!key.starts_with(&query), key, object_id, name))
+            })
+            .collect();
+        matches.sort_unstable();
+        matches
+            .into_iter()
+            .map(|(_, _, object_id, name)| (object_id, name))
+            .collect()
+    }
+
+    pub fn select(&mut self, map_id: i32, object_id: i32, x: f32, y: f32, now: Instant) {
+        self.reset_results();
+        self.selected = Some(NpcSelection {
+            map_id,
+            object_id: Some(object_id),
+            x,
+            y,
+            since: now,
+        });
+        self.blur();
+    }
+
+    pub fn update_selected_position(&mut self, map_id: i32, object_id: i32, x: f32, y: f32) {
+        if let Some(selection) = self.selected.as_mut()
+            && selection.map_id == map_id
+            && selection.object_id == Some(object_id)
+            && x.is_finite()
+            && y.is_finite()
+        {
+            selection.x = x;
+            selection.y = y;
+        }
+    }
+
+    pub fn selected_object_id(&self, map_id: i32) -> Option<i32> {
+        self.selected
+            .filter(|selection| selection.map_id == map_id)
+            .and_then(|selection| selection.object_id)
+    }
+
+    pub fn scene_replaced(&mut self) {
+        self.blur();
+        self.layout = None;
+        if let Some(selection) = self.selected.as_mut() {
+            selection.object_id = None;
+        }
+    }
+
+    fn selected_position(
+        &self,
+        map_id: i32,
+        markers: &[Marker<'_>],
+    ) -> Option<(f32, f32, Instant)> {
+        let selection = self
+            .selected
+            .filter(|selection| selection.map_id == map_id)?;
+        let marker = markers.iter().find(|marker| {
+            marker.kind == MarkerKind::Npc
+                && selection.object_id.is_some()
+                && marker.npc_object_id == selection.object_id
+                && marker.x.is_finite()
+                && marker.y.is_finite()
+        });
+        Some(
+            marker.map_or((selection.x, selection.y, selection.since), |marker| {
+                (marker.x, marker.y, selection.since)
+            }),
+        )
+    }
+
+    pub fn active_object_id(&self) -> Option<i32> {
+        let layout = self.layout.as_ref()?;
+        let last = layout.results.len().checked_sub(1)?;
+        let row = self.active_result.saturating_sub(layout.first_result);
+        Some(layout.results[row.min(last)].1)
+    }
+
+    pub fn move_result(&mut self, direction: isize) {
+        let Some(layout) = self
+            .layout
+            .as_ref()
+            .filter(|layout| !layout.results.is_empty())
+        else {
+            return;
+        };
+        let visible = layout.results.len();
+        let first = layout.first_result;
+        let active = self.active_result.clamp(first, first + visible - 1);
+        self.active_result = active
+            .saturating_add_signed(direction)
+            .min(layout.total_results - 1);
+        self.first_result = first.clamp(
+            (self.active_result + 1).saturating_sub(visible),
+            self.active_result,
+        );
+    }
+
+    pub fn scroll(&mut self, x: f32, y: f32, direction: isize) -> bool {
+        let Some(layout) = self
+            .layout
+            .as_ref()
+            .filter(|layout| layout.list.is_some_and(|list| list.contains(x, y)))
+        else {
+            return false;
+        };
+        let visible = layout.results.len();
+        if visible > 0 {
+            self.first_result = layout
+                .first_result
+                .saturating_add_signed(direction)
+                .min(layout.total_results - visible);
+            self.active_result = self
+                .active_result
+                .clamp(self.first_result, self.first_result + visible - 1);
+        }
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +352,7 @@ pub(super) struct MiniMapData {
     portals: Vec<MapPortal>,
     marker_icons: Vec<(MarkerKind, SpriteImage)>,
     portal_icon: SpriteImage,
+    npc_selection_pin: Option<SpriteImage>,
 }
 
 #[derive(Clone)]
@@ -245,6 +447,7 @@ impl MiniMapData {
                 portals: Vec::new(),
                 marker_icons: Vec::new(),
                 portal_icon: empty_image,
+                npc_selection_pin: None,
             }));
         };
         let _width = integer_child(&mini_map, "width")
@@ -305,6 +508,12 @@ impl MiniMapData {
             "MapHelper.img/minimap/portal",
             MAX_UI_BITMAP_SIDE,
         )?;
+        let npc_selection_pin = required(&map_archive.root(), super::world_map::MAP_HELPER_PATH)
+            .ok()
+            .and_then(|helper| super::world_map::position_pin_frame(&helper))
+            .and_then(|pin| {
+                sprite_image(map_archive, &pin, "worldMap/curPos", MAX_UI_BITMAP_SIDE).ok()
+            });
         let map_mark = string_child(&info, "mapMark")
             .map(|name| {
                 map_archive
@@ -335,6 +544,7 @@ impl MiniMapData {
             portals,
             marker_icons,
             portal_icon,
+            npc_selection_pin,
         }))
     }
 
@@ -377,6 +587,8 @@ pub(super) fn render(
     presentation: Presentation,
     world_viewport: Option<WorldViewport>,
     markers: &[Marker<'_>],
+    search: &NpcSearch,
+    now: Instant,
     font: &Font,
 ) -> Result<Panel, String> {
     if !viewport.width.is_finite()
@@ -444,6 +656,7 @@ pub(super) fn render(
     let y = DEFAULT_Y.min((viewport.height - 8.0).max(0.0));
     let mut hit_regions = Vec::new();
     let mut npc_hit_regions = Vec::new();
+    let mut search_layout = None;
     let (panel_width, panel_height, pixels) = match presentation {
         Presentation::Collapsed => {
             let collapsed_name_width = measure_text(label_font, &label, 11.0);
@@ -516,19 +729,28 @@ pub(super) fn render(
                 .max(0.1);
             let zoomed_width = (map_width * zoom).ceil().max(1.0);
             let zoomed_height = (map_height * zoom).ceil().max(1.0);
-            // The map mark uses the first 48 pixels; keep a 10-pixel frame
-            // inset after the longest expanded label.
+            let search_width = SEARCH_WIDTH.min((viewport.width - 118.0).max(54.0));
             let text_width = if expanded {
-                name_width + EXPANDED_LABEL_X + EXPANDED_LABEL_RIGHT_INSET
+                name_width + EXPANDED_LABEL_X + EXPANDED_LABEL_RIGHT_INSET + search_width + 8.0
             } else {
                 0.0
             };
             let width = (zoomed_width + 20.0)
                 .max(text_width)
                 .max(178.0)
+                .ceil()
                 .min(viewport.width - x)
-                .max(1.0);
+                .floor();
+            let search_rows = (((viewport.height - y - SEARCH_LIST_TOP - 16.0) / SEARCH_ROW_HEIGHT)
+                as usize)
+                .clamp(1, SEARCH_VISIBLE_ROWS);
+            let search_height = if expanded && search.focused {
+                SEARCH_LIST_TOP + search_rows as f32 * SEARCH_ROW_HEIGHT + 16.0
+            } else {
+                0.0
+            };
             let height = (zoomed_height + canvas_y + 14.0)
+                .max(search_height)
                 .min(viewport.height - y)
                 .max(1.0);
             let mut canvas = Canvas::new(width as u32, height as u32)?;
@@ -611,15 +833,32 @@ pub(super) fn render(
                     false,
                 );
             }
+            let selected = search.selected_position(data.map_id, markers);
+            let selected_dot = selected.map(|(world_x, world_y, since)| {
+                let (map_x, map_y) = data.project(world_x, world_y, zoom);
+                (
+                    (width - zoomed_width) * 0.5 + map_x.clamp(0.0, zoomed_width - 1.0),
+                    canvas_y + map_y.clamp(0.0, zoomed_height - 1.0),
+                    since,
+                )
+            });
             for marker in markers {
                 if !marker.x.is_finite() || !marker.y.is_finite() {
                     continue;
                 }
                 let (map_x, map_y) = data.project(marker.x, marker.y, zoom);
+                let npc_name = marker.name.map(str::trim).filter(|name| !name.is_empty());
+                let is_selected = search.selected.is_some_and(|selection| {
+                    selection.map_id == data.map_id
+                        && selection.object_id.is_some()
+                        && marker.kind == MarkerKind::Npc
+                        && marker.npc_object_id == selection.object_id
+                });
+                let map_left = (width - zoomed_width) * 0.5;
                 if map_x < 0.0 || map_y < 0.0 || map_x >= zoomed_width || map_y >= zoomed_height {
                     continue;
                 }
-                let anchor_x = (width - zoomed_width) * 0.5 + map_x;
+                let anchor_x = map_left + map_x;
                 let anchor_y = canvas_y + map_y;
                 if let Some(sprite) = marker.sprite {
                     validate_marker_sprite(sprite)?;
@@ -642,17 +881,18 @@ pub(super) fn render(
                     let icon = data.icon(marker.kind);
                     let icon_x = anchor_x - icon.width as f32 * 0.5;
                     let icon_y = anchor_y - icon.height as f32;
-                    canvas.draw_image(
-                        icon,
-                        icon_x,
-                        icon_y,
-                        icon.width as f32,
-                        icon.height as f32,
-                        false,
-                    );
+                    if !is_selected {
+                        canvas.draw_image(
+                            icon,
+                            icon_x,
+                            icon_y,
+                            icon.width as f32,
+                            icon.height as f32,
+                            false,
+                        );
+                    }
                     if marker.kind == MarkerKind::Npc
-                        && let Some(name) =
-                            marker.name.map(str::trim).filter(|name| !name.is_empty())
+                        && let Some(name) = npc_name
                     {
                         let padding = 2.0;
                         npc_hit_regions.push(NpcHitRegion {
@@ -667,7 +907,31 @@ pub(super) fn render(
                     }
                 }
             }
+            if let Some((anchor_x, anchor_y, since)) = selected_dot {
+                let bright = (now.saturating_duration_since(since).as_millis() / 400) % 2 == 0;
+                draw_selected_npc(
+                    &mut canvas,
+                    anchor_x,
+                    anchor_y,
+                    bright,
+                    data.npc_selection_pin.as_ref(),
+                );
+            }
             if expanded {
+                let search_left = width - EXPANDED_LABEL_RIGHT_INSET - search_width;
+                let label_width = (search_left - EXPANDED_LABEL_X - 8.0).max(1.0);
+                let label = super::ui_foundation::ellipsize(
+                    label_font,
+                    &label,
+                    MAP_LABEL_SIZE,
+                    label_width,
+                );
+                let street_label = super::ui_foundation::ellipsize(
+                    label_font,
+                    &street_label,
+                    MAP_LABEL_SIZE,
+                    label_width,
+                );
                 canvas.draw_text_outlined(
                     label_font,
                     &label,
@@ -676,7 +940,7 @@ pub(super) fn render(
                     MAP_LABEL_SIZE,
                     [255, 255, 255],
                     MAP_LABEL_OUTLINE,
-                    width - EXPANDED_LABEL_X - EXPANDED_LABEL_RIGHT_INSET,
+                    label_width,
                 );
                 canvas.draw_text_outlined(
                     label_font,
@@ -686,8 +950,22 @@ pub(super) fn render(
                     MAP_LABEL_SIZE,
                     [255, 255, 255],
                     MAP_LABEL_OUTLINE,
-                    width - EXPANDED_LABEL_X - EXPANDED_LABEL_RIGHT_INSET,
+                    label_width,
                 );
+                let input = HitRect {
+                    x: x + search_left,
+                    y: y + SEARCH_TOP,
+                    width: search_width,
+                    height: SEARCH_HEIGHT,
+                };
+                search_layout = Some(draw_npc_search(
+                    &mut canvas,
+                    font,
+                    input,
+                    search,
+                    &search.matching_npcs(markers),
+                    search_rows,
+                ));
             }
             draw_header_buttons(
                 &mut canvas,
@@ -713,7 +991,226 @@ pub(super) fn render(
         pixels,
         hit_regions,
         npc_hit_regions,
+        search: search_layout,
     })
+}
+
+fn draw_selected_npc(canvas: &mut Canvas, x: f32, y: f32, bright: bool, pin: Option<&SpriteImage>) {
+    if let Some(pin) = pin {
+        canvas.draw_image(
+            pin,
+            (x - pin.origin_x * NPC_PIN_SCALE).round(),
+            (y - pin.origin_y * NPC_PIN_SCALE).round(),
+            (pin.width as f32 * NPC_PIN_SCALE).round(),
+            (pin.height as f32 * NPC_PIN_SCALE).round(),
+            false,
+        );
+    }
+    let x = x.round();
+    let y = y.round() - 3.0;
+    let (rim, center) = if bright {
+        ([239, 227, 255, 255], [151, 49, 255, 255])
+    } else {
+        ([113, 69, 150, 255], [117, 45, 181, 255])
+    };
+    canvas.fill_rect(x - 4.0, y - 4.0, 9.0, 9.0, [46, 20, 57, 255]);
+    canvas.fill_rect(x - 3.0, y - 3.0, 7.0, 7.0, rim);
+    canvas.fill_rect(x - 2.0, y - 2.0, 5.0, 5.0, center);
+}
+
+fn draw_npc_search(
+    canvas: &mut Canvas,
+    font: &Font,
+    input: HitRect,
+    search: &NpcSearch,
+    matches: &[(i32, &str)],
+    visible_rows: usize,
+) -> SearchLayout {
+    const BORDER: [u8; 4] = [90, 80, 71, 255];
+    const SURFACE: [u8; 4] = [244, 246, 247, 255];
+    const TEXT: [u8; 3] = [30, 24, 18];
+    const MUTED: [u8; 3] = [118, 105, 88];
+
+    let x = input.x;
+    let y = input.y;
+    let width = input.width;
+    let height = input.height;
+    let has_clear = !search.query.is_empty() || search.selected.is_some();
+    let clear = has_clear.then_some(HitRect {
+        x: x + width - 17.0,
+        y: y + 1.0,
+        width: 16.0,
+        height: height - 2.0,
+    });
+    let border = if search.focused {
+        [136, 101, 62, 255]
+    } else {
+        BORDER
+    };
+    canvas.fill_rect(x, y, width, height, border);
+    canvas.fill_rect(x + 1.0, y + 1.0, width - 2.0, height - 2.0, SURFACE);
+
+    let text_width = width - if has_clear { 23.0 } else { 10.0 };
+    let text_top = y + 3.0;
+    if search.focused && !search.query.is_empty() {
+        let query = search
+            .query
+            .char_indices()
+            .map(|(start, _)| &search.query[start..])
+            .find(|tail| measure_text(font, tail, SEARCH_TEXT_SIZE) <= text_width)
+            .unwrap_or_default();
+        canvas.draw_text(
+            font,
+            query,
+            x + 4.0,
+            text_top,
+            SEARCH_TEXT_SIZE,
+            TEXT,
+            text_width,
+        );
+        let caret_x = x + 4.0 + measure_text(font, query, SEARCH_TEXT_SIZE).ceil();
+        canvas.fill_rect(caret_x, y + 4.0, 1.0, 12.0, BORDER);
+    } else {
+        let (label, color) = if search.query.is_empty() {
+            ("Search NPCs", MUTED)
+        } else {
+            (search.query.as_str(), TEXT)
+        };
+        let label = super::ui_foundation::ellipsize(font, label, SEARCH_TEXT_SIZE, text_width);
+        canvas.draw_text(
+            font,
+            &label,
+            x + 4.0,
+            text_top,
+            SEARCH_TEXT_SIZE,
+            color,
+            text_width,
+        );
+        if search.focused {
+            canvas.fill_rect(x + 3.0, y + 4.0, 1.0, 12.0, BORDER);
+        }
+    }
+    if let Some(clear) = clear {
+        canvas.draw_text(
+            font,
+            "×",
+            clear.x + 4.0,
+            text_top,
+            SEARCH_TEXT_SIZE,
+            MUTED,
+            12.0,
+        );
+    }
+
+    let mut layout = SearchLayout {
+        input,
+        clear,
+        list: None,
+        results: Vec::new(),
+        first_result: search
+            .first_result
+            .min(matches.len().saturating_sub(visible_rows)),
+        total_results: matches.len(),
+    };
+    if !search.focused {
+        return layout;
+    }
+    let list_top = y + SEARCH_LIST_TOP - SEARCH_TOP;
+    let count = matches.len().min(visible_rows);
+    let list_height = count.max(1) as f32 * SEARCH_ROW_HEIGHT + 2.0;
+    layout.list = Some(HitRect {
+        x,
+        y: list_top,
+        width,
+        height: list_height,
+    });
+    canvas.fill_rect(x, list_top, width, list_height, BORDER);
+    canvas.fill_rect(
+        x + 1.0,
+        list_top + 1.0,
+        width - 2.0,
+        list_height - 2.0,
+        SURFACE,
+    );
+    if matches.is_empty() {
+        let message = if search.query.trim().is_empty() {
+            "No NPCs here"
+        } else {
+            "No NPCs found"
+        };
+        let message =
+            super::ui_foundation::ellipsize(font, message, SEARCH_TEXT_SIZE, width - 10.0);
+        canvas.draw_text(
+            font,
+            &message,
+            x + 5.0,
+            list_top + 3.0,
+            SEARCH_TEXT_SIZE,
+            MUTED,
+            width - 10.0,
+        );
+        return layout;
+    }
+
+    let scrollable = matches.len() > count;
+    let row_width = width - if scrollable { 6.0 } else { 2.0 };
+    let first = layout.first_result;
+    let active = search.active_result.clamp(first, first + count - 1);
+    for (row, &(object_id, name)) in matches[first..first + count].iter().enumerate() {
+        let row_y = list_top + 1.0 + row as f32 * SEARCH_ROW_HEIGHT;
+        if first + row == active {
+            canvas.fill_rect(
+                x + 1.0,
+                row_y,
+                row_width,
+                SEARCH_ROW_HEIGHT,
+                [228, 215, 196, 255],
+            );
+        }
+        let available = row_width - 9.0;
+        let label = super::ui_foundation::ellipsize(font, name, SEARCH_TEXT_SIZE, available);
+        canvas.draw_text(
+            font,
+            &label,
+            x + 5.0,
+            row_y + 2.0,
+            SEARCH_TEXT_SIZE,
+            TEXT,
+            available,
+        );
+        layout.results.push((
+            HitRect {
+                x: x + 1.0,
+                y: row_y,
+                width: row_width,
+                height: SEARCH_ROW_HEIGHT,
+            },
+            object_id,
+        ));
+    }
+    if scrollable {
+        let track_x = x + width - 5.0;
+        let track_height = list_height - 2.0;
+        let thumb = (track_height * count as f32 / matches.len() as f32)
+            .round()
+            .max(8.0);
+        let offset = (track_height - thumb) * first as f32 / (matches.len() - count) as f32;
+        canvas.fill_rect(
+            track_x,
+            list_top + 1.0,
+            4.0,
+            track_height,
+            [229, 230, 231, 255],
+        );
+        canvas.fill_rect(
+            track_x,
+            list_top + 1.0 + offset.round(),
+            4.0,
+            thumb,
+            [170, 155, 138, 255],
+        );
+    }
+    layout
 }
 
 pub(super) fn render_npc_tooltip(name: &str, font: &Font) -> Result<Tooltip, String> {
@@ -1342,4 +1839,122 @@ fn blend_bgra(destination: &mut [u8], source: &[u8]) {
         };
     }
     destination[3] = output_alpha.min(255) as u8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_pin_survives_blur_scene_replacement_and_missing_npc() {
+        let now = Instant::now();
+        let mut search = NpcSearch::default();
+        search.edit("guide");
+        search.select(100, 12, 10.0, 20.0, now);
+        search.focused = true;
+        search.blur();
+        search.update_selected_position(100, 12, 15.0, 25.0);
+        assert_eq!(search.selected_position(100, &[]), Some((15.0, 25.0, now)));
+        assert_eq!(search.selected_position(200, &[]), None);
+        search.scene_replaced();
+        let reused_id = Marker {
+            kind: MarkerKind::Npc,
+            x: 999.0,
+            y: 999.0,
+            facing_left: false,
+            name: Some("Other NPC"),
+            npc_object_id: Some(12),
+            sprite: None,
+        };
+        assert_eq!(
+            search.selected_position(100, &[reused_id]),
+            Some((15.0, 25.0, now))
+        );
+        search.clear();
+        assert_eq!(search.selected_position(100, &[]), None);
+    }
+
+    #[test]
+    fn npc_search_selects_one_object_when_names_are_shared() {
+        let npc = Marker {
+            kind: MarkerKind::Npc,
+            x: 0.0,
+            y: 0.0,
+            facing_left: false,
+            name: Some("Maple Guide"),
+            npc_object_id: Some(12),
+            sprite: None,
+        };
+        let markers = [
+            npc,
+            Marker {
+                npc_object_id: Some(9),
+                ..npc
+            },
+            Marker {
+                name: Some("The Maple Guide"),
+                npc_object_id: Some(1),
+                ..npc
+            },
+            Marker {
+                name: Some("Storekeeper"),
+                npc_object_id: Some(2),
+                ..npc
+            },
+            Marker {
+                kind: MarkerKind::Mob,
+                npc_object_id: Some(3),
+                ..npc
+            },
+        ];
+        let mut search = NpcSearch {
+            focused: true,
+            ..NpcSearch::default()
+        };
+        search.edit(" mApLe ");
+        let matches = search.matching_npcs(&markers);
+        assert_eq!(
+            matches,
+            [
+                (9, "Maple Guide"),
+                (12, "Maple Guide"),
+                (1, "The Maple Guide")
+            ]
+        );
+
+        let font = Font::from_bytes(
+            include_bytes!("../../assets/fonts/Roboto-Regular.ttf").as_slice(),
+            fontdue::FontSettings::default(),
+        )
+        .unwrap();
+        let mut canvas = Canvas::new(200, 150).unwrap();
+        let input = HitRect {
+            x: 20.0,
+            y: SEARCH_TOP,
+            width: SEARCH_WIDTH,
+            height: SEARCH_HEIGHT,
+        };
+        search.layout = Some(draw_npc_search(
+            &mut canvas,
+            &font,
+            input,
+            &search,
+            &matches,
+            2,
+        ));
+        search.move_result(1);
+        search.select(
+            100,
+            search.active_object_id().unwrap(),
+            0.0,
+            0.0,
+            Instant::now(),
+        );
+        assert_eq!(search.selected.unwrap().object_id, Some(12));
+        assert_eq!(search.query, " mApLe ");
+        assert!(!search.focused);
+        search.clear();
+        assert!(search.selected.is_none());
+        assert!(search.query.is_empty());
+    }
 }

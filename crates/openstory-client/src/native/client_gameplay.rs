@@ -778,29 +778,31 @@ impl ClientApp {
             self.minimap_ui_assets = Some(loaded);
         }
         let Some(Ok(ui_assets)) = self.minimap_ui_assets.as_ref() else {
-            self.minimap_texture = None;
-            self.minimap_bounds = None;
-            self.minimap_hit_regions.clear();
-            self.minimap_npc_hit_regions.clear();
-            self.update_minimap_hover(None);
+            self.clear_minimap_texture();
             return;
         };
         let Some(scene) = self.map_scene.as_ref() else {
-            self.minimap_texture = None;
-            self.minimap_bounds = None;
-            self.minimap_hit_regions.clear();
-            self.minimap_npc_hit_regions.clear();
-            self.update_minimap_hover(None);
+            self.clear_minimap_texture();
             return;
         };
         let Some(data) = scene.minimap.as_ref().filter(|data| !data.hidden) else {
-            self.minimap_texture = None;
-            self.minimap_bounds = None;
-            self.minimap_hit_regions.clear();
-            self.minimap_npc_hit_regions.clear();
-            self.update_minimap_hover(None);
+            self.clear_minimap_texture();
             return;
         };
+        if let Some(object_id) = self.minimap_search.selected_object_id(scene.map_id)
+            && let Some(npc) = scene.npcs.get(&object_id)
+        {
+            self.minimap_search.update_selected_position(
+                scene.map_id,
+                object_id,
+                npc.x as f32,
+                npc.y as f32,
+            );
+        }
+        let presentation = scene.minimap_presentation;
+        if presentation != minimap::Presentation::Expanded || !data.has_map() {
+            self.minimap_search.blur();
+        }
 
         let mut markers = Vec::with_capacity(
             1 + scene.npcs.len() + scene.mobs.len() + scene.remote_players.len(),
@@ -811,30 +813,31 @@ impl ClientApp {
             y: scene.player.y as f32,
             facing_left: !scene.facing_right,
             name: None,
+            npc_object_id: None,
             sprite: None,
         });
-        let npc_names: Vec<_> = scene
+        let named_npcs: Vec<_> = scene
             .npcs
-            .values()
-            .map(|npc| {
-                nx_string_value(
+            .iter()
+            .map(|(&object_id, npc)| {
+                let name = nx_string_value(
                     &self.string_archive,
                     &format!("Npc.img/{}/name", npc.npc_id),
                 )
-                .unwrap_or_else(|| format!("NPC {}", npc.npc_id))
+                .unwrap_or_else(|| format!("NPC {}", npc.npc_id));
+                (object_id, npc, name)
             })
             .collect();
         markers.extend(
-            scene
-                .npcs
-                .values()
-                .zip(&npc_names)
-                .map(|(npc, name)| minimap::Marker {
+            named_npcs
+                .iter()
+                .map(|(object_id, npc, name)| minimap::Marker {
                     kind: minimap::MarkerKind::Npc,
                     x: npc.x as f32,
                     y: npc.y as f32,
                     facing_left: npc.flipped,
                     name: Some(name),
+                    npc_object_id: Some(*object_id),
                     sprite: None,
                 }),
         );
@@ -849,6 +852,7 @@ impl ClientApp {
                     y: mob.body.y as f32,
                     facing_left: !mob.faces_right,
                     name: None,
+                    npc_object_id: None,
                     sprite: None,
                 }),
         );
@@ -858,11 +862,11 @@ impl ClientApp {
             y: player.y as f32,
             facing_left: player.facing_left,
             name: None,
+            npc_object_id: None,
             sprite: None,
         }));
 
         let map_id = scene.map_id;
-        let presentation = scene.minimap_presentation;
         let map_name = map_string_name(&self.string_archive, map_id)
             .unwrap_or_else(|| format!("Map {map_id}"));
         let street_name = map_string_street_name(&self.string_archive, map_id)
@@ -882,16 +886,14 @@ impl ClientApp {
                 height: GAMEPLAY_VIEW_HEIGHT,
             }),
             &markers,
+            &self.minimap_search,
+            Instant::now(),
             &self.font,
         ) {
             Ok(panel) => panel,
             Err(error) => {
                 eprintln!("OpenStoryRS: could not render minimap for map {map_id}: {error}");
-                self.minimap_texture = None;
-                self.minimap_bounds = None;
-                self.minimap_hit_regions.clear();
-                self.minimap_npc_hit_regions.clear();
-                self.update_minimap_hover(None);
+                self.clear_minimap_texture();
                 return;
             }
         };
@@ -927,21 +929,38 @@ impl ClientApp {
                     height: panel.height as f32,
                 });
                 self.minimap_hit_regions = panel.hit_regions;
+                self.minimap_search.layout = panel.search;
                 self.minimap_npc_hit_regions = panel.npc_hit_regions;
             }
             Err(error) => {
                 eprintln!("OpenStoryRS: could not upload minimap: {error}");
-                self.minimap_texture = None;
-                self.minimap_bounds = None;
-                self.minimap_hit_regions.clear();
-                self.minimap_npc_hit_regions.clear();
+                self.clear_minimap_texture();
+                return;
             }
         }
         self.update_minimap_hover(self.cursor);
     }
 
+    fn clear_minimap_texture(&mut self) {
+        self.minimap_texture = None;
+        self.minimap_bounds = None;
+        self.minimap_hit_regions.clear();
+        self.minimap_npc_hit_regions.clear();
+        self.minimap_search.layout = None;
+        self.minimap_search.blur();
+        self.update_minimap_hover(None);
+    }
+
     pub(super) fn update_minimap_hover(&mut self, cursor: Option<Point>) -> bool {
         let target = cursor.and_then(|cursor| {
+            if self.minimap_search.layout.as_ref().is_some_and(|layout| {
+                layout.input.contains(cursor.x, cursor.y)
+                    || layout
+                        .list
+                        .is_some_and(|list| list.contains(cursor.x, cursor.y))
+            }) {
+                return None;
+            }
             self.minimap_npc_hit_regions
                 .iter()
                 .rev()
@@ -1057,6 +1076,37 @@ impl ClientApp {
         if !bounds.contains(cursor.x, cursor.y) {
             return false;
         }
+        if let Some(layout) = self.minimap_search.layout.as_ref() {
+            let contains = |bounds: minimap::HitRect| bounds.contains(cursor.x, cursor.y);
+            if contains(layout.input) {
+                if layout.clear.is_some_and(contains) {
+                    self.minimap_search.clear();
+                }
+                self.minimap_search.focused = true;
+                self.gameplay_input = GameplayInput::default();
+                if std::mem::take(&mut self.chat_input_focused) {
+                    self.refresh_chat_texture();
+                }
+                if std::mem::take(&mut self.world_map.search_focused) {
+                    self.world_map_key_text_for_ime_dedup = None;
+                    self.refresh_world_map_texture();
+                }
+                self.messenger_chat_focused = false;
+                self.refresh_minimap_texture();
+                return true;
+            }
+            if let Some(&(_, object_id)) =
+                layout.results.iter().find(|(bounds, _)| contains(*bounds))
+            {
+                self.select_minimap_npc(object_id);
+                self.refresh_minimap_texture();
+                return true;
+            }
+            if layout.list.is_some_and(contains) {
+                return true;
+            }
+        }
+        self.blur_minimap_search();
         let action = self
             .minimap_hit_regions
             .iter()
@@ -1073,6 +1123,44 @@ impl ClientApp {
             None => {}
         }
         true
+    }
+
+    pub(super) fn select_minimap_npc(&mut self, object_id: i32) {
+        if let Some(scene) = self.map_scene.as_ref()
+            && let Some(npc) = scene.npcs.get(&object_id)
+        {
+            self.minimap_search.select(
+                scene.map_id,
+                object_id,
+                npc.x as f32,
+                npc.y as f32,
+                Instant::now(),
+            );
+        }
+    }
+
+    pub(super) fn blur_minimap_search(&mut self) {
+        if self.minimap_search.blur() {
+            self.redraw_minimap_search();
+        }
+    }
+
+    pub(super) fn minimap_search_has_focus(&self) -> bool {
+        self.minimap_search.focused
+            && self.map_loading_started_at.is_none()
+            && self.cash_shop.is_none()
+            && !self.show_key_config
+            && !self.server_ui_disabled
+            && self.server_notice_popup.is_none()
+            && !self.quit_confirmation
+            && !self.death_notice
+    }
+
+    pub(super) fn redraw_minimap_search(&mut self) {
+        self.refresh_minimap_texture();
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
     }
 
     pub(super) fn open_messenger(&mut self) {

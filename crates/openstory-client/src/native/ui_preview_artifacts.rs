@@ -30,6 +30,11 @@ fn reference_crop(
             let height = bottom.saturating_sub(top);
             (left, top, width, height, width, height)
         }
+        name if name.starts_with("hud-minimap-npc-") => {
+            let panel = scene?.sprites.first()?;
+            let (w, h) = (panel.texture_width, panel.texture_height);
+            (panel.rect.x as u32, panel.rect.y as u32, w, h, w, h)
+        }
         "hud-minimap-collapsed" | "hud-minimap-normal" | "hud-minimap-expanded" => {
             let sprite = scene?.sprites.last()?;
             let (w, h) = match name {

@@ -8,6 +8,7 @@ const VIEW_WIDTH: f32 = 1024.0;
 const PANEL_TOP: f32 = 20.0;
 const MAX_BITMAP_SIDE: u32 = 4096;
 const MAX_SEARCH_INDEX_ENTRIES: usize = 10_000;
+pub(super) const MAP_HELPER_PATH: &str = "MapHelper.img/worldMap";
 pub(super) const MAX_VISIBLE_SEARCH_RESULTS: usize = 4;
 const SEARCH_RESULT_TOP: f32 = 54.0;
 const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(500);
@@ -129,6 +130,7 @@ pub(super) struct State {
     pub search_scroll: usize,
     pub search_focused: bool,
     pub selected_route_map_id: Option<i32>,
+    selected_route_map_path: Option<String>,
     pub links: Vec<LinkHit>,
     pub markers: Vec<MarkerHit>,
     pub hovered_link: Option<usize>,
@@ -173,6 +175,7 @@ impl Default for State {
             search_scroll: 0,
             search_focused: false,
             selected_route_map_id: None,
+            selected_route_map_path: None,
             links: Vec::new(),
             markers: Vec::new(),
             hovered_link: None,
@@ -195,6 +198,27 @@ impl Default for State {
 }
 
 impl State {
+    pub fn select_route(&mut self, map_id: i32, map_path: Option<String>) {
+        self.selected_route_map_id = Some(map_id);
+        self.selected_route_map_path = map_path;
+    }
+
+    pub fn toggle_route(&mut self, marker: &MarkerHit) {
+        if self
+            .selected_route_map_id
+            .is_some_and(|selected| marker.map_ids.contains(&selected))
+        {
+            self.selected_route_map_id = None;
+            self.selected_route_map_path = None;
+        } else {
+            self.select_route(marker.map_id, self.map_path.clone());
+        }
+    }
+
+    pub fn restore_selected_route_view(&mut self) {
+        self.map_path = self.selected_route_map_path.clone();
+    }
+
     pub fn escape(&mut self) -> bool {
         if self.search_open && (self.search_focused || !self.search_query.is_empty()) {
             self.search_query.clear();
@@ -478,7 +502,7 @@ pub(super) fn render(
             "world map panel has invalid dimensions {width}x{height}"
         ));
     }
-    let map_helper = resolve(&map_root, "MapHelper.img/worldMap")?;
+    let map_helper = resolve(&map_root, MAP_HELPER_PATH)?;
 
     let x = ((VIEW_WIDTH - width as f32) / 2.0).max(0.0);
     let y = PANEL_TOP;
@@ -762,18 +786,16 @@ pub(super) fn render(
                     );
                 }
             }
-            if let Ok(Some(cursor)) = optional_child(&map_helper, "curPos") {
-                if let Some(frame) = first_frame(&cursor).and_then(|node| sprite(&node).ok()) {
-                    blit(
-                        &mut pixels,
-                        width,
-                        height,
-                        &frame,
-                        anchor_x,
-                        anchor_y,
-                        map_scale,
-                    );
-                }
+            if let Some(pin) = position_pin_frame(&map_helper).and_then(|node| sprite(&node).ok()) {
+                blit(
+                    &mut pixels,
+                    width,
+                    height,
+                    &pin,
+                    anchor_x,
+                    anchor_y,
+                    map_scale,
+                );
             }
         }
     }
@@ -1399,6 +1421,11 @@ fn vector_child(node: &NxNode, path: &str) -> Option<(i32, i32)> {
     }
 }
 
+pub(super) fn position_pin_frame(map_helper: &NxNode) -> Option<NxNode> {
+    let pin = optional_child(map_helper, "curPos").ok()??;
+    first_frame(&pin)
+}
+
 fn first_frame(node: &NxNode) -> Option<NxNode> {
     if node.bitmap().ok()?.is_some() {
         return Some(node.clone());
@@ -1731,6 +1758,39 @@ mod tests {
         assert!(!state.consume_visited_town_reply("Town (map ID invalid)", now));
         assert!(state.consume_visited_town_reply("You have not visited any towns yet.", now));
         assert!(!state.consume_visited_town_reply(row, now));
+    }
+
+    #[test]
+    fn marked_route_survives_close_and_navigation_until_cleared() {
+        let marker = MarkerHit {
+            bounds: HitRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            map_id: 200_000_000,
+            map_ids: vec![200_000_000, 200_000_001],
+            title: String::new(),
+            description: String::new(),
+            is_town: false,
+            path: None,
+        };
+        let mut state = State {
+            open: true,
+            map_path: Some("WorldMap020".into()),
+            ..State::default()
+        };
+        state.toggle_route(&marker);
+        state.map_path = Some("WorldMap".into());
+        assert!(!state.escape());
+        state.restore_selected_route_view();
+        assert_eq!(state.selected_route_map_id, Some(200_000_000));
+        assert_eq!(state.map_path.as_deref(), Some("WorldMap020"));
+        state.toggle_route(&marker);
+        state.restore_selected_route_view();
+        assert_eq!(state.selected_route_map_id, None);
+        assert!(state.map_path.is_none());
     }
 
     #[test]

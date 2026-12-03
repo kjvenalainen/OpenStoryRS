@@ -48,6 +48,7 @@ impl ClientApp {
 
     pub(super) fn new(
         mut scene: LoginSceneAssets,
+        login_backdrops: LoginBackdropCache,
         font: fontdue::Font,
         connect_to: Option<String>,
         map_archive: NxArchive,
@@ -164,6 +165,7 @@ impl ClientApp {
             solid_textures: Vec::new(),
             texture_indices: HashMap::new(),
             login_animations,
+            login_backdrops,
             login_animation_draw_indices,
             active_login_animation_draw_indices,
             login_buttons,
@@ -279,6 +281,7 @@ impl ClientApp {
             minimap_texture: None,
             minimap_bounds: None,
             minimap_hit_regions: Vec::new(),
+            minimap_search: minimap::NpcSearch::default(),
             minimap_npc_hit_regions: Vec::new(),
             minimap_hovered_npc: None,
             minimap_npc_tooltip_texture: None,
@@ -2056,7 +2059,7 @@ impl ClientApp {
 
     pub(super) fn toggle_key_config(&mut self) {
         if self.show_key_config {
-            self.close_key_config(false);
+            self.close_key_config(true);
             return;
         }
         self.show_key_config = true;
@@ -2085,6 +2088,7 @@ impl ClientApp {
         if self.current_field.is_none() {
             return;
         }
+        self.finish_quickslot_drag();
         self.show_quickslots = !self.show_quickslots;
         if self.show_quickslots {
             self.refresh_quickslots_texture();
@@ -2249,7 +2253,11 @@ impl ClientApp {
         self.refresh_quest_log_texture();
     }
 
-    pub(super) fn click_native_status_bar(&mut self, cursor: Point) -> bool {
+    pub(super) fn click_native_status_bar(
+        &mut self,
+        cursor: Point,
+        allow_quickslots: bool,
+    ) -> bool {
         if self.current_field.is_none() {
             return false;
         }
@@ -2308,6 +2316,10 @@ impl ClientApp {
             ) {
                 return true;
             }
+        }
+
+        if allow_quickslots && (self.begin_quickslot_drag(cursor) || self.click_quickslot(cursor)) {
+            return true;
         }
 
         let small_x = match self.status_bar_layout {
@@ -2408,13 +2420,8 @@ impl ClientApp {
     }
 
     pub(super) fn quickslot_at(&self, cursor: Point) -> Option<usize> {
-        if !self.show_quickslots {
-            return None;
-        }
-        ui_foundation::QUICKSLOT_GRID.hit(
-            cursor.x - QUICKSLOT_PANEL_X - self.viewport_center_offset_x(),
-            cursor.y - QUICKSLOT_PANEL_Y,
-        )
+        let panel = self.quickslot_panel_rect()?;
+        ui_foundation::QUICKSLOT_GRID.hit(cursor.x - panel.x, cursor.y - panel.y)
     }
 
     pub(super) fn current_quickslot_binding(
@@ -2432,7 +2439,7 @@ impl ClientApp {
         default_keymap_bindings().get(usize::from(key)).copied()
     }
 
-    pub(super) fn click_quickslot(&mut self, cursor: Point) -> bool {
+    fn click_quickslot(&mut self, cursor: Point) -> bool {
         let Some(slot) = self.quickslot_at(cursor) else {
             return false;
         };
@@ -2519,8 +2526,6 @@ impl ClientApp {
         if !self.show_quickslots {
             return;
         }
-        const WIDTH: usize = 151;
-        const HEIGHT: usize = 80;
         let now = Instant::now();
         self.quickslot_cooldown_refreshed_at = Some(now);
         self.skill_cooldowns
@@ -2585,7 +2590,7 @@ impl ClientApp {
             renderer.update_bgra(texture, &pixels).map(|()| None)
         } else {
             renderer
-                .upload_bgra(WIDTH as u32, HEIGHT as u32, &pixels)
+                .upload_bgra(QUICKSLOT_PANEL_WIDTH, QUICKSLOT_PANEL_HEIGHT, &pixels)
                 .map(Some)
         };
         match result {
@@ -2859,7 +2864,7 @@ impl ClientApp {
         }
     }
 
-    pub(super) fn close_key_config(&mut self, apply: bool) {
+    fn close_key_config(&mut self, apply: bool) {
         if apply {
             if let Some(draft) = self.key_config_draft.take() {
                 let previous = self
@@ -2916,10 +2921,10 @@ impl ClientApp {
         }
         if let Some(button) = keyboard_settings::button_at(x, y) {
             match button {
-                keyboard_settings::Button::Ok => self.close_key_config(true),
-                keyboard_settings::Button::Cancel | keyboard_settings::Button::Close => {
-                    self.close_key_config(false)
+                keyboard_settings::Button::Ok | keyboard_settings::Button::Close => {
+                    self.close_key_config(true)
                 }
+                keyboard_settings::Button::Cancel => self.close_key_config(false),
                 keyboard_settings::Button::Quickslots => {
                     if self.quickslot_key_capture.is_some() {
                         self.quickslot_key_capture = None;
@@ -3717,8 +3722,7 @@ impl ClientApp {
             }
         } else {
             match key {
-                PhysicalKey::Code(KeyCode::Escape) => self.close_key_config(false),
-                PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                PhysicalKey::Code(KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter) => {
                     self.close_key_config(true)
                 }
                 PhysicalKey::Code(KeyCode::F12) => self.begin_quickslot_key_capture(0),
@@ -4174,6 +4178,7 @@ impl ClientApp {
         self.sprite_draws = draws;
         self.login_actions = actions;
         self.map_scene = map_scene;
+        self.minimap_search.scene_replaced();
         self.event_list_open = false;
         self.event_list_texture = None;
         self.event_list.clear();

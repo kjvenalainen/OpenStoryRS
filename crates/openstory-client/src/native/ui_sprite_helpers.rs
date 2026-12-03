@@ -900,57 +900,6 @@ fn rasterize_label_color(
     pixels
 }
 
-fn append_tiled_background(
-    sprites: &mut Vec<DecodedSprite>,
-    archive: &NxArchive,
-    path: &str,
-    width: u32,
-    height: u32,
-    scale: f32,
-) -> Result<(), String> {
-    let node = archive
-        .root()
-        .resolve(path)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("NX node {path:?} was not found"))?;
-    let bitmap = node
-        .bitmap()
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("NX node {path:?} is not a bitmap"))?;
-    let source = bitmap
-        .decode_bgra_shared()
-        .map_err(|error| error.to_string())?;
-    let source_width = usize::from(bitmap.width());
-    let source_height = usize::from(bitmap.height());
-    let mut pixels = vec![0; width as usize * height as usize * 4];
-    for y in 0..height as usize {
-        let source_y = ((y as f32 / scale).floor() as usize).min(source_height - 1);
-        for x in 0..width as usize {
-            let tile_width = (source_width as f32 * scale).max(1.0);
-            let source_x = ((x as f32 % tile_width) / scale).floor() as usize;
-            let source_x = source_x.min(source_width - 1);
-            let src = (source_y * source_width + source_x) * 4;
-            let dst = (y * width as usize + x) * 4;
-            pixels[dst..dst + 4].copy_from_slice(&source[src..src + 4]);
-        }
-    }
-    sprites.push(DecodedSprite {
-        texture_key: format!("tiled:{path}:{width}x{height}:{scale}"),
-        rect: SpriteRect {
-            x: 0.0,
-            y: 0.0,
-            width: width as f32,
-            height: height as f32,
-            blend_mode: BlendMode::Alpha,
-        },
-        depth_order: 0,
-        texture_width: width,
-        texture_height: height,
-        pixels: pixels.into(),
-    });
-    Ok(())
-}
-
 fn append_node_sprite(
     sprites: &mut Vec<DecodedSprite>,
     node: &openstory_assets::NxNode,

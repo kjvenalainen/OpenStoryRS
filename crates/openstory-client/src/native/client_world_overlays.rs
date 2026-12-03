@@ -19,7 +19,7 @@ impl ClientApp {
         self.world_map.hovered_link = None;
         self.world_map.hovered_marker = None;
         self.world_map.map_id = Some(map_id);
-        self.world_map.map_path = None;
+        self.world_map.restore_selected_route_view();
         self.world_map.last_marker_click = None;
         if !self.world_map.town_cache_ready
             || self.world_map.town_cache_character != self.active_character.as_ref().map(|c| c.id)
@@ -1129,7 +1129,6 @@ impl ClientApp {
                 .filter(|parent| !parent.is_empty())
             {
                 self.world_map.map_path = Some(parent);
-                self.world_map.selected_route_map_id = None;
                 self.world_map.search_focused = false;
                 self.world_map.hovered_link = None;
                 self.world_map.hovered_marker = None;
@@ -1176,8 +1175,9 @@ impl ClientApp {
                 .find(|hit| hit.bounds.contains(cursor.x, cursor.y))
                 .cloned()
         {
+            self.world_map
+                .select_route(hit.map_id, Some(hit.world_map.clone()));
             self.world_map.map_path = Some(hit.world_map);
-            self.world_map.selected_route_map_id = Some(hit.map_id);
             self.world_map.search_focused = false;
             self.world_map.hovered_link = None;
             self.world_map.hovered_marker = None;
@@ -1249,12 +1249,7 @@ impl ClientApp {
                 }
             } else {
                 self.world_map.last_marker_click = Some((marker_index, now));
-                let clears_selected_route = self
-                    .world_map
-                    .selected_route_map_id
-                    .is_some_and(|selected| marker.map_ids.contains(&selected));
-                self.world_map.selected_route_map_id =
-                    (!clears_selected_route).then_some(marker.map_id);
+                self.world_map.toggle_route(&marker);
                 self.world_map.search_focused = false;
                 self.world_map.hovered_marker = None;
                 refresh = true;

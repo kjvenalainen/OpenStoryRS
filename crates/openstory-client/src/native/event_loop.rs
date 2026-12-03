@@ -220,6 +220,7 @@ impl ApplicationHandler for ClientApp {
                 self.chat_modifiers = modifiers.state();
             }
             WindowEvent::Focused(false) => {
+                self.blur_minimap_search();
                 self.window_focused = false;
                 self.chat_modifiers = Default::default();
                 self.audio.set_music_volume(self.effective_music_volume());
@@ -255,6 +256,7 @@ impl ApplicationHandler for ClientApp {
                 }
                 self.key_config_pointer_start = None;
                 self.quickslot_pointer_binding = None;
+                self.finish_quickslot_drag();
                 if self.inventory_drag_source.take().is_some() {
                     self.inventory_drag_texture = None;
                     self.refresh_inventory_texture();
@@ -396,6 +398,15 @@ impl ApplicationHandler for ClientApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.finish_quickslot_drag() {
+                    if self.update_inventory_hover() {
+                        self.refresh_inventory_texture();
+                    }
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                    return;
+                }
                 if self.map_loading_started_at.is_some() {
                     return;
                 }
@@ -634,6 +645,9 @@ impl ApplicationHandler for ClientApp {
                     return;
                 }
                 let clicked_dialog_window = self.topmost_dialog_window_at(cursor);
+                if clicked_dialog_window != Some(DialogWindow::Minimap) {
+                    self.blur_minimap_search();
+                }
                 if let Some(shop) = self.npc_shop.as_mut() {
                     shop.keyboard_focused = clicked_dialog_window == Some(DialogWindow::NpcShop);
                 }
@@ -1081,7 +1095,7 @@ impl ApplicationHandler for ClientApp {
                     return;
                 }
                 if self.npc_dialogue.is_some() {
-                    if self.click_native_status_bar(cursor) {
+                    if self.click_native_status_bar(cursor, false) {
                         if let Some(window) = self.window.as_ref() {
                             window.request_redraw();
                         }
@@ -1120,13 +1134,7 @@ impl ApplicationHandler for ClientApp {
                         return;
                     }
                 }
-                if self.click_native_status_bar(cursor) {
-                    if let Some(window) = self.window.as_ref() {
-                        window.request_redraw();
-                    }
-                    return;
-                }
-                if self.click_quickslot(cursor) {
+                if self.click_native_status_bar(cursor, true) {
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }
@@ -1265,6 +1273,18 @@ impl ApplicationHandler for ClientApp {
                     MouseScrollDelta::PixelDelta(position) => position.y as f32,
                 };
                 if amount == 0.0 || !amount.is_finite() {
+                    return;
+                }
+                if self.minimap_search_has_focus()
+                    && let Some(cursor) = self.cursor
+                    && self.dialog_window_hit_test(DialogWindow::Minimap, cursor)
+                    && self.minimap_search.scroll(
+                        cursor.x,
+                        cursor.y,
+                        if amount > 0.0 { -1 } else { 1 },
+                    )
+                {
+                    self.redraw_minimap_search();
                     return;
                 }
                 let cursor = self
@@ -1874,6 +1894,32 @@ impl ApplicationHandler for ClientApp {
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }
+                    return;
+                }
+                if self.minimap_search_has_focus() && event.state == ElementState::Pressed {
+                    self.minimap_search.key_text_for_ime_dedup = None;
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Backspace) => self.minimap_search.backspace(),
+                        PhysicalKey::Code(KeyCode::ArrowUp) => self.minimap_search.move_result(-1),
+                        PhysicalKey::Code(KeyCode::ArrowDown) => self.minimap_search.move_result(1),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                            if let Some(object_id) = self.minimap_search.active_object_id() {
+                                self.select_minimap_npc(object_id);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::Escape | KeyCode::Tab) => {
+                            self.minimap_search.blur();
+                        }
+                        _ => {
+                            if let Some(text) = event.text.as_deref().filter(|text| {
+                                text.chars().any(|character| !character.is_control())
+                            }) {
+                                self.minimap_search.key_text_for_ime_dedup = Some(text.to_owned());
+                                self.minimap_search.edit(text);
+                            }
+                        }
+                    }
+                    self.redraw_minimap_search();
                     return;
                 }
                 if self.rps_game.is_none()
@@ -3254,6 +3300,15 @@ impl ApplicationHandler for ClientApp {
                 if self.show_key_config {
                     return;
                 }
+                if self.minimap_search_has_focus() {
+                    if self.minimap_search.key_text_for_ime_dedup.take().as_deref()
+                        != Some(text.as_str())
+                    {
+                        self.minimap_search.edit(&text);
+                        self.redraw_minimap_search();
+                    }
+                    return;
+                }
                 if self.pet_item_filter.open {
                     self.handle_pet_item_filter_text(&text);
                     if let Some(window) = self.window.as_ref() {
@@ -4004,16 +4059,15 @@ impl ApplicationHandler for ClientApp {
                         });
                     }
                 }
-                if self.current_field.is_some()
-                    && self.show_quickslots
+                if let Some(panel) = self.quickslot_panel_rect()
                     && let Some(texture) = self.quickslot_texture.as_ref()
                 {
                     draws.push(SpriteDraw {
                         texture,
-                        x: QUICKSLOT_PANEL_X + self.viewport_center_offset_x(),
-                        y: QUICKSLOT_PANEL_Y,
-                        width: 151.0,
-                        height: 80.0,
+                        x: panel.x,
+                        y: panel.y,
+                        width: panel.width,
+                        height: panel.height,
                         uv: [0.0, 0.0, 1.0, 1.0],
                         tint: [1.0, 1.0, 1.0],
                         blend_mode: BlendMode::Alpha,

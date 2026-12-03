@@ -102,6 +102,7 @@ impl ClientApp {
     }
 
     pub(super) fn show_map_scene(&mut self, map_id: i32, portal: u8) {
+        self.finish_quickslot_drag();
         self.pending_map_scene_upload = None;
         self.clear_boss_hp_gauge();
         self.weather_overlay.clear();

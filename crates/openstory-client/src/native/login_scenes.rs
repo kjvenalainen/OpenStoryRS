@@ -135,7 +135,26 @@ struct PicEntry {
     notice: Option<String>,
 }
 
-fn load_login_scene(map: &NxArchive, legacy_ui: &NxArchive) -> Result<LoginSceneAssets, String> {
+type LoginBackdropCache = HashMap<String, Arc<[u8]>>;
+
+fn soften_login_art(sprites: &mut [DecodedSprite], cache: &mut LoginBackdropCache) {
+    for sprite in sprites {
+        let pixels = cache.entry(sprite.texture_key.clone()).or_insert_with(|| {
+            openstory_render::soften_dither_bgra(
+                sprite.texture_width,
+                sprite.texture_height,
+                &sprite.pixels,
+            )
+        });
+        sprite.pixels = Arc::clone(pixels);
+    }
+}
+
+fn load_login_scene(
+    map: &NxArchive,
+    legacy_ui: &NxArchive,
+    backdrops: &mut LoginBackdropCache,
+) -> Result<LoginSceneAssets, String> {
     let mut sprites = Vec::with_capacity(24);
     let mut actions = Vec::with_capacity(4);
     let mut login_buttons = Vec::with_capacity(8);
@@ -150,6 +169,7 @@ fn load_login_scene(map: &NxArchive, legacy_ui: &NxArchive) -> Result<LoginScene
         384.0,
         1.28,
     )?;
+    soften_login_art(&mut sprites, backdrops);
     append_sprite(
         &mut sprites,
         map,
@@ -158,6 +178,7 @@ fn load_login_scene(map: &NxArchive, legacy_ui: &NxArchive) -> Result<LoginScene
         228.0,
         1.0,
     )?;
+    let signboard = sprites.len();
     append_sprite(
         &mut sprites,
         map,
@@ -166,6 +187,7 @@ fn load_login_scene(map: &NxArchive, legacy_ui: &NxArchive) -> Result<LoginScene
         414.0,
         1.0,
     )?;
+    soften_login_art(&mut sprites[signboard..], backdrops);
 
     for effect in 0..6 {
         let path = format!("Login.img/Title/effect/{effect}");
@@ -192,14 +214,7 @@ fn load_login_scene(map: &NxArchive, legacy_ui: &NxArchive) -> Result<LoginScene
             sprite.rect.blend_mode = BlendMode::Additive;
         }
     }
-    append_sprite(
-        &mut sprites,
-        legacy_ui,
-        "Login.img/Common/frame",
-        512.0,
-        384.0,
-        1.28,
-    )?;
+    append_login_frame(&mut sprites, legacy_ui, backdrops, 1.28)?;
 
     append_login_button(
         &mut sprites,
@@ -323,6 +338,7 @@ fn load_world_selection_scene(
     worlds: &[openstory_protocol::WorldInfo],
     selected_world: Option<u8>,
     selected_channel: u8,
+    backdrops: &mut LoginBackdropCache,
 ) -> Result<LoginSceneAssets, String> {
     const UI_SCALE: f32 = 1.28;
     let design_point = |x: f32, y: f32| (x * UI_SCALE, y * UI_SCALE);
@@ -349,14 +365,8 @@ fn load_world_selection_scene(
         384.0,
         backdrop_scale,
     )?;
-    append_sprite(
-        &mut sprites,
-        legacy_ui,
-        "Login.img/Common/frame",
-        512.0,
-        384.0,
-        UI_SCALE,
-    )?;
+    soften_login_art(&mut sprites, backdrops);
+    append_login_frame(&mut sprites, legacy_ui, backdrops, UI_SCALE)?;
 
     if let Some(world_id) = selected_world {
         let (scroll_x, scroll_y) = design_point(143.0, 100.0);
@@ -531,6 +541,7 @@ fn load_character_selection_scene(
     status: Option<&str>,
     font: &fontdue::Font,
     action_focus: Option<usize>,
+    backdrops: &mut LoginBackdropCache,
 ) -> Result<LoginSceneAssets, String> {
     const UI_SCALE: f32 = 1.28;
     // Align the bridge and its controls with the right edge of the book opening.
@@ -540,14 +551,8 @@ fn load_character_selection_scene(
     let mut actions = Vec::with_capacity(CHARACTER_PAGE_SIZE + 7);
     let mut animated_art = Vec::with_capacity(2);
 
-    append_tiled_background(
-        &mut sprites,
-        map,
-        "Back/login.img/back/1",
-        1024,
-        768,
-        UI_SCALE,
-    )?;
+    append_login_sky(&mut sprites, map, "Back/login.img/back/1")?;
+    let backdrop_start = sprites.len();
     append_optional_sprite(
         &mut sprites,
         map,
@@ -588,14 +593,8 @@ fn load_character_selection_scene(
         393.0 * UI_SCALE,
         UI_SCALE,
     )?;
-    append_sprite(
-        &mut sprites,
-        legacy_ui,
-        "Login.img/Common/frame",
-        512.0,
-        384.0,
-        UI_SCALE,
-    )?;
+    soften_login_art(&mut sprites[backdrop_start..], backdrops);
+    append_login_frame(&mut sprites, legacy_ui, backdrops, UI_SCALE)?;
 
     if let Some(status) = status {
         append_text_sprite(&mut sprites, font, status, 300.0, 140.0, 12.0);
@@ -640,6 +639,7 @@ fn load_character_selection_scene(
                 };
                 let scroll_x = feet_x - 108.0 * UI_SCALE;
                 let scroll_y = 125.0 * UI_SCALE;
+                let scroll_index = sprites.len();
                 append_optional_sprite(
                     &mut sprites,
                     legacy_ui,
@@ -649,8 +649,8 @@ fn load_character_selection_scene(
                     UI_SCALE,
                 )?;
                 let sheet_x = scroll_x + 17.0 * UI_SCALE;
-                let sheet_y = (125.0 + 36.0) * UI_SCALE;
-                append_optional_sprite_at_top_left(
+                let sheet_y = (125.0 + 27.0) * UI_SCALE;
+                let sheet = append_optional_sprite_at_top_left(
                     &mut sprites,
                     legacy_ui,
                     sheet_path,
@@ -658,82 +658,16 @@ fn load_character_selection_scene(
                     sheet_y,
                     UI_SCALE,
                 )?;
-
-                let info_size = 12.0 * UI_SCALE;
-                let info_color = [112, 79, 55];
-                let info_value = |sprites: &mut Vec<DecodedSprite>,
-                                  value: &str,
-                                  x: f32,
-                                  y: f32,
-                                  centered: bool| {
-                    let width = measured_text_width(font, value, info_size);
-                    let left = if centered { x - width * 0.5 } else { x - width };
-                    append_character_creation_option_text(
-                        sprites, font, value, left, y, info_size, info_color,
+                soften_login_art(&mut sprites[scroll_index..], backdrops);
+                if let Some(sheet) = sheet {
+                    append_character_scroll_values(
+                        &mut sprites,
+                        font,
+                        &character.stats,
+                        sheet,
+                        UI_SCALE,
                     );
-                };
-                info_value(
-                    &mut sprites,
-                    &character_job_name(character.stats.job),
-                    sheet_x + 176.0 * UI_SCALE,
-                    sheet_y - UI_SCALE,
-                    false,
-                );
-                info_value(
-                    &mut sprites,
-                    &character.stats.level.to_string(),
-                    sheet_x + 88.0 * UI_SCALE,
-                    sheet_y + 18.0 * UI_SCALE,
-                    false,
-                );
-                info_value(
-                    &mut sprites,
-                    &character.stats.fame.to_string(),
-                    sheet_x + 176.0 * UI_SCALE,
-                    sheet_y + 18.0 * UI_SCALE,
-                    false,
-                );
-                info_value(
-                    &mut sprites,
-                    &character.stats.strength.to_string(),
-                    sheet_x + 88.0 * UI_SCALE,
-                    sheet_y + 37.0 * UI_SCALE,
-                    false,
-                );
-                info_value(
-                    &mut sprites,
-                    &character.stats.intelligence.to_string(),
-                    sheet_x + 176.0 * UI_SCALE,
-                    sheet_y + 37.0 * UI_SCALE,
-                    false,
-                );
-                info_value(
-                    &mut sprites,
-                    &character.stats.dexterity.to_string(),
-                    sheet_x + 88.0 * UI_SCALE,
-                    sheet_y + 56.0 * UI_SCALE,
-                    false,
-                );
-                info_value(
-                    &mut sprites,
-                    &character.stats.luck.to_string(),
-                    sheet_x + 176.0 * UI_SCALE,
-                    sheet_y + 56.0 * UI_SCALE,
-                    false,
-                );
-                let rank = character
-                    .stats
-                    .rank
-                    .filter(|(rank, _)| *rank > 0)
-                    .map(|(rank, _)| rank.to_string())
-                    .unwrap_or_else(|| "--".to_owned());
-                info_value(
-                    &mut sprites,
-                    &rank,
-                    sheet_x + 92.0 * UI_SCALE,
-                    sheet_y + 93.0 * UI_SCALE,
-                    true,
-                );
+                }
             }
 
             append_character_preview(
@@ -981,6 +915,94 @@ fn load_character_selection_scene(
     })
 }
 
+fn append_character_scroll_values(
+    sprites: &mut Vec<DecodedSprite>,
+    font: &fontdue::Font,
+    stats: &openstory_protocol::CharacterStats,
+    sheet: SpriteRect,
+    scale: f32,
+) {
+    const VALUE_X_OFFSET: f32 = -3.0;
+    const VALUE_Y_OFFSET: f32 = 1.0;
+    let width = sheet.width.round() as usize;
+    let height = sheet.height.round() as usize;
+    let mut pixels = vec![0; width * height * 4];
+    let size = 12.0 * scale;
+    // Coordinates are within the NX stat sheet, including its ranking bands.
+    let mut draw_value = |text: &str, left: f32, right: f32, midpoint_y: f32, centered: bool| {
+        let right = ((right + VALUE_X_OFFSET) * scale).round() as i32;
+        let left = ((left + VALUE_X_OFFSET) * scale).round() as i32;
+        let text = ui_foundation::ellipsize(font, text, size, (right - left) as f32);
+        let text_width = measured_text_width(font, &text, size).ceil() as i32;
+        let x = if centered {
+            (left + right - text_width) / 2
+        } else {
+            right - text_width
+        };
+        let mut glyphs = text
+            .chars()
+            .map(|character| font.metrics(character, size))
+            .filter(|glyph| glyph.height > 0);
+        let Some(first) = glyphs.next() else {
+            return;
+        };
+        let (bottom, top) = glyphs.fold(
+            (first.ymin, first.ymin + first.height as i32),
+            |(bottom, top), glyph| {
+                (
+                    bottom.min(glyph.ymin),
+                    top.max(glyph.ymin + glyph.height as i32),
+                )
+            },
+        );
+        // Place the visible glyphs at the cell midpoint. The text renderer
+        // positions glyphs relative to a baseline below its y argument.
+        let baseline = ((midpoint_y + VALUE_Y_OFFSET) * scale + (top + bottom) as f32 * 0.5)
+            .round() as i32;
+        let baseline = baseline.max(top + 1);
+        let y = baseline - size.ceil() as i32 - 1;
+        draw_dialogue_text(
+            font,
+            &mut pixels,
+            width,
+            height,
+            &text,
+            x,
+            y,
+            size,
+            (right - x) as usize,
+            (size.ceil() as usize) + 4,
+            [55, 79, 112],
+        );
+    };
+    draw_value(&character_job_name(stats.job), 49.0, 175.0, 9.0, false);
+    for (left_stat, right_stat, midpoint_y) in [
+        (i32::from(stats.level), i32::from(stats.fame), 27.0),
+        (i32::from(stats.strength), i32::from(stats.intelligence), 45.0),
+        (i32::from(stats.dexterity), i32::from(stats.luck), 63.0),
+    ] {
+        draw_value(&left_stat.to_string(), 49.0, 87.0, midpoint_y, false);
+        draw_value(&right_stat.to_string(), 125.0, 175.0, midpoint_y, false);
+    }
+    let rank_value = |rank: Option<(i32, i8)>| {
+        rank.filter(|(rank, _)| *rank > 0)
+            .map(|(rank, _)| rank.to_string())
+            .unwrap_or_else(|| "--".to_owned())
+    };
+    draw_value(&rank_value(stats.rank), 6.0, 177.0, 104.0, true);
+    if stats.job >= 1000 {
+        draw_value(&rank_value(stats.job_rank), 6.0, 177.0, 140.0, true);
+    }
+    sprites.push(DecodedSprite {
+        texture_key: "character-select:scroll-values".to_owned(),
+        rect: sheet,
+        depth_order: 0,
+        texture_width: width as u32,
+        texture_height: height as u32,
+        pixels: pixels.into(),
+    });
+}
+
 fn append_character_selection_pets(
     sprites: &mut Vec<DecodedSprite>,
     item_archive: &NxArchive,
@@ -1045,6 +1067,7 @@ fn load_character_customization_scene(
     creation: &CharacterCreationState,
     font: &fontdue::Font,
     selected_world: Option<(&str, u8)>,
+    backdrops: &mut LoginBackdropCache,
 ) -> Result<LoginSceneAssets, String> {
     let job = creation.job;
     let customize_asset = match job {
@@ -1054,16 +1077,7 @@ fn load_character_customization_scene(
     let custom_path = format!("Login.img/{customize_asset}");
     let mut sprites = Vec::with_capacity(48);
     let mut actions = Vec::with_capacity(24);
-    let sky_index = sprites.len();
-    append_sprite(&mut sprites, map, "Back/login.img/back/2", 10.0, 300.0, 1.0)?;
-    sprites[sky_index].rect = SpriteRect {
-        x: 0.0,
-        y: 0.0,
-        width: 1024.0,
-        height: 768.0,
-        blend_mode: BlendMode::Alpha,
-    };
-    flatten_horizontal_gradient(&mut sprites[sky_index]);
+    append_login_sky(&mut sprites, map, "Back/login.img/back/2")?;
     for cloud_x in [200.0_f32, 1000.0] {
         let cloud_sprite = sprites.len();
         append_sprite(
@@ -1074,6 +1088,7 @@ fn load_character_customization_scene(
             300.0 * 1.28,
             1.28,
         )?;
+        soften_login_art(&mut sprites[cloud_sprite..], backdrops);
         blend_horizontal_tile_seam(&mut sprites[cloud_sprite]);
         clip_last_login_sprite(&mut sprites);
     }
@@ -1084,6 +1099,7 @@ fn load_character_customization_scene(
         ("18", 349.0, 1220.0),
     ] {
         let (x, y) = (x + 30.0, y - 9.0);
+        let first_sprite = sprites.len();
         append_sprite(
             &mut sprites,
             map,
@@ -1092,16 +1108,10 @@ fn load_character_customization_scene(
             y * 1.28,
             1.28,
         )?;
+        soften_login_art(&mut sprites[first_sprite..], backdrops);
         clip_last_login_sprite(&mut sprites);
     }
-    append_sprite(
-        &mut sprites,
-        legacy_ui,
-        "Login.img/Common/frame",
-        512.0,
-        384.0,
-        1.28,
-    )?;
+    append_login_frame(&mut sprites, legacy_ui, backdrops, 1.28)?;
     let pending = creation.awaiting_name || creation.awaiting_create;
     append_sprite(
         &mut sprites,
@@ -1492,26 +1502,63 @@ fn clip_last_login_sprite(sprites: &mut [DecodedSprite]) {
     sprite.rect.height = bottom - top;
 }
 
-// The sky asset is an authored horizontal gradient; small per-column color
-// quantization becomes visible as vertical bands when stretched to the canvas.
-fn flatten_horizontal_gradient(sprite: &mut DecodedSprite) {
+fn append_login_frame(
+    sprites: &mut Vec<DecodedSprite>,
+    archive: &NxArchive,
+    backdrops: &mut LoginBackdropCache,
+    scale: f32,
+) -> Result<(), String> {
+    let first_sprite = sprites.len();
+    append_sprite(
+        sprites,
+        archive,
+        "Login.img/Common/frame",
+        512.0,
+        384.0,
+        scale,
+    )?;
+    soften_login_art(&mut sprites[first_sprite..], backdrops);
+    Ok(())
+}
+
+fn append_login_sky(sprites: &mut Vec<DecodedSprite>, map: &NxArchive, path: &str) -> Result<(), String> {
+    const ROW_RADIUS: usize = 4;
+    let index = sprites.len();
+    append_sprite(sprites, map, path, 10.0, 300.0, 1.0)?;
+    let sprite = &mut sprites[index];
+    sprite.rect = SpriteRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1024.0,
+        height: 768.0,
+        blend_mode: BlendMode::Alpha,
+    };
+    // The narrow sky strips encode a vertical gradient. Average across the
+    // strip and a few nearby rows to remove the repeating quantization pattern.
     let width = sprite.texture_width as usize;
     let height = sprite.texture_height as usize;
     if width <= 1 || height == 0 {
-        return;
+        return Ok(());
     }
 
     let source = sprite.pixels.as_ref();
     let mut pixels = vec![0; height * 4];
     for y in 0..height {
-        let row = y * width * 4;
+        let first = y.saturating_sub(ROW_RADIUS) * width * 4;
+        let end = (y + ROW_RADIUS + 1).min(height) * width * 4;
+        let samples = ((end - first) / 4) as u32;
         for channel in 0..4 {
-            let sum = (0..width).map(|x| u32::from(source[row + x * 4 + channel])).sum::<u32>();
-            pixels[y * 4 + channel] = ((sum + width as u32 / 2) / width as u32) as u8;
+            let sum = source[first + channel..end]
+                .iter()
+                .step_by(4)
+                .map(|value| u32::from(*value))
+                .sum::<u32>();
+            pixels[y * 4 + channel] = ((sum + samples / 2) / samples) as u8;
         }
     }
     sprite.texture_width = 1;
     sprite.pixels = Arc::from(pixels);
+    Ok(())
 }
 
 // The drifting cloud is repeated edge-to-edge, so blend its narrow side edges

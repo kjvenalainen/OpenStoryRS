@@ -50,6 +50,14 @@ fn keyboard_preview_fixture(name: &str) -> KeyboardPreviewFixture {
             assignable: true,
         });
     }
+    if name.ends_with("-large-values") {
+        actions.push(KeyConfigAction {
+            label: "Red Potion".to_owned(),
+            kind: 2,
+            action: 2_000_000,
+            assignable: true,
+        });
+    }
     KeyboardPreviewFixture {
         bindings,
         actions,
@@ -899,6 +907,7 @@ pub(super) fn run(
                 None,
                 font,
                 None,
+                &mut LoginBackdropCache::default(),
             )?;
             scene.sprites.push(DecodedSprite {
                 texture_key: format!("native-character-delete-preview:{name}:dim"),
@@ -1041,20 +1050,43 @@ pub(super) fn run(
                     );
                 }
             }
-            if name.starts_with("hud-quickslot") {
-                for slot in 0..8 {
+            if name.starts_with("hud-quickslot")
+                && let Some(sprite) = scene
+                    .sprites
+                    .iter()
+                    .find(|sprite| sprite.texture_key == "quickslots:preview")
+            {
+                let panel = ui_foundation::UiRect::new(
+                    sprite.rect.x,
+                    sprite.rect.y,
+                    sprite.rect.width,
+                    sprite.rect.height,
+                );
+                let slots = (0..8).map(|slot| {
+                    let cell = ui_foundation::QUICKSLOT_GRID.cell(slot);
+                    ui_foundation::UiRect::new(
+                        panel.x + cell.x,
+                        panel.y + cell.y,
+                        cell.width,
+                        cell.height,
+                    )
+                });
+                for (index, rect) in slots
+                    .chain(ui_foundation::quickslot_drag_edges(panel))
+                    .enumerate()
+                {
                     draw_rect_outline(
                         &mut image,
                         CANVAS_WIDTH,
                         CANVAS_HEIGHT,
                         SpriteRect {
-                            x: QUICKSLOT_PANEL_X + ui_foundation::QUICKSLOT_GRID.cell(slot).x,
-                            y: QUICKSLOT_PANEL_Y + ui_foundation::QUICKSLOT_GRID.cell(slot).y,
-                            width: 32.0,
-                            height: 30.0,
+                            x: rect.x,
+                            y: rect.y,
+                            width: rect.width,
+                            height: rect.height,
                             blend_mode: BlendMode::Alpha,
                         },
-                        hitbox_color(slot),
+                        hitbox_color(index),
                     );
                 }
             }
@@ -1858,13 +1890,13 @@ fn build_scene(
                     rect: SpriteRect {
                         x: QUICKSLOT_PANEL_X,
                         y: QUICKSLOT_PANEL_Y,
-                        width: 151.0,
-                        height: 80.0,
+                        width: QUICKSLOT_PANEL_WIDTH as f32,
+                        height: QUICKSLOT_PANEL_HEIGHT as f32,
                         blend_mode: BlendMode::Alpha,
                     },
                     depth_order: 0,
-                    texture_width: 151,
-                    texture_height: 80,
+                    texture_width: QUICKSLOT_PANEL_WIDTH,
+                    texture_height: QUICKSLOT_PANEL_HEIGHT,
                     pixels: Arc::from(quickslot_pixels),
                 });
             }
@@ -1973,7 +2005,7 @@ fn build_scene(
             })
         }
         "page-login" | "page-login-active" => {
-            let mut scene = load_login_scene(map, legacy_ui)?;
+            let mut scene = load_login_scene(map, legacy_ui, &mut LoginBackdropCache::default())?;
             scene.sprites.push(field_sprite(
                 font,
                 "sample",
@@ -2029,6 +2061,7 @@ fn build_scene(
         | "page-world-map-search-long"
         | "page-world-map-search-pending"
         | "page-world-map-result"
+        | "page-world-map-selected"
         | "page-world-map-towns"
         | "page-world-map-teleport-confirmation" => {
             let query = match name {
@@ -2055,6 +2088,7 @@ fn build_scene(
                 matches!(
                     name,
                     "page-world-map-result"
+                        | "page-world-map-selected"
                         | "page-world-map-towns"
                         | "page-world-map-teleport-confirmation"
                 )
@@ -2073,7 +2107,8 @@ fn build_scene(
                 0,
                 (name == "page-world-map-link").then_some(0),
                 (name == "page-world-map-marker").then_some(0),
-                (name == "page-world-map-result").then_some(200_000_000),
+                matches!(name, "page-world-map-result" | "page-world-map-selected")
+                    .then_some(200_000_000),
                 &visited_towns,
                 strings,
                 font,
@@ -2144,9 +2179,19 @@ fn build_scene(
                     })
                     .collect(),
             }];
-            load_world_selection_scene(map, legacy_ui, &worlds, Some(0), 0)
+            load_world_selection_scene(
+                map,
+                legacy_ui,
+                &worlds,
+                Some(0),
+                0,
+                &mut LoginBackdropCache::default(),
+            )
         }
-        "page-character-select-empty" | "page-character-select-populated" => {
+        "page-character-select-empty"
+        | "page-character-select-populated"
+        | "page-character-select-tall-scroll" => {
+            let tall_scroll = name == "page-character-select-tall-scroll";
             let characters = if name == "page-character-select-empty" {
                 openstory_protocol::CharacterList {
                     channel_id: 0,
@@ -2162,7 +2207,7 @@ fn build_scene(
                 // One selected character plus five open slots shows the native
                 // parchment, selection glow, silhouettes, page arrows, and
                 // cash equipment over the underlying gear.
-                let characters = vec![openstory_protocol::CharacterInfo {
+                let mut characters = vec![openstory_protocol::CharacterInfo {
                     id: 1,
                     stats: openstory_protocol::CharacterStats {
                         name: "Ommlettes".to_owned(),
@@ -2178,6 +2223,25 @@ fn build_scene(
                     },
                     look,
                 }];
+                if tall_scroll {
+                    characters.push(openstory_protocol::CharacterInfo {
+                        id: 2,
+                        stats: openstory_protocol::CharacterStats {
+                            name: "MapleHero".to_owned(),
+                            level: 120,
+                            job: 1111,
+                            strength: 32_767,
+                            dexterity: 32_767,
+                            intelligence: 32_767,
+                            luck: 32_767,
+                            fame: 13_337,
+                            rank: Some((123_456, 0)),
+                            job_rank: Some((42, 0)),
+                            ..Default::default()
+                        },
+                        look: fixture_look(),
+                    });
+                }
                 openstory_protocol::CharacterList {
                     channel_id: 0,
                     characters,
@@ -2192,10 +2256,11 @@ fn build_scene(
                 item_archive,
                 &characters,
                 0,
-                0,
+                usize::from(tall_scroll),
                 None,
                 font,
                 None,
+                &mut LoginBackdropCache::default(),
             )
         }
         "page-character-create-explorer"
@@ -2219,6 +2284,7 @@ fn build_scene(
                 &creation,
                 font,
                 Some(("Bera", 4)),
+                &mut LoginBackdropCache::default(),
             )?;
             let modal_message = match name {
                 "page-character-create-name-taken" => Some(CREATION_NAME_TAKEN),
@@ -2587,18 +2653,22 @@ fn build_minimap_scene(
     let ui_assets = minimap::UiAssets::load(ui_archive)?;
     let presentation = match name {
         "hud-minimap-collapsed" => minimap::Presentation::Collapsed,
-        "hud-minimap-normal" => minimap::Presentation::Normal,
-        "hud-minimap-expanded" => minimap::Presentation::Expanded,
+        "hud-minimap-normal" | "hud-minimap-npc-selected-normal" => minimap::Presentation::Normal,
+        "hud-minimap-expanded"
+        | "hud-minimap-npc-search"
+        | "hud-minimap-npc-selected"
+        | "hud-minimap-npc-selected-dim" => minimap::Presentation::Expanded,
         _ => return Err(format!("unknown minimap preview {name:?}")),
     };
     let units = 2.0_f32.powi(i32::from(data.magnification));
-    let markers = [
+    let mut markers = vec![
         minimap::Marker {
             kind: minimap::MarkerKind::Player,
             x: -data.center_x + 32.0 * units,
             y: -data.center_y + 26.0 * units,
             facing_left: false,
             name: None,
+            npc_object_id: None,
             sprite: None,
         },
         minimap::Marker {
@@ -2607,6 +2677,7 @@ fn build_minimap_scene(
             y: -data.center_y + 29.0 * units,
             facing_left: false,
             name: Some("Maple Guide"),
+            npc_object_id: Some(1),
             sprite: None,
         },
         minimap::Marker {
@@ -2615,9 +2686,31 @@ fn build_minimap_scene(
             y: -data.center_y + 18.0 * units,
             facing_left: true,
             name: None,
+            npc_object_id: None,
             sprite: None,
         },
     ];
+    let mut search = minimap::NpcSearch::default();
+    let start = Instant::now();
+    let mut now = start;
+    if name.starts_with("hud-minimap-npc-") {
+        markers.push(minimap::Marker {
+            x: -data.center_x + 75.0 * units,
+            y: -data.center_y + 43.0 * units,
+            name: Some("Maple Administrator"),
+            npc_object_id: Some(2),
+            ..markers[1]
+        });
+        search.edit("maple");
+        if name == "hud-minimap-npc-search" {
+            search.focused = true;
+        } else {
+            search.select(map_id, 1, markers[1].x, markers[1].y, start);
+            if name.ends_with("-dim") {
+                now += Duration::from_millis(400);
+            }
+        }
+    }
     let map_name =
         map_string_name(string_archive, map_id).unwrap_or_else(|| format!("Map {map_id}"));
     let street_name =
@@ -2637,6 +2730,8 @@ fn build_minimap_scene(
             height: GAMEPLAY_VIEW_HEIGHT,
         }),
         &markers,
+        &search,
+        now,
         font,
     )?;
     let mut sprites = vec![DecodedSprite {
@@ -2653,7 +2748,8 @@ fn build_minimap_scene(
         texture_height: panel.height,
         pixels: Arc::from(panel.pixels),
     }];
-    if let Some(npc_region) = panel.npc_hit_regions.first()
+    if !name.starts_with("hud-minimap-npc-")
+        && let Some(npc_region) = panel.npc_hit_regions.first()
         && let Ok(tooltip) = minimap::render_npc_tooltip(&npc_region.name, font)
     {
         let (x, y) = minimap::npc_tooltip_position(
@@ -5813,13 +5909,13 @@ fn build_native_window_scene(
             rect: SpriteRect {
                 x: QUICKSLOT_PANEL_X,
                 y: QUICKSLOT_PANEL_Y,
-                width: 151.0,
-                height: 80.0,
+                width: QUICKSLOT_PANEL_WIDTH as f32,
+                height: QUICKSLOT_PANEL_HEIGHT as f32,
                 blend_mode: BlendMode::Alpha,
             },
             depth_order: 0,
-            texture_width: 151,
-            texture_height: 80,
+            texture_width: QUICKSLOT_PANEL_WIDTH,
+            texture_height: QUICKSLOT_PANEL_HEIGHT,
             pixels: Arc::from(pixels),
         });
         let hovered_cell = ui_foundation::QUICKSLOT_GRID.cell(1);

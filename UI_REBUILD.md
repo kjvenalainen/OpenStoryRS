@@ -162,11 +162,12 @@ are placed by their visible bounds, fixing the previous 32px origin displacement
 Reference fixtures use NX spell/potion artwork and counts 251/245. No screenshot
 pixels or archives are included in the live renderer.
 
-Binding and quick-slot edits are drafts until OK. Cancel/close/Escape discard
-them, Default supplies the classic mapping, and Clear All empties the draft.
-Only changed wire keys are sent through the existing v83 request writer.
-Unbound actions beyond the two visible tray rows remain available by scrolling.
-F12 enters quick-slot editing; Escape returns to the keyboard, and OK saves it.
+OK, Enter, Escape, and the close button save the draft when they close the
+panel. Cancel discards it. Default supplies the classic mapping, and Clear All
+empties the draft. Only changed wire keys are sent through the existing v83
+request writer. The tray preserves designated settings slots and shows unbound
+actions across scrollable rows. Inventory item icons appear on assigned keys.
+F12 enters quick-slot editing. Escape returns to the keyboard from that editor.
 
 Additional previews: `panel-keyboard-settings-empty`,
 `panel-keyboard-settings-capture`, `panel-keyboard-settings-scroll`, and

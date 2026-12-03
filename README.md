@@ -26,7 +26,8 @@ The client remembers the last windowed size and position, and avoids restoring a
 on a disconnected display.
 Both modes scale with letterboxing. Frames render at a 2x or 3x integer scale with sharp bilinear sprite sampling, then
 use linear-light Lanczos-2 filtering to fit the window while keeping bitmap text and
-sprite edges crisp. The
+sprite edges crisp. The client softens baked dithering in login scenery, parchment,
+and map backgrounds before scaling. The
 account and password fields accept text; the password is masked. The selected world and channel
 can be used to request a character list. Characters display name, level, job, and map.
 In the field, the camera keeps the player above the status bar and uses the visible
@@ -44,6 +45,7 @@ If the server reports that its Terms of Service have not been accepted, the clie
 asks the player to review them; clicking OK or pressing Enter sends acceptance, while
 Escape cancels.
 The selection screen follows the legacy three-slot layout and pages through all characters returned by the server.
+Character stats and rankings align to the cells of the selected character's parchment scroll.
 Character previews render server-supplied masked cash equipment, weapon stickers, and equipped
 pets alongside the saved skin, face, and hair appearance.
 Click a character's avatar or the Start sign to enter; Enter also selects the highlighted character. Character
@@ -122,15 +124,17 @@ frames animate locally and for other visible players.
 Press Backslash to open the key bindings panel. The client loads the v83 server key map,
 uses bound skills, items, and gameplay actions, and lets you rebind 44 supported built-in
 menu, gameplay, and face actions. It preserves unsupported saved actions so they remain
-visible and can be cleared. The Family shortcut uses the v83 action 26. The panel also
-lists learned active skills and usable inventory items by their localized names; stale
-skill/item bindings stay visible so they can be cleared.
+visible and can be cleared. The Family shortcut uses the v83 action 26. The panel lists
+learned active skills and names bound items when selected. Stale skill and item bindings
+stay visible so they can be cleared.
 Click a bound key or an action in the two-row tray, then click or press the replacement
-key. You can also drag an action onto a key, or drag a bound action into the tray to
-unbind it; Backspace clears the selected binding. The mouse wheel and Up/Down scroll
-additional tray rows; 1–8 select the first eight visible unbound actions.
-**OK** (or Enter) applies the draft using the existing v83 key-map request;
-**Cancel**, the close button, and Escape discard it. **Default** restores the
+key. You can drag an action or inventory item onto a key. Drag a bound action into the tray
+or press Backspace to clear the selected binding. Designated tray slots stay open when
+their settings are bound. Inventory item icons appear on their assigned keys.
+The mouse wheel and Up/Down scroll additional tray rows. Keys 1–8 select the first eight
+visible unbound actions.
+**OK**, Enter, Escape, and the close button save edits when they close the panel.
+**Cancel** discards the draft. **Default** restores the
 classic layout and quick-slot keys, and **Clear All** clears the binding draft. Click
 **Change Quick Slots** or press F12 inside this panel to open the original quick-slot editor;
 select a slot and press its new key, or click a visible key outside the editor. Reusing a key
@@ -138,9 +142,10 @@ swaps its previous slot. Click **Change Quick Slots** again or press Escape to r
 reserved for closing dialogs. Equipment opens the worn-equipment window, Messenger opens
 the Messenger panel. The displayed default layout also drives gameplay until the server
 provides a key map; cleared or rebound keys never fall back to hard-coded shortcuts.
+In the field, drag the quickslot panel by its outer frame to move it. The client remembers its position.
 The default Z key picks up nearby items. The default U and V keys open Alliance and Guild BBS. Pet equipment and Events are also
 assignable from the tray. The client extensions use menu action IDs 43–45 for Guild BBS,
-Alliance, and pet equipment; existing v83 action IDs are unchanged. Quick-slot edits are saved with OK and use
+Alliance, and pet equipment; existing v83 action IDs are unchanged. Saved quick-slot edits use
 the legacy `QuickSlotKeys` setting and override the server's login-time layout. The Macro
 button opens the Sword, Book, and Shield rows on the right of the Skills window. Drag learned
 skills from the book into the three slots in each row, or right-click a slot to clear it.
@@ -152,6 +157,10 @@ inventory stacks. Click a filled slot to run its binding, or drag a Use, Setup, 
 Cash inventory item onto a slot to update that key on the server. The minimap
 loads its map bitmap and portals from `Map.nx`, shows the player,
 NPCs, mobs, and other characters, and cycles through collapsed, normal, and expanded views.
+Use **Search NPCs** next to the title in expanded view to filter current-map NPCs by name.
+Click a result or use the arrow keys and Enter to put a World Map pin above the NPC's
+blinking pink minimap dot. The pin stays when the minimap is collapsed or the map changes,
+and reappears on its original map. Click **×** in the search field to clear the selection.
 Town maps open expanded, and the max-size button is disabled at its limit. It can also open
 the World Map. Messenger handles
 server invitations, three v83 room slots, chat, invite/decline, and dragging the window.
@@ -160,7 +169,9 @@ marker, and lets you navigate regional links. The search field filters regional 
 by full or partial map name, description, or ID as you type. It also searches the localized
 map catalog across regions, ranks exact and prefix name matches first, and shows a scrollable
 list with long names wrapped. Selecting a result opens its regional map and highlights the matching marker;
-this is map browsing, not character travel. Hovered markers show their map details and
+this is map browsing, not character travel. A marked location stays selected across map
+navigation and closing the World Map; reopening it shows the marked region. Click the
+selected marker again to clear it. Hovered markers show their map details and
 optional NX route image. Automatic travel remains open work.
 The client sends v83 movement snapshots when position, prior position, foothold, or
 stance changes. Remote spawn, removal, movement, and look updates now drive visible

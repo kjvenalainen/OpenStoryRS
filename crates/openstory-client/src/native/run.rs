@@ -315,12 +315,14 @@ pub fn run() -> Result<(), String> {
             &font,
         );
     }
-    let login_scene = load_login_scene(&map_archive, &legacy_ui_archive)?;
+    let mut login_backdrops = LoginBackdropCache::default();
+    let login_scene = load_login_scene(&map_archive, &legacy_ui_archive, &mut login_backdrops)?;
     debug_ui_stage("assets loaded; creating Winit event loop");
     let event_loop = EventLoop::new().map_err(|error| error.to_string())?;
     debug_ui_stage("event loop created; initializing client state");
     let mut app = ClientApp::new(
         login_scene,
+        login_backdrops,
         font,
         connect_to,
         map_archive,

@@ -57,8 +57,8 @@ fn render_quickslot_panel_pixels(
     cooldown_remaining: &[f32; 8],
     active_skill_slots: &[bool; 8],
 ) -> Vec<u8> {
-    const WIDTH: usize = 151;
-    const HEIGHT: usize = 80;
+    const WIDTH: usize = QUICKSLOT_PANEL_WIDTH as usize;
+    const HEIGHT: usize = QUICKSLOT_PANEL_HEIGHT as usize;
     let mut pixels = vec![0_u8; WIDTH * HEIGHT * 4];
     let has_nx_background = background.is_some();
     if let Some((source_width, source_height, source)) = background {
@@ -397,12 +397,10 @@ fn append_map_background_frame(
         let pixels = bitmap
             .decode_bgra_shared()
             .map_err(|error| error.to_string())?;
-        let cached = (
-            u32::from(bitmap.width()),
-            u32::from(bitmap.height()),
-            origin,
-            pixels,
-        );
+        let width = u32::from(bitmap.width());
+        let height = u32::from(bitmap.height());
+        let pixels = openstory_render::soften_dither_bgra(width, height, &pixels);
+        let cached = (width, height, origin, pixels);
         cache.insert(path.to_owned(), cached.clone());
         cached
     };

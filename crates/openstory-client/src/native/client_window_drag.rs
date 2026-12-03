@@ -60,6 +60,12 @@ impl ClientApp {
                 STATUS_PANEL_WIDTH as f32,
                 STATUS_PANEL_HEIGHT as f32,
             ),
+            DialogWindow::Quickslot if self.current_field.is_some() && self.show_quickslots => (
+                QUICKSLOT_PANEL_X + self.viewport_center_offset_x(),
+                QUICKSLOT_PANEL_Y,
+                QUICKSLOT_PANEL_WIDTH as f32,
+                QUICKSLOT_PANEL_HEIGHT as f32,
+            ),
             DialogWindow::Settings if self.show_settings => (
                 self.settings_panel_left(),
                 SETTINGS_PANEL_Y,
@@ -371,13 +377,7 @@ impl ClientApp {
             }
             DialogWindow::Settings => self.cancel_settings(),
             DialogWindow::KeyConfig => {
-                if self.quickslot_key_capture.take().is_some()
-                    || self.key_config_capture.take().is_some()
-                {
-                    self.refresh_key_config_texture();
-                } else {
-                    self.close_key_config(false);
-                }
+                self.handle_key_config_key(PhysicalKey::Code(KeyCode::Escape), false);
             }
             DialogWindow::QuestHelper => return false,
             DialogWindow::OwlSearch => {
@@ -487,7 +487,7 @@ impl ClientApp {
                     self.monster_book_animation_texture = None;
                 }
             }
-            DialogWindow::Minimap => return false,
+            DialogWindow::Quickslot | DialogWindow::Minimap => return false,
         }
         true
     }
@@ -498,6 +498,10 @@ impl ClientApp {
             .get(&window)
             .copied()
             .unwrap_or((0.0, 0.0));
+        // The docked quickslot artwork extends below the canvas at its default position.
+        if window == DialogWindow::Quickslot && offset == (0.0, 0.0) {
+            return offset;
+        }
         let Some(base) = self.dialog_window_rect(window) else {
             return offset;
         };
@@ -663,6 +667,55 @@ impl ClientApp {
             grab_x: cursor.x - actual.x,
             grab_y: cursor.y - actual.y,
         });
+        true
+    }
+
+    pub(super) fn quickslot_panel_rect(&self) -> Option<ui_foundation::UiRect> {
+        let base = self.dialog_window_rect(DialogWindow::Quickslot)?;
+        let (offset_x, offset_y) = self.dialog_window_offset(DialogWindow::Quickslot);
+        Some(ui_foundation::UiRect::new(
+            base.x + offset_x,
+            base.y + offset_y,
+            base.width,
+            base.height,
+        ))
+    }
+
+    pub(super) fn begin_quickslot_drag(&mut self, cursor: Point) -> bool {
+        let Some(panel) = self.quickslot_panel_rect() else {
+            return false;
+        };
+        if !ui_foundation::quickslot_drag_edges(panel)
+            .iter()
+            .any(|edge| edge.contains(cursor.x, cursor.y))
+        {
+            return false;
+        }
+        self.dialog_window_drag = Some(DialogWindowDrag {
+            window: DialogWindow::Quickslot,
+            grab_x: cursor.x - panel.x,
+            grab_y: cursor.y - panel.y,
+        });
+        if self.update_inventory_hover() {
+            self.refresh_inventory_tooltip_texture();
+        }
+        true
+    }
+
+    pub(super) fn finish_quickslot_drag(&mut self) -> bool {
+        if !self
+            .dialog_window_drag
+            .is_some_and(|drag| drag.window == DialogWindow::Quickslot)
+        {
+            return false;
+        }
+        self.dialog_window_drag = None;
+        if self
+            .dialog_window_offsets
+            .contains_key(&DialogWindow::Quickslot)
+        {
+            self.persist_dialog_window_position(DialogWindow::Quickslot);
+        }
         true
     }
 

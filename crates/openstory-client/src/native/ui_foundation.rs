@@ -182,6 +182,29 @@ pub(super) const QUICKSLOT_GRID: UiGrid = UiGrid {
     cell_height: 30.0,
 };
 
+pub(super) fn quickslot_drag_edges(panel: UiRect) -> [UiRect; 4] {
+    let grid = QUICKSLOT_GRID;
+    let last = grid.cell(grid.columns * grid.rows - 1);
+    let grid_right = last.x + last.width;
+    let grid_bottom = last.y + last.height;
+    [
+        UiRect::new(panel.x, panel.y, panel.width, grid.y),
+        UiRect::new(panel.x, panel.y + grid.y, grid.x, grid_bottom - grid.y),
+        UiRect::new(
+            panel.x + grid_right,
+            panel.y + grid.y,
+            panel.width - grid_right,
+            grid_bottom - grid.y,
+        ),
+        UiRect::new(
+            panel.x,
+            panel.y + grid_bottom,
+            panel.width,
+            panel.height - grid_bottom,
+        ),
+    ]
+}
+
 pub(super) fn inventory_tab(index: usize) -> UiRect {
     UiRect::new(3.0 + index as f32 * 34.0, 25.0, 33.0, 17.0)
 }
@@ -512,6 +535,39 @@ mod tests {
             Some(23)
         );
         assert_eq!(grid.hit(f32::NAN, 0.0), None);
+    }
+
+    #[test]
+    fn quickslot_frame_handles_leave_slots_and_gaps_free_when_moved() {
+        let panel = UiRect::new(
+            230.0,
+            310.0,
+            super::super::QUICKSLOT_PANEL_WIDTH as f32,
+            super::super::QUICKSLOT_PANEL_HEIGHT as f32,
+        );
+        let edges = quickslot_drag_edges(panel);
+        let in_edge = |x, y| {
+            edges
+                .iter()
+                .any(|edge| edge.contains(panel.x + x, panel.y + y))
+        };
+        assert!(in_edge(75.0, 7.0));
+        assert!(in_edge(6.0, 40.0));
+        assert!(in_edge(144.0, 40.0));
+        assert!(in_edge(75.0, 72.0));
+        assert!(!in_edge(-1.0, 40.0));
+        assert!(!in_edge(39.0, 20.0));
+        assert!(!in_edge(20.0, 38.0));
+
+        for slot in 0..8 {
+            let cell = QUICKSLOT_GRID.cell(slot);
+            for x in [cell.x, cell.x + cell.width - 1.0] {
+                for y in [cell.y, cell.y + cell.height - 1.0] {
+                    assert!(!in_edge(x, y));
+                    assert_eq!(QUICKSLOT_GRID.hit(x, y), Some(slot));
+                }
+            }
+        }
     }
 
     #[test]

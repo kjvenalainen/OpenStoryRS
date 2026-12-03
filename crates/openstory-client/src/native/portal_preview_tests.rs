@@ -389,8 +389,11 @@ fn check_portal(map_id: i32, anchor: (f64, f64), floor_y: f64, destination: i32)
                 y: scene.player.y as f32,
                 facing_left: false,
                 name: None,
+                npc_object_id: None,
                 sprite: None,
             }],
+            &minimap::NpcSearch::default(),
+            Instant::now(),
             &font,
         )
         .unwrap();
