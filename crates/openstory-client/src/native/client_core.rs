@@ -1548,6 +1548,10 @@ impl ClientApp {
                     as u64
                     * u64::from(frame.updates),
             ),
+            AvatarMotion::Attack(_) => Duration::from_secs_f64(
+                0.008 * f64::from(frame.updates)
+                    * (1.7 - f64::from(scene.attack_animation_speed) / 10.0).clamp(0.2, 3.0),
+            ),
             _ => Duration::from_millis(8 * u64::from(frame.updates)),
         };
         scene.advance_avatar_animation(
@@ -1639,6 +1643,11 @@ impl ClientApp {
                     return;
                 }
                 1 => {
+                    // The key-down handler already toggled buffs. Holding the key
+                    // must not repeatedly flip their auto-recast state.
+                    if super::client_cash_skills::held_skill_is_toggleable_buff(&self.skill_archive, &self.skills, binding.action) {
+                        continue;
+                    }
                     if teleport_cast_blocked(binding.action, self.map_scene.as_ref()) {
                         continue;
                     }
@@ -1715,14 +1724,31 @@ impl ClientApp {
             skill.map(|skill| skill.magic_damage),
         );
         if let Some(skill) = skill {
+            apply_special_skill_damage_range(&mut attack_stats, skill.id);
             attack_stats.magic_damage = skill.magic_damage;
+            attack_stats.element = self.skill_archive.root()
+                .resolve(&format!("{:03}.img/skill/{:07}", skill.id / 10_000, skill.id))
+                .ok().flatten().and_then(|node| string_property(&node, "elemAttr"))
+                .and_then(|value| value.bytes().next());
             attack_stats.fixed_damage = skill.fixed_damage;
-            // Upstream selects DMG_MAGIC when the level has `mad`, but its
-            // attack range still comes from CharStats' weapon formula. `mad`
-            // itself is not folded into damage there.
-            if !skill.magic_damage && skill.fixed_damage.is_none() {
-                attack_stats.minimum_damage *= skill.damage_multiplier;
-                attack_stats.maximum_damage *= skill.damage_multiplier;
+            if skill.magic_damage && skill.fixed_damage.is_none() {
+                if let Some(level) =
+                    learned_skill_level(&self.skill_archive, &self.skills, skill.id)
+                {
+                    let power = integer_property(&level, "mad").unwrap_or(0);
+                    let mastery = integer_property(&level, "mastery").unwrap_or(0);
+                    if power > 0 {
+                        (attack_stats.minimum_damage, attack_stats.maximum_damage) =
+                            v83_spell_damage_range(
+                                attack_stats.magic_total,
+                                attack_stats.total_intelligence,
+                                power,
+                                mastery,
+                            );
+                    }
+                }
+            } else if skill.fixed_damage.is_none() {
+                attack_stats.skill_damage_multiplier = skill.damage_multiplier;
             }
         }
         // Upstream prepare_attack reduces degenerate close-range attacks to
@@ -1787,6 +1813,7 @@ impl ClientApp {
             .then(|| {
                 character_skill_action_stance(
                     &self.skill_archive,
+                    &self.character_archive,
                     &character.look,
                     skill_id,
                     skill_level,
@@ -2001,7 +2028,12 @@ impl ClientApp {
                 (rounded_i16(scene.player.x), rounded_i16(scene.player.y)),
             );
         }
-        scene.start_attack(stance, &mut self.sprite_draws);
+        let visual_stance = character_skill_visual_stance(
+            &self.skill_archive, &character.look, skill_id, skill_level,
+        ).filter(|visual| scene.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual)))
+            .unwrap_or(stance);
+        scene.attack_animation_speed = attack_stats.speed;
+        scene.start_attack(visual_stance, &mut self.sprite_draws);
         let regular_action = skill_id == 0
             || character_skill_action_name(
                 &self.skill_archive,

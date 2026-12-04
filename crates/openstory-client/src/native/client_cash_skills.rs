@@ -1,5 +1,112 @@
 use super::*;
 
+// v83 encodes many timed self/party buffs in generic x/y/prop fields rather
+// than named stat fields. Exclude summons, enemy debuffs and movement skills.
+fn is_known_maintained_buff(skill_id: i32) -> bool {
+    matches!(
+        skill_id,
+        1_001
+            | 1_005
+            | 1_011
+            | 10_001_001
+            | 10_001_005
+            | 10_001_011
+            | 20_001_001
+            | 20_001_005
+            | 20_001_011
+            | 20_011_001
+            | 20_011_005
+            | 1_101_004
+            | 1_101_005
+            | 1_201_004
+            | 1_201_005
+            | 1_301_004
+            | 1_301_005
+            | 2_111_005
+            | 2_211_005
+            | 3_101_002
+            | 3_201_002
+            | 4_101_003
+            | 4_201_002
+            | 5_101_006
+            | 5_201_003
+            | 11_101_001
+            | 12_101_004
+            | 13_101_001
+            | 14_101_002
+            | 15_101_002
+            | 21_001_003
+            | 22_141_002
+            | 1_101_007
+            | 1_201_007
+            | 1_301_007
+            | 1_111_002
+            | 1_311_008
+            | 1_211_003
+            ..=1_211_008
+                | 1_221_003
+                | 1_221_004
+                | 1_121_000
+                | 1_221_000
+                | 1_321_000
+                | 1_121_002
+                | 1_221_002
+                | 1_321_002
+                | 2_001_002
+                | 2_301_003
+                | 2_311_003
+                | 2_121_000
+                | 2_221_000
+                | 2_321_000
+                | 2_121_002
+                | 2_221_002
+                | 2_321_002
+                | 2_121_004
+                | 2_221_004
+                | 2_321_004
+                | 2_321_005
+                | 3_101_004
+                | 3_201_004
+                | 3_121_000
+                | 3_221_000
+                | 3_121_002
+                | 3_221_002
+                | 3_121_007
+                | 3_121_008
+                | 4_001_003
+                | 4_111_001
+                | 4_111_002
+                | 4_121_000
+                | 4_121_006
+                | 4_211_003
+                | 4_211_005
+                | 4_221_000
+                | 5_111_005
+                | 5_121_000
+                | 5_121_003
+                | 5_121_009
+                | 5_221_000
+                | 5_221_010
+                | 11_111_001
+                | 11_111_007
+                | 12_001_001
+                | 12_101_005
+                | 13_101_003
+                | 13_101_006
+                | 14_001_003
+                | 14_111_000
+                | 15_101_006
+                | 15_111_002
+                | 15_111_005
+                | 15_111_006
+                | 22_111_001
+                | 22_121_001
+                | 22_131_001
+                | 22_151_003
+                | 22_171_000
+    )
+}
+
 fn is_stat_buff_skill_stats(stats: &openstory_assets::NxNode) -> bool {
     if integer_property(stats, "time").is_none_or(|duration| duration <= 0) {
         return false;
@@ -31,8 +138,46 @@ fn is_stat_buff_skill_stats(stats: &openstory_assets::NxNode) -> bool {
     ]
     .iter()
     .any(|key| integer_property(stats, key).is_some_and(|value| value > 0));
-    let is_attack_speed_booster = integer_property(stats, "x").is_some_and(|value| value < 0);
-    has_positive_stat || is_attack_speed_booster
+    has_positive_stat
+}
+
+fn is_toggleable_buff_skill(skill_id: i32, stats: &openstory_assets::NxNode) -> bool {
+    integer_property(stats, "time").is_some_and(|time| time > 0)
+        && (is_known_maintained_buff(skill_id) || is_stat_buff_skill_stats(stats))
+}
+
+pub(super) fn held_skill_is_toggleable_buff(
+    archive: &NxArchive,
+    skills: &HashMap<i32, openstory_protocol::SkillEntry>,
+    skill_id: i32,
+) -> bool {
+    let Some(stats) = learned_skill_level(archive, skills, skill_id) else {
+        return false;
+    };
+    let is_buff = is_toggleable_buff_skill(skill_id, &stats);
+    if !is_buff {
+        return false;
+    }
+    let path = format!("{:03}.img/skill/{skill_id:07}/hit", skill_id / 10_000);
+    let has_hit = archive.root().resolve(&path).ok().flatten().is_some();
+    !skill_has_attack_damage(
+        skill_id,
+        skill_damage_value(skill_id, &stats),
+        integer_property(&stats, "mad").unwrap_or(0),
+        integer_property(&stats, "fixdamage").unwrap_or(0),
+        is_buff,
+        has_hit,
+    )
+}
+
+fn skill_damage_value(skill_id: i32, stats: &openstory_assets::NxNode) -> i64 {
+    integer_property(stats, "damage")
+        .or_else(|| {
+            (skill_id == 3_101_005)
+                .then(|| integer_property(stats, "x"))
+                .flatten()
+        })
+        .unwrap_or(0)
 }
 
 fn skill_has_attack_damage(
@@ -43,6 +188,10 @@ fn skill_has_attack_damage(
     stat_buff: bool,
     has_hit_effect: bool,
 ) -> bool {
+    // Several v83 buffs carry `damage` or `mad` as buff parameters.
+    if is_known_maintained_buff(skill_id) {
+        return false;
+    }
     is_known_attack_skill(skill_id)
         || damage > 0
         || fixed > 0
@@ -1104,7 +1253,7 @@ impl ClientApp {
                     .ok()
                     .flatten()
                     .or_else(|| level_nodes.first().cloned());
-                let stat_buff = stats.as_ref().is_some_and(is_stat_buff_skill_stats);
+                let stat_buff = stats.as_ref().is_some_and(|stats| is_toggleable_buff_skill(id, stats));
                 let has_hit_effect = node.child("hit").ok().flatten().is_some();
                 let (
                     attack,
@@ -1122,7 +1271,7 @@ impl ClientApp {
                 ) = stats.map_or(
                     (false, false, 1, 1, 1, 0.0, 1.0, None, None, 0, 0, 0),
                     |stats| {
-                        let damage = integer_property(&stats, "damage").unwrap_or(0);
+                        let damage = skill_damage_value(id, &stats);
                         let mad = integer_property(&stats, "mad").unwrap_or(0);
                         let fixed = integer_property(&stats, "fixdamage").unwrap_or(0);
                         let attack = skill_has_attack_damage(
@@ -1536,10 +1685,10 @@ mod stat_buff_classification_tests {
         use super::*;
         let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
         let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
-        for (id, expected_attack) in [(2_201_004, true), (2_201_001, false)] {
+        for (id, expected_attack) in [(2_201_004, true), (2_201_001, false), (15_101_006, false)] {
             let skill = archive
                 .root()
-                .resolve(&format!("220.img/skill/{id}"))
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
                 .unwrap()
                 .unwrap();
             let stats = skill.resolve("level/1").unwrap().unwrap();
@@ -1557,7 +1706,98 @@ mod stat_buff_classification_tests {
     }
 
     #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks v83 timed buff metadata"]
+    fn v83_buffs_across_classes_are_toggleable_without_misclassifying_attacks() {
+        use super::*;
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let held = [2_101_001, 3_101_004, 2_201_003, 4_001_344]
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    openstory_protocol::SkillEntry {
+                        id,
+                        level: 1,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        assert!(held_skill_is_toggleable_buff(&archive, &held, 2_101_001));
+        assert!(held_skill_is_toggleable_buff(&archive, &held, 3_101_004));
+        assert!(!held_skill_is_toggleable_buff(&archive, &held, 2_201_003));
+        assert!(!held_skill_is_toggleable_buff(&archive, &held, 4_001_344));
+        for id in [
+            1_101_007, 1_111_002, 1_211_003, 1_301_007, 1_121_000, 1_121_002, 2_001_002, 2_101_001,
+            2_311_003, 2_121_004, 3_101_004, 3_121_002, 4_001_003, 4_111_002, 4_211_005, 5_101_006,
+            5_111_005, 5_121_009, 5_201_003, 11_111_001, 12_001_001, 13_101_003, 14_111_000,
+            15_101_006,
+        ] {
+            let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
+            let skill = archive
+                .root()
+                .resolve(&path)
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing {id}"));
+            let level = skill.resolve("level/1").unwrap().unwrap();
+            let buff = is_toggleable_buff_skill(id, &level);
+            assert!(buff, "buff {id} should be toggleable");
+            assert!(
+                !skill_has_attack_damage(
+                    id,
+                    integer_property(&level, "damage").unwrap_or(0),
+                    integer_property(&level, "mad").unwrap_or(0),
+                    integer_property(&level, "fixdamage").unwrap_or(0),
+                    buff,
+                    skill.child("hit").unwrap().is_some()
+                ),
+                "buff {id} is classified as attack"
+            );
+        }
+        for id in [
+            2_101_003, 2_201_003, 12_101_001, 4_001_002, 14_001_002, 1_201_006,
+        ] {
+            let skill = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let level = skill.resolve("level/1").unwrap().unwrap();
+            assert!(
+                !is_toggleable_buff_skill(id, &level),
+                "enemy debuff {id} is a toggle"
+            );
+        }
+        let arrow = archive
+            .root()
+            .resolve("310.img/skill/3101005/level/1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(skill_damage_value(3_101_005, &arrow), 72);
+        for id in [2_201_004, 2_201_005, 3_101_005, 4_001_344, 5_001_002] {
+            let skill = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let level = skill.resolve("level/1").unwrap().unwrap();
+            let buff = is_toggleable_buff_skill(id, &level);
+            let attack = skill_has_attack_damage(
+                id,
+                integer_property(&level, "damage").unwrap_or(0),
+                integer_property(&level, "mad").unwrap_or(0),
+                integer_property(&level, "fixdamage").unwrap_or(0),
+                buff,
+                skill.child("hit").unwrap().is_some(),
+            );
+            assert!(attack, "attack {id} misclassified as buff");
+        }
+    }
+
+    #[test]
     fn magic_attack_buff_is_not_classified_as_an_attack() {
+        assert!(!skill_has_attack_damage(15_101_006, 101, 11, 0, true, false));
         assert!(!skill_has_attack_damage(2_101_001, 0, 20, 0, true, false));
         assert!(skill_has_attack_damage(2_101_001, 0, 20, 0, false, false));
         assert!(skill_has_attack_damage(2_101_001, 100, 20, 0, true, false));

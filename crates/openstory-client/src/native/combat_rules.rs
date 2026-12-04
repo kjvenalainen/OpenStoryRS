@@ -36,7 +36,7 @@ fn skill_use_block_reason(
         weapon_type,
         uses_projectile,
         available_projectiles,
-        projectile_cost: skill.bullet_cost,
+        projectile_cost: if skill.attack { skill.bullet_cost } else { 0 },
     }) {
         Some(SkillUseBlockReason::NotMastered) => Some("You have not mastered that skill yet."),
         Some(SkillUseBlockReason::WrongJob) => Some("Your job cannot use that skill."),
@@ -91,7 +91,7 @@ fn stepped_target_reach(
             300.0
         }
         openstory_protocol::AttackType::Ranged if matches!(weapon_type, 145 | 146) => {
-            if matches!(skill_id, 3_001_004 | 13_001_004) {
+            if skill_id == 3_001_004 {
                 350.0
             } else {
                 300.0
@@ -383,6 +383,99 @@ fn combat_hit_chance(
     )
 }
 
+fn element_index(element: u8) -> Option<usize> {
+    match element.to_ascii_uppercase() {
+        b'F' => Some(0),
+        b'I' => Some(1),
+        b'L' => Some(2),
+        b'S' => Some(3),
+        b'H' => Some(4),
+        b'D' => Some(5),
+        _ => None,
+    }
+}
+
+fn parse_mob_elemental_resistances(value: &str) -> [u8; 6] {
+    let mut result = [0; 6];
+    for pair in value.as_bytes().chunks_exact(2) {
+        if let (Some(index), b'1'..=b'4') = (element_index(pair[0]), pair[1]) {
+            result[index] = pair[1] - b'0';
+        }
+    }
+    result
+}
+
+fn elemental_effectiveness(element: Option<u8>, resistances: [u8; 6]) -> f64 {
+    let Some(index) = element.and_then(element_index) else {
+        return 1.0;
+    };
+    match resistances[index] {
+        1 => 0.0,
+        2 => 0.5,
+        3 => 1.5,
+        _ => 1.0,
+    }
+}
+
+fn base_character_accuracy(job: u16, dexterity: i64, luck: i64) -> i32 {
+    let ranged_class = matches!(job, 300..=322 | 400..=422 | 1300..=1311 | 1400..=1411);
+    let (dex_factor, luck_factor) = if ranged_class { (0.6, 0.3) } else { (0.8, 0.5) };
+    (dexterity as f64 * dex_factor + luck as f64 * luck_factor) as i32
+}
+
+fn player_physical_hit_chance(
+    accuracy: i32,
+    attacker_level: i32,
+    target_level: i32,
+    avoid: f64,
+) -> f64 {
+    if avoid <= 0.0 {
+        return if accuracy > 0 { 1.0 } else { 0.0 };
+    }
+    let difference = target_level.saturating_sub(attacker_level).max(0) as f64;
+    (f64::from(accuracy.max(0)) / ((1.84 + 0.07 * difference) * avoid) - 1.0).clamp(0.0, 1.0)
+}
+
+// The v83 magic-hit approximation uses INT and LUK rather than weapon accuracy.
+fn magic_hit_chance(
+    intelligence: i64,
+    luck: i64,
+    attacker_level: i32,
+    target_level: i32,
+    avoid: f64,
+) -> f64 {
+    let accuracy = intelligence.max(0) / 10 + luck.max(0) / 10;
+    let level_difference = target_level.saturating_sub(attacker_level).max(0) as f64;
+    let required = (avoid.max(0.0) + 1.0) * (1.0 + 0.0415 * level_difference);
+    let ratio = accuracy as f64 / required;
+    if ratio >= 1.0 {
+        return 1.0;
+    }
+    (-2.5795 * ratio * ratio + 5.2343 * ratio - 1.6749).clamp(0.0, 1.0)
+}
+
+// v83's skill descriptions map mastery 1 to 15% and 10 to 60%.
+fn v83_skill_mastery(level_value: i64) -> f64 {
+    0.1 + level_value.clamp(0, 10) as f64 * 0.05
+}
+
+fn weapon_mastery_skills(weapon_type: i32) -> &'static [i32] {
+    match weapon_type {
+        130 | 140 => &[1_100_000, 1_200_000],
+        131 | 141 => &[1_100_001],
+        132 | 142 => &[1_200_001],
+        133 => &[4_200_000],
+        143 => &[1_300_000],
+        144 => &[1_300_001],
+        145 => &[3_100_000],
+        146 => &[3_200_000],
+        147 => &[4_100_000],
+        148 => &[5_100_001, 15_100_001],
+        149 => &[5_200_000],
+        _ => &[],
+    }
+}
+
 fn basic_attack_stats(
     character: &openstory_protocol::CharacterInfo,
     inventory: Option<&openstory_protocol::InventorySnapshot>,
@@ -578,21 +671,15 @@ fn basic_attack_stats(
         _ => (strength, dexterity),
     };
     let multiplier = weapon_damage_multiplier(weapon_type);
-    let mut mastery = 0.0;
-    let mastery_skill = match weapon_type {
-        130 | 140 => Some(1_100_000),
-        131 | 141 => Some(1_100_001),
-        132 | 142 => Some(1_200_001),
-        143 => Some(1_300_000),
-        144 => Some(1_300_001),
-        _ => None,
-    };
-    if let Some(skill_id) = mastery_skill
-        && character_can_use_skill(character.stats.job, skill_id)
-        && let Some(level) = learned_skill_level(skill_archive, skills, skill_id)
-    {
-        mastery = 0.5 + integer_property(&level, "mastery").unwrap_or(0) as f64 / 100.0;
-        accuracy_bonus = accuracy_bonus.saturating_add(integer_property(&level, "x").unwrap_or(0));
+    let mut mastery = v83_skill_mastery(0);
+    for &skill_id in weapon_mastery_skills(weapon_type) {
+        if character_can_use_skill(character.stats.job, skill_id)
+            && let Some(level) = learned_skill_level(skill_archive, skills, skill_id)
+        {
+            mastery = v83_skill_mastery(integer_property(&level, "mastery").unwrap_or(0));
+            accuracy_bonus = accuracy_bonus.saturating_add(integer_property(&level, "x").unwrap_or(0));
+            break;
+        }
     }
 
     // Angel's Blessing contributes weapon/magic attack and accuracy.
@@ -637,7 +724,7 @@ fn basic_attack_stats(
         ((primary as f32 + secondary as f32) * damage_factor) as i32 as f64;
     let accuracy = forced_stats.accuracy.map_or_else(
         || {
-            let accuracy = ((accuracy_dexterity as f32 * 0.8 + accuracy_luck as f32 * 0.5) as i32)
+            let accuracy = base_character_accuracy(character.stats.job, accuracy_dexterity, accuracy_luck)
                 .saturating_add(i32::try_from(accuracy_bonus).unwrap_or(0));
             accuracy
         },
@@ -655,7 +742,12 @@ fn basic_attack_stats(
         minimum_damage,
         maximum_damage,
         magic_total,
+        total_intelligence: intelligence,
+        total_luck: luck,
+        total_weapon_attack: weapon_attack,
         magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 1.0,
         fixed_damage: None,
         accuracy,
         // This client does not currently derive critical chance from a
@@ -746,6 +838,30 @@ fn status_detail_combat_values(
     }
 }
 
+// v83 spell power and spell mastery come from the cast skill's level data.
+fn v83_spell_damage_range(magic: i64, intelligence: i64, power: i64, mastery: i64) -> (f64, f64) {
+    let magic = magic.max(0) as f64;
+    let intelligence = intelligence.max(0) as f64;
+    let power = power.max(0) as f64;
+    let mastery = v83_skill_mastery(mastery);
+    let quadratic = magic * magic / 1000.0;
+    let minimum = ((quadratic + magic * mastery * 0.9) / 30.0 + intelligence / 200.0) * power;
+    let maximum = ((quadratic + magic) / 30.0 + intelligence / 200.0) * power;
+    (minimum, maximum)
+}
+
+fn apply_special_skill_damage_range(attack: &mut BasicAttackStats, skill_id: i32) {
+    if attack.attack_type == openstory_protocol::AttackType::Ranged
+        && matches!(skill_id, 4_001_344 | 4_121_007 | 14_001_004)
+    {
+        // Lucky Seven and Triple Throw use LUK only, independent of claw mastery.
+        let base =
+            attack.total_luck.max(0) as f64 * attack.total_weapon_attack.max(0) as f64 / 100.0;
+        attack.minimum_damage = base * 2.5;
+        attack.maximum_damage = base * 5.0;
+    }
+}
+
 fn basic_attack_damage(
     scene: &mut MapSceneRuntime,
     attack: BasicAttackStats,
@@ -757,27 +873,38 @@ fn basic_attack_damage(
     }
     if let Some(damage) = mob.fixed_damage { return (damage, false); }
     if let Some(damage) = attack.fixed_damage {
-        return (damage.clamp(1, 999_999), false);
+        return (damage.clamp(1, 99_999), false);
     }
+    let element_multiplier = elemental_effectiveness(attack.element, mob.elemental_resistances);
+    if element_multiplier == 0.0 {
+        return (1, false);
+    }
+    let minimum_damage = attack.minimum_damage * element_multiplier;
+    let maximum_damage = attack.maximum_damage * element_multiplier;
     let level_delta = (mob.level - attack.level).max(0) as f64;
     let (min_damage, max_damage) = if attack.magic_damage {
         (
-            (attack.minimum_damage - (1.0 + 0.01 * level_delta) * mob.magic_defense * 0.6).max(1.0),
-            (attack.maximum_damage - (1.0 + 0.01 * level_delta) * mob.magic_defense * 0.5).max(1.0),
+            (minimum_damage - (1.0 + 0.01 * level_delta) * mob.magic_defense * 0.6).max(1.0),
+            (maximum_damage - (1.0 + 0.01 * level_delta) * mob.magic_defense * 0.5).max(1.0),
         )
     } else {
         (
-            (attack.minimum_damage * (1.0 - 0.01 * level_delta) - mob.physical_defense * 0.6)
+            (minimum_damage * (1.0 - 0.01 * level_delta) - mob.physical_defense * 0.6)
                 .max(1.0),
-            (attack.maximum_damage * (1.0 - 0.01 * level_delta) - mob.physical_defense * 0.5)
+            (maximum_damage * (1.0 - 0.01 * level_delta) - mob.physical_defense * 0.5)
                 .max(1.0),
         )
     };
-    let hit_chance = combat_hit_chance(attack.accuracy, attack.level, mob.level, mob.avoid);
+    let hit_chance = if attack.magic_damage {
+        magic_hit_chance(attack.total_intelligence, attack.total_luck, attack.level, mob.level, mob.avoid)
+    } else {
+        player_physical_hit_chance(attack.accuracy, attack.level, mob.level, mob.avoid)
+    };
     if scene.next_attack_random() >= hit_chance {
         return (0, false);
     }
-    let mut damage = min_damage + (max_damage - min_damage) * scene.next_attack_random();
+    let mut damage = (min_damage + (max_damage - min_damage) * scene.next_attack_random())
+        * attack.skill_damage_multiplier;
     // Magic attacks cannot critically hit. Keep consuming the roll so the
     // damage sequence for following hits stays deterministic.
     let critical_roll = scene.next_attack_random();
@@ -787,7 +914,7 @@ fn basic_attack_damage(
     if critical {
         damage *= 1.5;
     }
-    (damage.clamp(1.0, 999_999.0) as i32, critical)
+    (damage.clamp(1.0, 99_999.0) as i32, critical)
 }
 
 fn character_weapon_attack_stances(

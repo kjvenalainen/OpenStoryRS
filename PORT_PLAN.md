@@ -804,17 +804,23 @@ and sends the matching selection index.
   each level's NX hit rectangle and horizontal range multiplier for mob and reactor hits,
   including the legacy magic-skill range. Mob hit animations now resolve their NX variants
   by character level, skill level, and weapon hand, then follow local and broadcast target
-  lists with mob head anchors and z ordering. Damage range, level scaling, physical/magic
-  defense, accuracy/avoid hit chance, fixed damage, and caps now follow the
-  upstream `CharStats` and `Mob` formulas, including equipped stats, weapon mastery, Maple
-  Warrior, Angel's Blessing, and Berserk. Upstream treats `mad` as the magic-defense selector
-  without folding MATK into the weapon-derived range; it parses `prop` and `elemAttr` but does
-  not apply either to mob damage. Critical chance is zero until the client derives it from
-  character skills or equipment, and magic attacks cannot critically hit. Mob touch damage also
-  rolls mob ACC against player EVA and the level difference before applying defense, so contact
-  attacks can miss.
+  lists with mob head anchors and z ordering. The client calculates v83 spell ranges from
+  per-level power and mastery, Magic and INT; Lucky Seven and Triple Throw use their LUK-based
+  range. Weapon mastery follows the player's job. Direct elemental skills read `elemAttr`
+  and apply the monster's encoded weakness, resistance, or immunity. Player physical and
+  magic hit chances use separate formulas; the magic hit curve is an approximation and needs
+  live verification. Critical skills, compound elements, elemental buffs, and individual
+  skill damage and animation timing remain to be audited. Mob contact hit calculations are
+  unchanged, and the server remains authoritative for combat and buffs.
   Other active skills emit `USE_SKILL`; teleport uses the learned NX range with foothold
-  collision checks, and Flash Jump applies its aerial movement locally. Fourth-job master
+  collision checks, and Flash Jump applies its aerial movement locally. Verified ground-only
+  magician attacks and Slow require a foothold; Flash Jump requires being airborne and
+  neither can be used while climbing. Pirate and Thunder Breaker Shockwave are ground-only
+  based on their ground-striking description, pending live verification. Lightning Charge
+  is treated as a buff, and knuckle/gun mastery is applied by job. Pirate weapon skill actions
+  load their authored body-frame sequences, including frame movement, flips, rotations and
+  delays, for local and remote actors; attack packets retain their ordinary stance. The
+  remaining pirate ground rules and animated face overlays need live verification. Fourth-job master
   levels, skill prerequisites,
   and per-job SP tables constrain allocation. Learned weapon mastery, Angel's Blessing,
   and Berserk now contribute their NX-defined accuracy, attack, mastery, and conditional

@@ -2211,12 +2211,16 @@ impl ClientApp {
                             );
                         }
                         if Some(attack.attacker_id) != local_id {
+                            let visual_stance = attacker_look.as_ref().and_then(|look| {
+                                character_skill_visual_stance(&self.skill_archive, look, attack.skill_id, attack.skill_level)
+                            });
                             if let Some(scene) = self.map_scene.as_mut() {
                                 scene.apply_remote_attack(
                                     attack,
                                     projectile_frames,
                                     skill_hit_effects,
                                     hit_delays,
+                                    visual_stance,
                                 );
                             }
                             self.schedule_mob_hit_sounds(&mob_hit_sound_events);

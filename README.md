@@ -417,8 +417,10 @@ Hover a skill to see its description, current-level costs and effects, and next-
 effects when below its mastery cap. Tooltips follow the pointer and stay inside the logical canvas.
 Learned levels update from server packets, skill points can be spent, active skills can be
 used, and attack skills use their NX damage type, scaling, hit count, and target count in the
-attack request path. Using a keybound stat buff toggles automatic recasting; using it again
-disables recasting while the current buff lasts until it expires or is canceled. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
+attack request path. Using a keybound timed buff toggles automatic recasting, including
+weapon charges, Magic Guard, Soul Arrow, and other class buffs. Using it again disables
+recasting while the current buff lasts until it expires or is canceled; holding the key does
+not repeatedly toggle it. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
 before sending a request; v83 `ADD_COOLDOWN` updates block casts until the server-provided
 cooldown expires. Inventory consumption remains server-authoritative. Attack target
 selection uses the skill level's NX hit rectangle and

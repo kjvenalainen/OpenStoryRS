@@ -966,6 +966,7 @@ struct MapSceneRuntime {
     local_mount: Option<MountLookRuntime>,
     desired_avatar_motion: AvatarMotion,
     attack_stance: Option<u8>,
+    attack_animation_speed: i8,
     attack_count: u32,
     attack_random_state: u32,
     avatar_elapsed: Duration,
@@ -4184,6 +4185,7 @@ struct MobTraits {
     magic_attack: i32,
     weapon_immune: bool,
     magic_immune: bool,
+    elemental_resistances: [u8; 6],
     level: i32,
     accuracy: i32,
     physical_defense: f64,
@@ -4215,7 +4217,12 @@ struct BasicAttackStats {
     minimum_damage: f64,
     maximum_damage: f64,
     magic_total: i64,
+    total_intelligence: i64,
+    total_luck: i64,
+    total_weapon_attack: i64,
     magic_damage: bool,
+    element: Option<u8>,
+    skill_damage_multiplier: f64,
     fixed_damage: Option<i32>,
     accuracy: i32,
     critical: f64,
@@ -4753,6 +4760,7 @@ impl MapSceneRuntime {
             local_mount: None,
             desired_avatar_motion: AvatarMotion::Stand,
             attack_stance: None,
+            attack_animation_speed: 6,
             attack_count: 0,
             attack_random_state: ((scene.spawn.0 as i64 as u32).rotate_left(13)
                 ^ scene.spawn.1 as i64 as u32
@@ -5383,6 +5391,7 @@ impl MapSceneRuntime {
         projectile_frames: Option<Vec<ProjectileFrameRuntime>>,
         skill_hit_effects: Vec<SkillHitEffectAnimation>,
         hit_delays: Vec<Duration>,
+        visual_stance: Option<u8>,
     ) {
         let hit_effect_flip = attack.to_left;
         let skill_hit_effects = Arc::new(skill_hit_effects);
@@ -5393,8 +5402,9 @@ impl MapSceneRuntime {
         if let Some(player) = self.remote_players.get_mut(&attack.attacker_id) {
             player.facing_left = attack.to_left;
             player.attack_speed = attack.speed;
-            player.attack_stance = Some(attack.stance);
-            player.desired_avatar_motion = AvatarMotion::Attack(attack.stance);
+            let stance = visual_stance.filter(|visual| player.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual))).unwrap_or(attack.stance);
+            player.attack_stance = Some(stance);
+            player.desired_avatar_motion = AvatarMotion::Attack(stance);
             player.active_avatar_frame =
                 first_avatar_frame(&player.avatar_frames, player.desired_avatar_motion);
             player.avatar_elapsed = Duration::ZERO;

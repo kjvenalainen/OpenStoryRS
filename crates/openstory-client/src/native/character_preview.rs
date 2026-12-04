@@ -1,3 +1,69 @@
+// Visual-only identifiers: these never go into attack packets.
+const PIRATE_ACTIONS: &[&str] = &[
+    "straight", "somersault", "backspin", "doubleupper", "screw", "eburster",
+    "edrain", "shockwave", "dragonstrike", "fist", "eorb", "demolition",
+    "snatch", "doublefire", "backstep", "octopus", "fireburner", "coolingeffect",
+    "homing", "airstrike", "cannon", "torpedo", "wave", "alert2", "alert3",
+    "alert4", "alert5", "fake", "recovery", "timeleap", "triplefire",
+];
+
+fn pirate_action_visual_stance(action: &str) -> Option<u8> {
+    PIRATE_ACTIONS
+        .iter()
+        .position(|name| *name == action)
+        .and_then(|index| u8::try_from(index).ok())
+        .map(|index| 64 + index)
+}
+
+fn transform_action_sprites(
+    sprites: &mut [DecodedSprite],
+    pivot: (f32, f32),
+    flip: bool,
+    rotation: i64,
+) {
+    let turns = rotation.rem_euclid(360) / 90;
+    for sprite in sprites {
+        if flip {
+            let width = sprite.texture_width as usize;
+            let height = sprite.texture_height as usize;
+            let mut pixels = sprite.pixels.to_vec();
+            for y in 0..height {
+                for x in 0..width / 2 {
+                    let left = (y * width + x) * 4;
+                    let right = (y * width + width - x - 1) * 4;
+                    for channel in 0..4 {
+                        pixels.swap(left + channel, right + channel);
+                    }
+                }
+            }
+            sprite.pixels = pixels.into();
+            sprite.rect.x = 2.0 * pivot.0 - sprite.rect.x - sprite.rect.width;
+            sprite.texture_key.push_str(":action-flip");
+        }
+        for _ in 0..turns {
+            let width = sprite.texture_width as usize;
+            let height = sprite.texture_height as usize;
+            let mut pixels = vec![0; width * height * 4];
+            for y in 0..height {
+                for x in 0..width {
+                    let source = (y * width + x) * 4;
+                    let destination = (x * height + height - y - 1) * 4;
+                    pixels[destination..destination + 4]
+                        .copy_from_slice(&sprite.pixels[source..source + 4]);
+                }
+            }
+            sprite.pixels = pixels.into();
+            let old = sprite.rect;
+            sprite.rect.x = pivot.0 - (old.y + old.height - pivot.1);
+            sprite.rect.y = pivot.1 + old.x - pivot.0;
+            sprite.rect.width = old.height;
+            sprite.rect.height = old.width;
+            std::mem::swap(&mut sprite.texture_width, &mut sprite.texture_height);
+            sprite.texture_key.push_str(":action-rotate90");
+        }
+    }
+}
+
 fn append_character_animations(
     sprites: &mut Vec<DecodedSprite>,
     archive: &NxArchive,
@@ -61,6 +127,75 @@ fn append_character_animations(
                     face_sprite,
                     face_offset,
                 });
+            }
+        }
+    }
+    if character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149)) {
+        for &action in PIRATE_ACTIONS {
+            let Some(visual_stance) = pirate_action_visual_stance(action) else {
+                continue;
+            };
+            let path = format!("000020{:02}.img/{action}", look.skin);
+            let Some(sequence) = archive
+                .root()
+                .resolve(&path)
+                .map_err(|error| error.to_string())?
+            else {
+                continue;
+            };
+            for frame in numeric_children(&sequence)? {
+                let Some(body_action) = string_property(&frame, "action") else {
+                    continue;
+                };
+                let Some(body_frame) =
+                    integer_property(&frame, "frame").and_then(|v| u8::try_from(v).ok())
+                else {
+                    continue;
+                };
+                let raw_delay = integer_property(&frame, "delay").unwrap_or(100);
+                let delay = if raw_delay == 0 {
+                    100
+                } else {
+                    raw_delay.unsigned_abs().min(u16::MAX as u64) as u16
+                };
+                let (move_x, move_y) = vector_path(&frame, "move").unwrap_or((0.0, 0.0));
+                let first_sprite = sprites.len();
+                let (_, face_sprite, face_offset) = append_character_avatar(
+                    sprites,
+                    archive,
+                    look,
+                    &body_action,
+                    body_frame,
+                    anchor_x + move_x,
+                    anchor_y + move_y,
+                    cache,
+                )?;
+                if sprites.len() > first_sprite {
+                    let flip = integer_property(&frame, "flip").unwrap_or(0) != 0;
+                    let rotation = integer_property(&frame, "rotate").unwrap_or(0);
+                    transform_action_sprites(
+                        &mut sprites[first_sprite..],
+                        (anchor_x + move_x, anchor_y + move_y),
+                        flip,
+                        rotation,
+                    );
+                    let (mut face_x, mut face_y) = face_offset;
+                    if flip {
+                        face_x = -face_x;
+                    }
+                    for _ in 0..rotation.rem_euclid(360) / 90 {
+                        (face_x, face_y) = (-face_y, face_x);
+                    }
+                    frames.push(AvatarFrameAsset {
+                        motion: AvatarMotion::Attack(visual_stance),
+                        delay_ms: delay,
+                        sprites: first_sprite..sprites.len(),
+                        // Expression overlays are not transformed by the renderer.
+                        // Retain the rotated default face until they can be transformed too.
+                        face_sprite: if flip || rotation.rem_euclid(360) != 0 { None } else { face_sprite },
+                        face_offset: (face_x + move_x, face_y + move_y),
+                    });
+                }
             }
         }
     }

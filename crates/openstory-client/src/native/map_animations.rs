@@ -1058,6 +1058,7 @@ fn character_skill_action_name(
                 .child(if two_handed { "1" } else { "0" })
                 .ok()
                 .flatten()
+                .or_else(|| actions.child("0").ok().flatten())
                 .and_then(|node| node.value().ok())
                 .and_then(|value| match value {
                     NodeValue::String(action) => Some(action),
@@ -1085,8 +1086,22 @@ fn character_skill_action_name(
     Ok(action)
 }
 
+fn character_skill_visual_stance(
+    archive: &NxArchive,
+    look: &openstory_protocol::CharacterLook,
+    skill_id: i32,
+    skill_level: u8,
+) -> Option<u8> {
+    if !character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149)) {
+        return None;
+    }
+    let action = character_skill_action_name(archive, look, skill_id, skill_level).ok()??;
+    pirate_action_visual_stance(&action)
+}
+
 fn character_skill_action_stance(
     archive: &NxArchive,
+    character_archive: &NxArchive,
     look: &openstory_protocol::CharacterLook,
     skill_id: i32,
     skill_level: u8,
@@ -1100,7 +1115,7 @@ fn character_skill_action_stance(
         return Ok(None);
     };
     let action = character_skill_action_name(archive, look, skill_id, skill_level)?;
-    let stances = character_weapon_attack_stances(archive, look)?;
+    let stances = character_weapon_attack_stances(character_archive, look)?;
     let action_stance = action.as_deref().and_then(|action| {
         stances
             .iter()
@@ -1939,6 +1954,8 @@ fn append_mob_animations(
             .clamp(0, i32::MAX as i64) as i32,
         weapon_immune: false,
         magic_immune: false,
+        elemental_resistances: info.as_ref().and_then(|node| string_property(node, "elemAttr"))
+            .map_or([0; 6], |value| parse_mob_elemental_resistances(&value)),
         level: info
             .as_ref()
             .and_then(|node| integer_property(node, "level"))

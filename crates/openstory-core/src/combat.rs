@@ -113,6 +113,22 @@ pub fn skill_job_can_use(job_id: u16, skill_id: i32) -> bool {
         .any(|subjob| i32::from(subjob) == required_job)
 }
 
+/// Returns whether the local player's position permits a skill cast.
+/// Skills without a verified positional restriction remain unrestricted.
+pub fn skill_position_allows_cast(skill_id: i32, on_ground: bool, climbing: bool) -> bool {
+    match skill_id {
+        // Magician attack spells and the two wizards' Slow.
+        2_001_004 | 2_001_005 | 2_101_003 | 2_101_004 | 2_101_005 | 2_201_003 | 2_201_004
+        | 2_201_005 | 2_111_006 | 2_211_006 => on_ground && !climbing,
+        // Shockwave's v83 description and action strike the ground; this is
+        // an inference from the skill data and needs live-client verification.
+        5_111_006 | 15_111_003 => on_ground && !climbing,
+        // Hermit's Flash Jump is an aerial movement skill.
+        4_111_006 => !on_ground && !climbing,
+        _ => true,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillUseBlockReason {
     NotMastered,

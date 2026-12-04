@@ -4008,10 +4008,11 @@ impl ClientApp {
         let stance = if teleport {
             None
         } else {
-            character_skill_action_stance(&self.skill_archive, &look, skill_id, skill_level)
+            character_skill_action_stance(&self.skill_archive, &self.character_archive, &look, skill_id, skill_level)
                 .ok()
                 .flatten()
         };
+        let visual = character_skill_visual_stance(&self.skill_archive, &look, skill_id, skill_level);
         let Some(scene) = self.map_scene.as_mut() else {
             return;
         };
@@ -4024,7 +4025,8 @@ impl ClientApp {
         if speed != 0 {
             player.attack_speed = speed;
         }
-        if let Some(stance) = stance {
+        let visual = visual.filter(|value| player.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*value)));
+        if let Some(stance) = visual.or(stance) {
             player.attack_stance = Some(stance);
             player.desired_avatar_motion = AvatarMotion::Attack(stance);
             player.active_avatar_frame =

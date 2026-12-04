@@ -669,6 +669,15 @@ impl ClientApp {
         if teleport_cast_blocked(skill.id, self.map_scene.as_ref()) {
             return;
         }
+        if self.map_scene.as_ref().is_some_and(|scene| {
+            !openstory_core::combat::skill_position_allows_cast(
+                skill.id,
+                scene.player.on_ground,
+                scene.local_ladder.is_some(),
+            )
+        }) {
+            return;
+        }
         let now = Instant::now();
         match self.skill_cooldowns.get(&skill.id).copied() {
             Some(cooldown) if cooldown.expires_at > now => {
@@ -862,13 +871,16 @@ impl ClientApp {
         };
         let stance = (!teleport)
             .then(|| {
-                character_skill_action_stance(&self.skill_archive, &look, skill_id, skill_level)
+                character_skill_action_stance(&self.skill_archive, &self.character_archive, &look, skill_id, skill_level)
                     .ok()
                     .flatten()
             })
             .flatten();
+        let visual = character_skill_visual_stance(&self.skill_archive, &look, skill_id, skill_level);
         if let Some(scene) = self.map_scene.as_mut() {
-            if let Some(stance) = stance {
+            let visual = visual.filter(|value| scene.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*value)));
+            if let Some(stance) = visual.or(stance) {
+                scene.attack_animation_speed = 6;
                 scene.start_attack(stance, &mut self.sprite_draws);
             }
             scene.show_character_skill_effect(None, animations, 1.1);

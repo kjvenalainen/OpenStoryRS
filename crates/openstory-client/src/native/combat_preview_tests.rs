@@ -59,6 +59,7 @@ pub(super) fn scene_with_mob() -> MapSceneRuntime {
                 magic_attack: 1,
                 weapon_immune: false,
                 magic_immune: false,
+                elemental_resistances: [0; 6],
                 level: 1,
                 accuracy: 0,
                 physical_defense: 0.0,
@@ -457,8 +458,8 @@ fn lucky_seven_and_advancement_skills_use_stepped_search() {
     use openstory_protocol::AttackType::{Magic, Ranged};
     let mut scene = scene_with_mob();
     for (kind, weapon, skill_id, bonus, reach) in [
-        (Ranged, 147, 4_001_003, 0, 200.0), // Lucky Seven
-        (Ranged, 147, 4_001_003, 200, 400.0),
+        (Ranged, 147, 4_001_344, 0, 200.0), // Lucky Seven
+        (Ranged, 147, 4_001_344, 200, 400.0),
         (Ranged, 147, 4_121_007, 200, 400.0), // Triple Throw
         (Ranged, 145, 3_011_004, 120, 420.0),
         (Magic, 137, 2_101_004, 0, 300.0),
@@ -483,13 +484,40 @@ fn lucky_seven_and_advancement_skills_use_stepped_search() {
     }
     // Multiple target capacity alone does not make a targeted skill an area attack.
     assert_eq!(
-        stepped_target_reach(Ranged, 147, 4_001_003, 3, false, 1.0, 0),
+        stepped_target_reach(Ranged, 147, 4_001_344, 3, false, 1.0, 0),
         Some(200.0)
     );
     assert_eq!(
         stepped_target_reach(Ranged, 147, 4_111_005, 6, true, 1.0, 0),
         None
     );
+}
+
+#[test]
+fn skill_ground_checks_distinguish_casts_jumps_and_climbing() {
+    use openstory_core::combat::skill_position_allows_cast;
+    for skill in [
+        2_001_004, 2_001_005, 2_101_003, 2_101_004, 2_101_005, 2_201_003, 2_201_004, 2_201_005,
+        2_111_006, 2_211_006,
+    ] {
+        assert!(skill_position_allows_cast(skill, true, false));
+        assert!(!skill_position_allows_cast(skill, false, false));
+        assert!(!skill_position_allows_cast(skill, true, true));
+        assert!(!skill_position_allows_cast(skill, false, true));
+    }
+    for skill in [5_111_006, 15_111_003] {
+        assert!(skill_position_allows_cast(skill, true, false));
+        assert!(!skill_position_allows_cast(skill, false, false));
+        assert!(!skill_position_allows_cast(skill, true, true));
+    }
+    // Ordinary Somersault Kick has no inferred ground requirement.
+    assert!(skill_position_allows_cast(5_001_002, false, false));
+    assert!(!skill_position_allows_cast(4_111_006, true, false));
+    assert!(skill_position_allows_cast(4_111_006, false, false));
+    assert!(!skill_position_allows_cast(4_111_006, false, true));
+    // Teleport and Lucky Seven retain their existing airborne behavior.
+    assert!(skill_position_allows_cast(2_201_002, false, false));
+    assert!(skill_position_allows_cast(4_001_344, false, false));
 }
 
 #[test]
@@ -539,6 +567,272 @@ fn thunder_bolt_uses_per_level_area_centered_at_the_feet() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; verifies original skill data"]
+fn v83_skill_data_preserves_thunder_bolt_and_lucky_seven_levels() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let strings = NxArchive::open(Path::new(&data_dir).join("String.nx")).unwrap();
+    let energy = strings.root().resolve("Skill.img/2001004").unwrap().unwrap();
+    assert!(string_property(&energy, "h1").unwrap().contains("15%"));
+    assert!(string_property(&energy, "h20").unwrap().contains("60%"));
+    let level = |skill: i32, level: u8| {
+        skills
+            .root()
+            .resolve(&format!(
+                "{:03}.img/skill/{skill:07}/level/{level}",
+                skill / 10_000
+            ))
+            .unwrap()
+            .unwrap()
+    };
+    let point = |node: &openstory_assets::NxNode, name| match node
+        .child(name)
+        .unwrap()
+        .unwrap()
+        .value()
+        .unwrap()
+    {
+        NodeValue::Vector { x, y } => (x, y),
+        other => panic!("expected vector for {name}, got {other:?}"),
+    };
+    let low = level(2_201_005, 1);
+    let high = level(2_201_005, 30);
+    assert_eq!(
+        (point(&low, "lt"), point(&low, "rb")),
+        ((-150, -50), (150, 50))
+    );
+    assert_eq!(
+        (point(&high, "lt"), point(&high, "rb")),
+        ((-170, -70), (170, 70))
+    );
+    assert_eq!(
+        (
+            integer_property(&low, "mad"),
+            integer_property(&high, "mad")
+        ),
+        (Some(2), Some(60))
+    );
+    let lucky = level(4_001_344, 20);
+    assert_eq!(integer_property(&lucky, "damage"), Some(150));
+    assert_eq!(integer_property(&lucky, "bulletCount"), Some(2));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes v83 skill data to target/ui-previews/skill-audit.csv"]
+fn audit_v83_skill_assets() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let strings = NxArchive::open(Path::new(&data_dir).join("String.nx")).unwrap();
+    let jobs = [
+        0, 100, 110, 111, 112, 120, 121, 122, 130, 131, 132,
+        200, 210, 211, 212, 220, 221, 222, 230, 231, 232,
+        300, 310, 311, 312, 320, 321, 322, 400, 410, 411, 412, 420, 421, 422,
+        500, 510, 511, 512, 520, 521, 522,
+        1500, 1510, 1511,
+    ];
+    let mut csv = String::from("skill_id,name,level,damage,mad,fixed,targets,hits,bullets,range,lt_x,lt_y,rb_x,rb_y,action,effect,hit,ball,position_rule_ground,position_rule_air,position_rule_climbing\n");
+    let mut count = 0;
+    for job in jobs {
+        let Some(tree) = skills
+            .root()
+            .resolve(&format!("{job:03}.img/skill"))
+            .unwrap()
+        else {
+            continue;
+        };
+        for skill in tree.children().unwrap() {
+            let Ok(id) = skill.name().unwrap().parse::<i32>() else {
+                continue;
+            };
+            if id / 10_000 != job {
+                continue;
+            }
+            let Some(levels) = skill.child("level").unwrap() else {
+                continue;
+            };
+            let name = strings
+                .root()
+                .resolve(&format!("Skill.img/{id:07}"))
+                .unwrap()
+                .and_then(|node| string_property(&node, "name"))
+                .unwrap_or_default()
+                .replace('"', "\"\"");
+            let present = |key| skill.child(key).unwrap().is_some();
+            for level in levels.children().unwrap() {
+                let Ok(number) = level.name().unwrap().parse::<u16>() else {
+                    continue;
+                };
+                let property = |key| {
+                    integer_property(&level, key)
+                        .map(|v| v.to_string())
+                        .unwrap_or_default()
+                };
+                let point = |key| match level.child(key).unwrap().and_then(|n| n.value().ok()) {
+                    Some(NodeValue::Vector { x, y }) => (x.to_string(), y.to_string()),
+                    _ => (String::new(), String::new()),
+                };
+                let (lx, ly) = point("lt");
+                let (rx, ry) = point("rb");
+                use openstory_core::combat::skill_position_allows_cast as allows;
+                csv.push_str(&format!("{id},\"{name}\",{number},{},{},{},{},{},{},{},{lx},{ly},{rx},{ry},{},{},{},{},{},{},{}\n",
+                    property("damage"), property("mad"), property("fixdamage"), property("mobCount"),
+                    property("attackCount"), property("bulletCount"), property("range"),
+                    present("action"), present("effect"), present("hit"), present("ball"),
+                    allows(id, true, false), allows(id, false, false), allows(id, false, true)));
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 1000, "unexpectedly few v83 skill levels: {count}");
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("skill-audit.csv"), csv).unwrap();
+    println!("Wrote {count} skill-level rows to target/ui-previews/skill-audit.csv");
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks v83 skill actions"]
+fn single_skill_action_is_available_for_two_handed_weapons() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let mut look = openstory_protocol::CharacterLook::default();
+    look.weapon_id = 1_440_000;
+    assert_eq!(
+        character_skill_action_name(&skills, &look, 1_311_006, 1)
+            .unwrap()
+            .as_deref(),
+        Some("alert3")
+    );
+}
+
+#[test]
+fn special_action_rotation_transforms_pixels_and_bounds() {
+    let mut sprites = vec![DecodedSprite {
+        texture_key: "action-test".to_owned(),
+        rect: SpriteRect {
+            x: 2.0,
+            y: 3.0,
+            width: 2.0,
+            height: 1.0,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 0,
+        texture_width: 2,
+        texture_height: 1,
+        pixels: vec![1, 2, 3, 4, 5, 6, 7, 8].into(),
+    }];
+    transform_action_sprites(&mut sprites, (0.0, 0.0), false, 90);
+    assert_eq!(
+        (
+            sprites[0].rect.x,
+            sprites[0].rect.y,
+            sprites[0].rect.width,
+            sprites[0].rect.height
+        ),
+        (-4.0, 2.0, 1.0, 2.0)
+    );
+    assert_eq!(
+        (sprites[0].texture_width, sprites[0].texture_height),
+        (1, 2)
+    );
+    assert_eq!(&*sprites[0].pixels, &[1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/pirate-actions.png"]
+fn pirate_skill_actions_use_authored_body_sequences() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_482_000;
+    look.equips.push((-11, look.weapon_id));
+    let mut sprites = Vec::new();
+    let frames = append_character_animations(
+        &mut sprites,
+        &characters,
+        &look,
+        128.0,
+        160.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    for action in [
+        "straight",
+        "somersault",
+        "backspin",
+        "doubleupper",
+        "screw",
+        "shockwave",
+        "doublefire",
+        "fireburner",
+        "cannon",
+        "torpedo",
+        "wave",
+    ] {
+        let motion = AvatarMotion::Attack(pirate_action_visual_stance(action).unwrap());
+        assert!(
+            frames.iter().any(|frame| frame.motion == motion),
+            "missing authored action {action}"
+        );
+    }
+    let mut canvas = vec![0_u8; 768 * 320 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[32, 32, 32, 255]);
+    }
+    for (row, (skill, action)) in [(5_001_001, "straight"), (5_001_002, "somersault")]
+        .into_iter()
+        .enumerate()
+    {
+        let visual = character_skill_visual_stance(&skills, &look, skill, 1).unwrap();
+        assert_eq!(Some(visual), pirate_action_visual_stance(action));
+        let selected: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame.motion == AvatarMotion::Attack(visual))
+            .collect();
+        assert!(selected.len() >= 2, "missing {action} frames");
+        if action == "straight" {
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(|frame| frame.delay_ms)
+                    .collect::<Vec<_>>(),
+                [240, 360]
+            );
+        }
+        if action == "somersault" {
+            assert!(selected.iter().any(|frame| {
+                sprites[frame.sprites.clone()]
+                    .iter()
+                    .any(|sprite| sprite.texture_key.contains(":action-rotate90"))
+            }));
+        }
+        for (column, frame) in selected.iter().take(5).enumerate() {
+            assert!(frame.delay_ms > 0);
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 120.0;
+                rect.y += row as f32 * 150.0;
+                let copy = DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                };
+                composite_sprite(&mut canvas, 768, 320, &copy);
+            }
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/pirate-actions.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 768, 320, &canvas).unwrap();
 }
 
 #[test]
@@ -756,6 +1050,7 @@ fn remote_magic_damage_ignores_critical_display_flags() {
         None,
         Vec::new(),
         vec![Duration::ZERO],
+        None,
     );
     scene.advance_mobs(1);
 
@@ -799,6 +1094,197 @@ fn combat_passives_follow_upstream_job_eligibility() {
 }
 
 #[test]
+fn base_accuracy_uses_v83_class_coefficients() {
+    assert_eq!(base_character_accuracy(100, 100, 50), 105);
+    assert_eq!(base_character_accuracy(200, 100, 50), 105);
+    assert_eq!(base_character_accuracy(300, 100, 50), 75);
+    assert_eq!(base_character_accuracy(411, 100, 50), 75);
+    assert_eq!(base_character_accuracy(1311, 100, 50), 75);
+}
+
+#[test]
+fn player_physical_hit_chance_obeys_v83_accuracy_thresholds() {
+    assert_eq!(player_physical_hit_chance(0, 30, 30, 10.0), 0.0);
+    assert_eq!(player_physical_hit_chance(37, 30, 30, 10.0), 1.0);
+    assert_eq!(player_physical_hit_chance(18, 30, 30, 10.0), 0.0);
+    assert!(player_physical_hit_chance(28, 30, 30, 10.0) > 0.5);
+    assert!(
+        player_physical_hit_chance(28, 30, 40, 10.0) < player_physical_hit_chance(28, 30, 30, 10.0)
+    );
+    assert_eq!(player_physical_hit_chance(1, 30, 30, 0.0), 1.0);
+}
+
+#[test]
+fn magic_hit_chance_uses_int_luck_level_and_monster_avoid() {
+    assert_eq!(magic_hit_chance(0, 0, 30, 30, 9.0), 0.0);
+    assert_eq!(magic_hit_chance(100, 0, 30, 30, 9.0), 1.0);
+    assert!(magic_hit_chance(50, 0, 30, 30, 9.0) > 0.0);
+    assert!(magic_hit_chance(50, 0, 30, 40, 9.0) < magic_hit_chance(50, 0, 30, 30, 9.0));
+    assert_eq!(magic_hit_chance(50, 50, 30, 30, 9.0), 1.0);
+}
+
+#[test]
+fn magic_damage_uses_spell_power_and_each_spells_mastery() {
+    assert!((v83_skill_mastery(0) - 0.10).abs() < 1e-9);
+    assert!((v83_skill_mastery(1) - 0.15).abs() < 1e-9);
+    assert!((v83_skill_mastery(10) - 0.60).abs() < 1e-9);
+    let (min_low, max_low) = v83_spell_damage_range(300, 200, 40, 1);
+    let (min_high, max_high) = v83_spell_damage_range(300, 200, 40, 10);
+    assert!(min_high > min_low);
+    assert_eq!(max_high, max_low);
+    assert!((max_high - 560.0).abs() < 0.001);
+    let (min_strong, max_strong) = v83_spell_damage_range(300, 200, 80, 10);
+    assert_eq!(min_strong, min_high * 2.0);
+    assert_eq!(max_strong, max_high * 2.0);
+    assert_eq!(v83_spell_damage_range(300, 200, 0, 10), (0.0, 0.0));
+}
+
+#[test]
+fn ranged_buffs_do_not_require_ammunition_but_attacks_do() {
+    let mut character = openstory_protocol::CharacterInfo::default();
+    character.stats.job = 310;
+    character.stats.hp = 100;
+    character.stats.mp = 100;
+    character.look.weapon_id = 1_452_000;
+    character.look.equips.push((-11, 1_452_000));
+    let mut skill = preview_skill_entry();
+    skill.id = 3_101_004;
+    skill.attack = false;
+    skill.stat_buff = true;
+    skill.bullet_cost = 1;
+    assert_eq!(skill_use_block_reason(&skill, &character, None), None);
+    skill.id = 3_001_004;
+    skill.attack = true;
+    skill.stat_buff = false;
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, None),
+        Some("You do not have enough ammunition to use that skill.")
+    );
+}
+
+#[test]
+fn weapon_masteries_follow_each_class_and_advancement() {
+    for (job, weapon, expected) in [
+        (111, 130, 1_100_000),
+        (121, 130, 1_200_000),
+        (121, 132, 1_200_001),
+        (131, 143, 1_300_000),
+        (311, 145, 3_100_000),
+        (321, 146, 3_200_000),
+        (411, 147, 4_100_000),
+        (421, 133, 4_200_000),
+        (511, 148, 5_100_001),
+        (521, 149, 5_200_000),
+        (1511, 148, 15_100_001),
+    ] {
+        assert_eq!(
+            weapon_mastery_skills(weapon)
+                .iter()
+                .copied()
+                .find(|id| character_can_use_skill(job, *id)),
+            Some(expected)
+        );
+    }
+    assert!(weapon_mastery_skills(145)
+        .iter()
+        .all(|id| !character_can_use_skill(321, *id)));
+}
+
+#[test]
+fn lucky_seven_and_triple_throw_use_luck_and_total_attack() {
+    let mut attack = BasicAttackStats {
+        is_skill: true,
+        weapon_type: 147,
+        attack_type: openstory_protocol::AttackType::Ranged,
+        projectile_id: Some(2_070_000),
+        attack_class: 0,
+        speed: 6,
+        level: 30,
+        minimum_damage: 10.0,
+        maximum_damage: 20.0,
+        magic_total: 0,
+        total_intelligence: 0,
+        total_luck: 200,
+        total_weapon_attack: 40,
+        magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 1.0,
+        fixed_damage: None,
+        accuracy: 100,
+        critical: 0.0,
+    };
+    for id in [4_001_344, 4_121_007, 14_001_004] {
+        apply_special_skill_damage_range(&mut attack, id);
+        assert_eq!(
+            (attack.minimum_damage, attack.maximum_damage),
+            (200.0, 400.0)
+        );
+    }
+    attack.minimum_damage = 10.0;
+    attack.maximum_damage = 20.0;
+    apply_special_skill_damage_range(&mut attack, 4_111_005);
+    assert_eq!((attack.minimum_damage, attack.maximum_damage), (10.0, 20.0));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks v83 element metadata"]
+fn v83_archives_expose_spell_and_monster_elements() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let mobs = NxArchive::open(Path::new(&data_dir).join("Mob.nx")).unwrap();
+    let fire_arrow = skills.root().resolve("210.img/skill/2101004").unwrap().unwrap();
+    let mob = mobs.root().resolve("4230100.img/info").unwrap().unwrap();
+    let spell = string_property(&fire_arrow, "elemAttr").unwrap();
+    let resistances = parse_mob_elemental_resistances(&string_property(&mob, "elemAttr").unwrap());
+    assert_eq!(elemental_effectiveness(spell.bytes().next(), resistances), 1.5);
+    assert_eq!(elemental_effectiveness(Some(b'I'), resistances), 0.5);
+}
+
+#[test]
+fn elemental_damage_uses_v83_mob_resistance_data() {
+    let values = parse_mob_elemental_resistances("I2F3L1S4");
+    assert_eq!(elemental_effectiveness(Some(b'f'), values), 1.5);
+    assert_eq!(elemental_effectiveness(Some(b'I'), values), 0.5);
+    assert_eq!(elemental_effectiveness(Some(b'L'), values), 0.0);
+    assert_eq!(elemental_effectiveness(Some(b'S'), values), 1.0);
+    assert_eq!(elemental_effectiveness(Some(b'H'), values), 1.0);
+    assert_eq!(
+        parse_mob_elemental_resistances("F3I?X2H"),
+        [3, 0, 0, 0, 0, 0]
+    );
+
+    let mut scene = scene_with_mob();
+    let mut mob = scene.mobs[&1].traits;
+    mob.elemental_resistances = values;
+    let mut attack = BasicAttackStats {
+        is_skill: true,
+        weapon_type: 137,
+        attack_type: openstory_protocol::AttackType::Magic,
+        projectile_id: None,
+        attack_class: 0,
+        speed: 6,
+        level: 1,
+        minimum_damage: 100.0,
+        maximum_damage: 100.0,
+        magic_total: 100,
+        total_intelligence: 100,
+        total_luck: 0,
+        total_weapon_attack: 0,
+        magic_damage: true,
+        element: Some(b'F'),
+        skill_damage_multiplier: 1.0,
+        fixed_damage: None,
+        accuracy: 100,
+        critical: 0.0,
+    };
+    assert_eq!(basic_attack_damage(&mut scene, attack, mob), (150, false));
+    attack.element = Some(b'I');
+    assert_eq!(basic_attack_damage(&mut scene, attack, mob), (50, false));
+    attack.element = Some(b'L');
+    assert_eq!(basic_attack_damage(&mut scene, attack, mob), (1, false));
+}
+
+#[test]
 fn damage_roll_preserves_critical_for_local_presentation() {
     let mut scene = scene_with_mob();
     let mob = scene.mobs[&1].traits;
@@ -813,7 +1299,12 @@ fn damage_roll_preserves_critical_for_local_presentation() {
         minimum_damage: 100.0,
         maximum_damage: 100.0,
         magic_total: 0,
+        total_intelligence: 100,
+        total_luck: 0,
+        total_weapon_attack: 0,
         magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 1.0,
         fixed_damage: None,
         accuracy: 100,
         critical: 0.0,
@@ -832,8 +1323,38 @@ fn damage_roll_preserves_critical_for_local_presentation() {
     attack.fixed_damage = Some(1_000_001);
     assert_eq!(
         basic_attack_damage(&mut scene, attack, mob),
-        (999_999, false)
+        (99_999, false)
     );
+}
+
+#[test]
+fn physical_skill_percentage_applies_after_monster_defense() {
+    let mut scene = scene_with_mob();
+    let mut mob = scene.mobs[&1].traits;
+    mob.physical_defense = 20.0;
+    let attack = BasicAttackStats {
+        is_skill: true,
+        weapon_type: 130,
+        attack_type: openstory_protocol::AttackType::Close,
+        projectile_id: None,
+        attack_class: 0,
+        speed: 6,
+        level: 1,
+        minimum_damage: 100.0,
+        maximum_damage: 100.0,
+        magic_total: 0,
+        total_intelligence: 0,
+        total_luck: 0,
+        total_weapon_attack: 0,
+        magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 2.0,
+        fixed_damage: None,
+        accuracy: 100,
+        critical: 0.0,
+    };
+    let (damage, _) = basic_attack_damage(&mut scene, attack, mob);
+    assert!((176..=180).contains(&damage));
 }
 
 #[test]
@@ -849,7 +1370,12 @@ fn mob_damage_and_hit_rate_use_upstream_v83_formulas() {
         minimum_damage: 100.0,
         maximum_damage: 100.0,
         magic_total: 0,
+        total_intelligence: 100,
+        total_luck: 0,
+        total_weapon_attack: 0,
         magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 1.0,
         fixed_damage: None,
         accuracy: 100,
         critical: 0.0,
