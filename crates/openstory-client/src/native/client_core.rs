@@ -185,6 +185,7 @@ impl ClientApp {
             skill_projectile_cache: HashMap::new(),
             skill_effect_cache: HashMap::new(),
             skill_point_effect_cache: HashMap::new(),
+            mob_skill_visual_cache: HashMap::new(),
             mob_disease_effect_cache: HashMap::new(),
             character_effect_cache: HashMap::new(),
             field_effect_cache: HashMap::new(),
@@ -435,7 +436,7 @@ impl ClientApp {
             inventory_scroll_row: 0,
             inventory_hover_slot: None,
             equipment_hover: None,
-            last_inventory_equip_click: None,
+            last_inventory_item_click: None,
             inventory_drag_source: None,
             inventory_pending_move: None,
             inventory_ui_refresh_pending: false,
@@ -514,6 +515,7 @@ impl ClientApp {
             status_bar_layout: StatusBarLayout::V83,
             boss_hp_gauge_texture: None,
             boss_hp_gauge_remaining: Duration::ZERO,
+            boss_hp_health: None,
             event_list_open: false,
             event_list_texture: None,
             event_list: Vec::new(),
@@ -676,7 +678,11 @@ impl ClientApp {
         self.auto_hp_potion_cooldown = self.auto_hp_potion_cooldown.saturating_sub(elapsed);
         self.auto_mp_potion_cooldown = self.auto_mp_potion_cooldown.saturating_sub(elapsed);
 
-        if is_dead || !self.channel_connected || self.session.is_none() || self.map_scene.is_none()
+        if is_dead
+            || self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_SEDUCE) != 0
+            || !self.channel_connected
+            || self.session.is_none()
+            || self.map_scene.is_none()
         {
             return;
         }
@@ -865,9 +871,14 @@ impl ClientApp {
             self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_STUN) != 0;
         let is_confused =
             self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_CONFUSE) != 0;
+        let seduced = openstory_core::boss::seduced_input(
+            self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_SEDUCE),
+        );
+        let is_weakened =
+            self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_WEAKEN) != 0;
         let is_slowed =
             self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_SLOW) != 0;
-        if is_stunned {
+        if is_stunned || is_weakened {
             self.gameplay_input.jump_buffer = 0;
         }
         let is_dead = self.death_notice
@@ -976,7 +987,9 @@ impl ClientApp {
             }
             return;
         }
-        let (left, right) = if scene.is_locally_seated() {
+        let (left, right) = if let Some(forced) = seduced {
+            (forced.left, forced.right)
+        } else if scene.is_locally_seated() {
             (false, false)
         } else if is_confused {
             (self.gameplay_input.right, self.gameplay_input.left)
@@ -988,8 +1001,12 @@ impl ClientApp {
         let attack_active = scene.attack_stance.is_some();
         let movement_left = left && !attack_active;
         let movement_right = right && !attack_active;
-        let movement_up = self.gameplay_input.up && !attack_active;
-        let movement_down = self.gameplay_input.down && !attack_active;
+        let movement_up = seduced.is_none() && self.gameplay_input.up && !attack_active;
+        let movement_down =
+            seduced.map_or(self.gameplay_input.down, |forced| forced.crouch) && !attack_active;
+        if let Some(forced) = seduced {
+            self.gameplay_input.jump_buffer = if forced.jump && !is_stunned { 1 } else { 0 };
+        }
         if attack_active {
             self.gameplay_input.jump_buffer = 0;
         }
@@ -1003,7 +1020,7 @@ impl ClientApp {
         }
         self.audio
             .set_listener((rounded_i16(scene.player.x), rounded_i16(scene.player.y)));
-        if self.gameplay_input.sit {
+        if seduced.is_none() && self.gameplay_input.sit {
             scene.sit_on_nearby_map_seat(&mut self.sprite_draws);
         }
         if scene.local_chair.is_some() {
@@ -1038,6 +1055,9 @@ impl ClientApp {
             }
         } else if let Some(footholds) = scene.footholds.as_ref() {
             for _ in 0..frame.updates {
+                if seduced.is_some_and(|forced| forced.jump) && !is_stunned {
+                    self.gameplay_input.jump_buffer = 1;
+                }
                 self.gameplay_input.pickup_cooldown_ticks =
                     self.gameplay_input.pickup_cooldown_ticks.saturating_sub(1);
                 if let Some(ladder) = scene.local_ladder {
@@ -1209,7 +1229,7 @@ impl ClientApp {
                 PhysicsEngine.move_body(footholds, &mut scene.player);
                 if let Some(ladder) = scene.local_ladder {
                     ladder.stop_at_unsupported_top(footholds, &mut scene.player);
-                    if ladder.fell_off(rounded_i16(scene.player.y), self.gameplay_input.down) {
+                    if ladder.fell_off(rounded_i16(scene.player.y), movement_down) {
                         scene.local_ladder = None;
                         scene.player.mode = PhysicsMode::Normal;
                         scene.player.on_ground = false;
@@ -1221,7 +1241,7 @@ impl ClientApp {
                         scene.climb_cooldown = 32;
                         scene.cooldown_ladder = Some(ladder);
                     }
-                } else if !is_stunned && scene.attack_stance.is_none() {
+                } else if seduced.is_none() && !is_stunned && scene.attack_stance.is_none() {
                     let upwards = self.gameplay_input.up && !self.gameplay_input.down;
                     if upwards || self.gameplay_input.down {
                         let x = rounded_i16(scene.player.x);
@@ -1242,7 +1262,8 @@ impl ClientApp {
                         }
                     }
                 }
-                let seated_on_map = if self.gameplay_input.sit
+                let seated_on_map = if seduced.is_none()
+                    && self.gameplay_input.sit
                     && scene.local_chair.is_none()
                     && scene.local_map_seat.is_none()
                     && scene.local_ladder.is_none()
@@ -1301,6 +1322,7 @@ impl ClientApp {
             && scene.local_chair.is_none()
             && scene.local_map_seat.is_none()
             && self.channel_connected
+            && seduced.is_none()
             && self.gameplay_input.pickup
             && self.gameplay_input.pickup_cooldown_ticks == 0
         {
@@ -1334,11 +1356,12 @@ impl ClientApp {
         let active_character = self.active_character.as_ref();
         let touch_protected = !self.channel_connected
             || active_character.is_none_or(|character| character.stats.hp == 0)
-            || character_has_buff(
-                &self.active_buffs,
-                openstory_protocol::BuffMaskGroup::Second,
-                STATUS_DARKSIGHT,
-            );
+            || scene.gm_hidden;
+        let darksight = character_has_buff(
+            &self.active_buffs,
+            openstory_protocol::BuffMaskGroup::Second,
+            STATUS_DARKSIGHT,
+        );
         let player_level = active_character.map_or(1, |character| i32::from(character.stats.level));
         let local_avoidability = active_character.map_or(0, |character| {
             player_avoidability(
@@ -1354,20 +1377,26 @@ impl ClientApp {
         if let Some(touch) = scene.check_mob_touch(
             touch_elapsed,
             touch_protected,
+            darksight,
             player_level,
             local_avoidability,
         ) && let Some(character) = active_character
         {
-            let damage = calculate_player_touch_damage(
-                character,
-                self.inventory.as_ref(),
-                touch.damage,
-                &self.character_archive,
-                &self.skill_archive,
-                &self.skills,
-                &self.active_buffs,
-                &self.forced_equipment_stats,
-            );
+            let damage = if touch.deadly {
+                openstory_core::boss::deadly_attack_damage(character.stats.hp, touch.damage > 0)
+            } else {
+                calculate_player_mob_damage(
+                    touch.magic,
+                    character,
+                    self.inventory.as_ref(),
+                    touch.damage,
+                    &self.character_archive,
+                    &self.skill_archive,
+                    &self.skills,
+                    &self.active_buffs,
+                    &self.forced_equipment_stats,
+                )
+            };
             let direction = u8::from(touch.origin_x <= scene.player.x);
             let stance = f64::from(character_buff_value(
                 &self.active_buffs,
@@ -1383,14 +1412,19 @@ impl ClientApp {
                     (rounded_i16(scene.player.x), rounded_i16(scene.player.y)),
                 );
             }
-            scene.apply_local_player_touch_knockback(damage, stance, direction);
+            scene.apply_local_player_touch_knockback(
+                damage,
+                if touch.forced_knockback { 0.0 } else { stance },
+                direction,
+            );
             let timestamp = self.client_started_at.elapsed().as_millis() as u32;
-            let packet = openstory_protocol::take_damage_packet(
+            let packet = openstory_protocol::mob_attack_damage_packet(
                 timestamp,
                 damage,
                 touch.mob_id,
                 touch.object_id,
                 direction,
+                touch.attack_index.map_or(-1, |index| index as i8),
             );
             if let Some(session) = self.session.as_ref()
                 && let Err(error) = session.send_packet(packet)
@@ -1428,7 +1462,7 @@ impl ClientApp {
         let climbing = scene.local_ladder.is_some();
         let touching_portal_while_climbing = climbing && scene.is_touch_portal_at_player();
         match scene.advance_portals(
-            self.gameplay_input.up && !climbing,
+            seduced.is_none() && self.gameplay_input.up && !climbing,
             scene.attack_stance.is_none()
                 && !scene.is_locally_seated()
                 && (!climbing || touching_portal_while_climbing),
@@ -1488,13 +1522,13 @@ impl ClientApp {
             }
         } else if scene.player.mode == PhysicsMode::Swimming && !scene.player.on_ground {
             AvatarMotion::Swim
-        } else if scene.player.on_ground && self.gameplay_input.down {
+        } else if scene.player.on_ground && movement_down {
             AvatarMotion::Crouch
         } else if !scene.player.on_ground {
             AvatarMotion::Jump
         } else if scene.is_locally_seated() {
             AvatarMotion::Sit
-        } else if self.gameplay_input.left != self.gameplay_input.right {
+        } else if movement_left != movement_right {
             AvatarMotion::Walk
         } else {
             AvatarMotion::Stand
@@ -1634,6 +1668,13 @@ impl ClientApp {
         }
         let now = Instant::now();
         self.active_buffs.expire(now);
+        if character_has_buff(
+            &self.active_buffs,
+            openstory_protocol::BuffMaskGroup::Second,
+            STATUS_SEDUCE,
+        ) {
+            return;
+        }
         if character_has_buff(
             &self.active_buffs,
             openstory_protocol::BuffMaskGroup::Second,
@@ -1804,7 +1845,7 @@ impl ClientApp {
         }) else {
             return;
         };
-        let mut attack_range = skill
+        let attack_range = skill
             .and_then(|skill| skill.attack_range)
             .or_else(|| {
                 let regular_action = skill_id == 0
@@ -1825,7 +1866,12 @@ impl ClientApp {
                     .flatten()
             })
             .unwrap_or([-400, -5, -50, 50]);
-        attack_range = adjust_skill_attack_range(skill_id, attack_range);
+        let (horizontal_range_multiplier, horizontal_range_bonus) = area_attack_range_parameters(
+            target_count,
+            skill.is_some_and(|skill| skill.attack_range.is_some()),
+            horizontal_range_multiplier,
+            horizontal_range_bonus,
+        );
         let skill_hit_delays = attack_hit_delays(
             &self.character_archive,
             &self.skill_archive,
@@ -1841,7 +1887,15 @@ impl ClientApp {
             attack_range,
             horizontal_range_multiplier,
             horizontal_range_bonus,
-            attack_stats.attack_type == openstory_protocol::AttackType::Ranged,
+            stepped_target_reach(
+                attack_stats.attack_type,
+                attack_stats.weapon_type,
+                skill_id,
+                target_count,
+                skill.is_some_and(|skill| skill.attack_range.is_some()),
+                horizontal_range_multiplier,
+                horizontal_range_bonus,
+            ),
         );
         let shows_projectile = projectile_frames
             .as_ref()
@@ -1886,6 +1940,7 @@ impl ClientApp {
         });
         // The server broadcasts attacks to other players, so local damage must
         // be presented from the same rolls used in the outgoing packet.
+        attack_stats.is_skill = skill.is_some();
         let mut impacts = Vec::new();
         let targets = target_positions
             .into_iter()
@@ -1911,7 +1966,7 @@ impl ClientApp {
                     })
                     .collect();
                 if damage_lines.iter().any(|damage| *damage > 0) {
-                    scene.mark_local_mob_aggro(object_id);
+                    scene.mark_mob_attacked(object_id);
                 }
                 openstory_protocol::AttackDamageTarget {
                     object_id,

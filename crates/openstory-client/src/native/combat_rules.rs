@@ -56,26 +56,80 @@ fn skill_use_block_reason(
     }
 }
 
-fn adjust_skill_attack_range(skill_id: i32, mut range: [i16; 4]) -> [i16; 4] {
-    if skill_id == 2_201_005 {
-        range[0] = range[0].saturating_mul(2);
-        range[1] = range[1].saturating_mul(2);
+fn area_attack_range_parameters(
+    target_count: usize,
+    has_area_range: bool,
+    multiplier: f64,
+    bonus: i16,
+) -> (f64, i16) {
+    if target_count > 1 && has_area_range {
+        (1.0, 0)
+    } else {
+        (multiplier, bonus)
+    }
+}
+
+// Targeted projectile and magic attacks search successive forward bands.
+fn stepped_target_reach(
+    attack_type: openstory_protocol::AttackType,
+    weapon_type: i32,
+    skill_id: i32,
+    target_count: usize,
+    has_area_range: bool,
+    multiplier: f64,
+    bonus: i16,
+) -> Option<f64> {
+    if target_count > 1 && has_area_range {
+        return None;
     }
     let job = skill_id / 10_000;
-    if matches!(job, 200 | 210..=212 | 220..=222 | 230..=232 | 1200..=1211 | 2200..=2218) {
-        // Attack rectangles are anchored at the feet; center them around the
-        // character's torso, as already done for Magic Claw.
-        const MAGE_TARGET_CENTER_Y_OFFSET: i16 = -26;
-        range[2] = range[2].saturating_add(MAGE_TARGET_CENTER_Y_OFFSET);
-        range[3] = range[3].saturating_add(MAGE_TARGET_CENTER_Y_OFFSET);
+    let base = match attack_type {
+        openstory_protocol::AttackType::Magic
+            if skill_id > 0
+                && matches!(job, 200 | 210..=212 | 220..=222 | 230..=232 | 1200..=1211 | 2200..=2218) =>
+        {
+            300.0
+        }
+        openstory_protocol::AttackType::Ranged if matches!(weapon_type, 145 | 146) => {
+            if matches!(skill_id, 3_001_004 | 13_001_004) {
+                350.0
+            } else {
+                300.0
+            }
+        }
+        openstory_protocol::AttackType::Ranged if weapon_type == 147 => 200.0,
+        _ => return None,
+    };
+    Some((base * multiplier + f64::from(bonus)).max(0.0))
+}
+
+fn stepped_target_overlap(
+    player: (f64, f64),
+    facing_right: bool,
+    reach: f64,
+    bounds: (f64, f64, f64, f64),
+) -> Option<f64> {
+    let (left, top, right, bottom) = bounds;
+    let (near, far) = if facing_right {
+        (left - player.0, right - player.0)
+    } else {
+        (player.0 - right, player.0 - left)
+    };
+    let center_y = player.1 - 28.0;
+    let mut start = 50.0;
+    while start < reach {
+        let end = (start + 20.0_f64).min(reach);
+        let half_height = start / 4.0;
+        if near <= end
+            && far >= start
+            && top <= center_y + half_height
+            && bottom >= center_y - half_height
+        {
+            return Some(start);
+        }
+        start += 20.0;
     }
-    if skill_id == 2_201_005 {
-        let height = (i32::from(range[3]) - i32::from(range[2])).max(0);
-        let extra = (height + 1) / 2;
-        range[2] = (i32::from(range[2]) - extra / 2).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        range[3] = (i32::from(range[3]) + extra - extra / 2).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-    }
-    range
+    None
 }
 
 fn attack_horizontal_bounds(
@@ -194,7 +248,8 @@ fn player_movement_forces(
     (walk_force, 1.0 + 3.5 * jump / 100.0, speed / 100.0)
 }
 
-fn calculate_player_touch_damage(
+fn calculate_player_mob_damage(
+    magic: bool,
     character: &openstory_protocol::CharacterInfo,
     inventory: Option<&openstory_protocol::InventorySnapshot>,
     attack: i32,
@@ -204,15 +259,15 @@ fn calculate_player_touch_damage(
     active_buffs: &CharacterBuffs,
     forced_stats: &ForcedEquipmentStats,
 ) -> i32 {
-    let mut weapon_defense = 0_i64;
+    let mut defense = 0_i64;
     let mut found_inventory_defense = false;
     if let Some(inventory) = inventory {
         for item in inventory.equipped() {
             if let Some(equip) = item.equip.as_ref() {
                 // The wire equipment stat table already includes scroll and
-                // upgrade bonuses, matching CharStats::get_total(WDEF).
-                weapon_defense =
-                    weapon_defense.saturating_add(i64::from(equip.stats[8]));
+                // upgrade bonuses, using the matching physical or magic defense column.
+                defense = defense
+                    .saturating_add(i64::from(equip.stats[if magic { 9 } else { 8 }]));
                 found_inventory_defense = true;
             }
         }
@@ -224,23 +279,31 @@ fn calculate_player_touch_damage(
             };
             let info_path = format!("{category}/0{item_id}.img/info");
             if let Some(info) = archive.root().resolve(&info_path).ok().flatten() {
-                // Character.nx stores physical defense as incPDD (also used by
-                // the inventory UI), not incWDEF.
-                weapon_defense = weapon_defense
-                    .saturating_add(integer_property(&info, "incPDD").unwrap_or(0));
+                // Use the same NX defense fields as the equipment UI.
+                defense = defense.saturating_add(
+                    integer_property(&info, if magic { "incMDD" } else { "incPDD" }).unwrap_or(0),
+                );
             }
         }
     }
 
-    weapon_defense = weapon_defense
+    defense = defense
         .saturating_add(i64::from(character_buff_value(
             active_buffs,
             openstory_protocol::BuffMaskGroup::Second,
-            0x0000_0002_0000_0000,
+            if magic {
+                0x0000_0008_0000_0000
+            } else {
+                0x0000_0002_0000_0000
+            },
         )))
-        .min(999);
-    if let Some(value) = forced_stats.weapon_defense {
-        weapon_defense = i64::from(value);
+        .clamp(0, 999);
+    if let Some(value) = if magic {
+        forced_stats.magic_defense
+    } else {
+        forced_stats.weapon_defense
+    } {
+        defense = i64::from(value).clamp(0, 999);
     }
 
     let achilles = [1_120_004, 1_220_005, 1_320_005]
@@ -256,11 +319,11 @@ fn calculate_player_touch_damage(
         / 1000.0;
 
     // Keep the v83 reference order: no defense means no reduction; otherwise
-    // use half the mob's attack plus attack divided by total weapon defense.
-    let damage_before_achilles = if weapon_defense == 0 {
+    // use half the mob's attack plus attack divided by the matching defense.
+    let damage_before_achilles = if defense == 0 {
         attack
     } else {
-        attack / 2 + i32::try_from(i64::from(attack) / weapon_defense).unwrap_or(0)
+        attack / 2 + i32::try_from(i64::from(attack) / defense).unwrap_or(0)
     };
     damage_before_achilles.saturating_sub((f64::from(damage_before_achilles) * achilles) as i32)
 }
@@ -477,9 +540,7 @@ fn basic_attack_stats(
     weapon_attack = weapon_attack.min(999);
 
     let now = Instant::now();
-    let buff_value = |group, flag| {
-        active_buffs.total_value(&character_buff_key(group, flag), now)
-    };
+    let buff_value = |group, flag| active_buffs.total_value(&character_buff_key(group, flag), now);
     // CharStats adds accuracy derived from the unmodified DEX/LUK totals before
     // applying percentage buffs such as Maple Warrior.
     let accuracy_dexterity = dexterity;
@@ -584,6 +645,7 @@ fn basic_attack_stats(
     );
 
     Ok(Some(BasicAttackStats {
+        is_skill: false,
         weapon_type,
         attack_type,
         projectile_id: projectile.map(|projectile| projectile.item_id),
@@ -665,18 +727,18 @@ fn status_detail_combat_values(
     let (_, jump_force, speed_multiplier) =
         player_movement_forces(character, character_archive, active_buffs, forced_stats, false);
     StatusDetailCombatValues {
-        attack_range: attack.map(|attack| {
-            (
-                clamp(attack.minimum_damage),
-                clamp(attack.maximum_damage),
-            )
-        }),
+        attack_range: attack
+            .map(|attack| (clamp(attack.minimum_damage), clamp(attack.maximum_damage))),
         magic: attack.map_or_else(
             || {
                 i32::from(character.stats.intelligence)
                     .saturating_add(forced_stats.magic_attack.map_or(gear_magic, i32::from))
             },
-            |attack| attack.magic_total.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            |attack| {
+                attack
+                    .magic_total
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+            },
         ),
         accuracy,
         speed: clamp(speed_multiplier * 100.0),
@@ -689,6 +751,11 @@ fn basic_attack_damage(
     attack: BasicAttackStats,
     mob: MobTraits,
 ) -> (i32, bool) {
+    if mob.invincible || (mob.only_normal_attack && attack.is_skill) { return (0, false); }
+    if (attack.magic_damage && mob.magic_immune) || (!attack.magic_damage && mob.weapon_immune) {
+        return (1, false);
+    }
+    if let Some(damage) = mob.fixed_damage { return (damage, false); }
     if let Some(damage) = attack.fixed_damage {
         return (damage.clamp(1, 999_999), false);
     }

@@ -35,8 +35,7 @@ use openstory_core::combat::{
     regular_attack_stance, weapon_damage_multiplier,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -116,6 +115,7 @@ include!("native/login_scenes.rs");
 include!("native/map_scene.rs");
 include!("native/character_preview.rs");
 include!("native/combat_rules.rs");
+include!("native/mob_combat.rs");
 include!("native/avatar_render.rs");
 include!("native/map_animations.rs");
 include!("native/map_assets.rs");

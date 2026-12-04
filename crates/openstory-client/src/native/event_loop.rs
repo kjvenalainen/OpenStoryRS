@@ -3850,6 +3850,15 @@ impl ApplicationHandler for ClientApp {
                     );
                     append_map_name_tag_draws(scene, &self.sprite_textures, &mut draws);
                 }
+                if self.gameplay_settings.screen_shake_enabled
+                    && let Some(scene) = self.map_scene.as_ref()
+                {
+                    let (x, y) = scene.screen_shake.offset();
+                    for draw in &mut draws {
+                        draw.x += x;
+                        draw.y += y;
+                    }
+                }
                 if graphics_quality > 50
                     && self.current_field.is_some()
                     && let Some(texture) = self.weather_texture.as_ref()
@@ -4569,10 +4578,10 @@ impl ApplicationHandler for ClientApp {
                 if let Some(dialogue) = self.npc_dialogue.as_ref() {
                     draws.push(SpriteDraw {
                         texture: &dialogue.texture,
-                        x: dialogue.panel.x,
-                        y: dialogue.panel.y,
-                        width: dialogue.panel.width,
-                        height: dialogue.panel.height,
+                        x: dialogue.texture_panel.x,
+                        y: dialogue.texture_panel.y,
+                        width: dialogue.texture_panel.width,
+                        height: dialogue.texture_panel.height,
                         uv: [0.0, 0.0, 1.0, 1.0],
                         tint: [1.0, 1.0, 1.0],
                         blend_mode: BlendMode::Alpha,

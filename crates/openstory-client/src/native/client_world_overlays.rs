@@ -1198,7 +1198,7 @@ impl ClientApp {
                 .world_map
                 .links
                 .iter()
-                .find(|link| link.bounds.contains(cursor.x, cursor.y))
+                .find(|link| link.contains(cursor.x, cursor.y))
                 .map(|link| link.target.clone())
         {
             self.world_map.map_path = Some(target);
@@ -1378,7 +1378,7 @@ impl ClientApp {
                     self.world_map
                         .links
                         .iter()
-                        .position(|link| link.bounds.contains(cursor.x, cursor.y)),
+                        .position(|link| link.contains(cursor.x, cursor.y)),
                     self.world_map
                         .markers
                         .iter()

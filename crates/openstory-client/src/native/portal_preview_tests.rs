@@ -290,6 +290,55 @@ fn scripted_portals_reach_the_server_and_exits_take_priority() {
 }
 
 #[test]
+fn regular_touch_portal_rows_fill_gaps_without_joining_separate_exits() {
+    let portal = |index: usize, x: f64| MapPortalRuntime {
+        portal_type: 3,
+        name: format!("under{index:02}"),
+        target_name: "st00".to_owned(),
+        target_map_id: 200,
+        x,
+        y: 0.0,
+        touched: false,
+    };
+    let row = [portal(0, -100.0), portal(1, 0.0), portal(2, 100.0)];
+    assert!(select_portal(&row, 50.0, 0.0, false, &[]).is_some());
+    assert!(select_portal(&row, 150.0, 0.0, false, &[]).is_some());
+    assert!(select_portal(&row, 151.0, 0.0, false, &[]).is_none());
+    assert!(select_portal(&row, 50.0, 26.0, false, &[]).is_none());
+
+    let separate = [portal(0, -300.0), portal(1, 0.0), portal(2, 300.0)];
+    assert!(select_portal(&separate, 100.0, 0.0, false, &[]).is_none());
+}
+
+#[test]
+fn missing_ice_valley_portal_link_repairs_only_the_unlinked_arrival_marker() {
+    let portal = || MapPortalAsset {
+        portal_type: 1,
+        name: "top00".to_owned(),
+        target_name: String::new(),
+        target_map_id: 999_999_999,
+        x: -114.0,
+        y: -2587.0,
+    };
+    let mut missing = [portal()];
+    restore_known_missing_portal_links(211_040_200, &mut missing);
+    assert_eq!(missing[0].portal_type, 10);
+    assert_eq!(missing[0].target_name, "under00");
+    assert_eq!(missing[0].target_map_id, 211_040_300);
+
+    let mut other_map = [portal()];
+    restore_known_missing_portal_links(211_040_300, &mut other_map);
+    assert_eq!(other_map[0].target_map_id, 999_999_999);
+
+    let mut already_linked = [MapPortalAsset {
+        target_map_id: 123_456_789,
+        ..portal()
+    }];
+    restore_known_missing_portal_links(211_040_200, &mut already_linked);
+    assert_eq!(already_linked[0].target_map_id, 123_456_789);
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews portal screenshots"]
 fn mushroom_town_portal_coordinates_and_warp() {
     check_portal(10_000, (1077.0, 480.0), 485.0, 20_000);

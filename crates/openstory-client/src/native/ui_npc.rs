@@ -473,6 +473,8 @@ impl NpcDialogueLayout {
     const NPC_BAR_Y: i32 = 141;
     const NPC_BAR_WIDTH: i32 = 121;
     const NPC_CENTER_X: i32 = Self::NPC_BAR_X + Self::NPC_BAR_WIDTH / 2;
+    const PORTRAIT_LEFT_PADDING: usize = 64;
+    const PORTRAIT_TOP_PADDING: usize = 256;
     const TEXT_X: i32 = 166;
     const TEXT_Y: i32 = 48;
     const TEXT_WIDTH: usize = 320;
@@ -884,6 +886,7 @@ fn render_npc_dialogue(
     let (width, height) = (NpcDialogueLayout::WIDTH, NpcDialogueLayout::HEIGHT);
     let (panel_x, panel_y) = (NpcDialogueLayout::PANEL_X, NpcDialogueLayout::PANEL_Y);
     let mut pixels = vec![0_u8; width * height * 4];
+    let mut portrait = None;
     let _ = composite_npc_dialogue_frame(&mut pixels, width, height, ui_archive);
     if speaker == 0 {
         let mut npc_path = format!("{:07}.img", npc_id.max(0));
@@ -914,6 +917,7 @@ fn render_npc_dialogue(
             })
             .unwrap_or_else(|| format!("NPC {npc_id}"));
         if let Some(npc) = npc_archive.root().resolve(&npc_path).ok().flatten() {
+            portrait = Some(npc.clone());
             let _ = composite_nx_node_bitmap(
                 &mut pixels,
                 width,
@@ -1364,13 +1368,28 @@ fn render_npc_dialogue(
             ),
         }
     }
+    let left = NpcDialogueLayout::PORTRAIT_LEFT_PADDING;
+    let top = NpcDialogueLayout::PORTRAIT_TOP_PADDING;
+    let expanded_width = width + left;
+    let expanded_height = height + top;
+    let mut expanded = vec![0; expanded_width * expanded_height * 4];
+    if let Some(npc) = portrait {
+        let _ = composite_nx_node_bitmap(&mut expanded, expanded_width, expanded_height, &npc,
+            NpcDialogueLayout::NPC_CENTER_X + left as i32,
+            NpcDialogueLayout::NPC_BAR_Y + top as i32);
+    }
+    for row in 0..height {
+        let destination = ((row + top) * expanded_width + left) * 4;
+        expanded[destination..destination + width * 4]
+            .copy_from_slice(&pixels[row * width * 4..(row + 1) * width * 4]);
+    }
     (
-        pixels,
+        expanded,
         SpriteRect {
-            x: panel_x,
-            y: panel_y,
-            width: width as f32,
-            height: height as f32,
+            x: panel_x - left as f32,
+            y: panel_y - top as f32,
+            width: expanded_width as f32,
+            height: expanded_height as f32,
             blend_mode: BlendMode::Alpha,
         },
         buttons,

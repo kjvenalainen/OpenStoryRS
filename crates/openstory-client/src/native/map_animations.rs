@@ -1868,26 +1868,7 @@ fn append_mob_animations(
     ),
     String,
 > {
-    let image_path = format!("{mob_id:07}.img");
-    let mut resolved_path = image_path.clone();
-    let mut mob = archive
-        .root()
-        .resolve(&image_path)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("mob node {image_path:?} was not found"))?;
-    let link = mob
-        .child("info")
-        .map_err(|error| error.to_string())?
-        .and_then(|info| string_property(&info, "link"));
-    if let Some(link) = link.filter(|link| !link.is_empty()) {
-        resolved_path = format!("{link}.img");
-        mob = archive
-            .root()
-            .resolve(&resolved_path)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("linked mob node {resolved_path:?} was not found"))?;
-    }
-    let info = mob.child("info").map_err(|error| error.to_string())?;
+    let (mob, resolved_path, info) = resolve_mob_source(archive, mob_id)?;
     let no_flip = info
         .as_ref()
         .and_then(|node| integer_property(node, "noFlip"))
@@ -1933,6 +1914,12 @@ fn append_mob_animations(
             .and_then(|node| integer_property(node, "boss"))
             .unwrap_or(0)
             != 0,
+        invincible: info.as_ref().and_then(|node| integer_property(node,"invincible")).unwrap_or(0) != 0,
+        fixed_damage: info.as_ref().and_then(|node| integer_property(node,"fixedDamage").or_else(|| integer_property(node,"fixDamage"))).filter(|damage| *damage > 0).map(|damage| damage.min(999999) as i32),
+        only_normal_attack: info.as_ref().and_then(|node| integer_property(node,"onlyNormalAttack")).unwrap_or(0) != 0,
+        self_destruct_action: info.as_ref().and_then(|node|node.child("selfDestruction").ok().flatten()).and_then(|node|integer_property(&node,"action")).and_then(|action|i8::try_from(action).ok()),
+        no_regen: info.as_ref().and_then(|node| integer_property(node,"noregen")).unwrap_or(0) != 0,
+        hide_hp: info.as_ref().is_some_and(|node| integer_property(node,"hideHP").unwrap_or(0) != 0 || integer_property(node,"HPgaugeHide").unwrap_or(0) != 0),
         knockback: info
             .as_ref()
             .and_then(|node| integer_property(node, "pushed"))
@@ -1945,6 +1932,13 @@ fn append_mob_animations(
             .and_then(|node| integer_property(node, "PADamage"))
             .unwrap_or(0)
             .clamp(0, i32::MAX as i64) as i32,
+        magic_attack: info
+            .as_ref()
+            .and_then(|node| integer_property(node, "MADamage"))
+            .unwrap_or(0)
+            .clamp(0, i32::MAX as i64) as i32,
+        weapon_immune: false,
+        magic_immune: false,
         level: info
             .as_ref()
             .and_then(|node| integer_property(node, "level"))
@@ -1977,6 +1971,7 @@ fn append_mob_animations(
         (MobMotion::Jump, "jump"),
         (MobMotion::Hit, "hit1"),
         (MobMotion::Die, "die1"),
+        (MobMotion::Regen, "regen"),
     ]
     .into_iter()
     .map(|(motion, state)| (motion, state.to_owned()))
@@ -2024,9 +2019,6 @@ fn append_mob_animations(
         .and_then(|node| node.child("skill").ok().flatten())
     {
         for (index, skill) in numeric_children(&skill_list)?.into_iter().enumerate() {
-            if index >= 9 {
-                break;
-            }
             let Some(skill_id) =
                 integer_property(&skill, "skill").and_then(|value| u8::try_from(value).ok())
             else {
@@ -2040,7 +2032,7 @@ fn append_mob_animations(
             let slot = integer_property(&skill, "action")
                 .and_then(|value| u8::try_from(value).ok())
                 .filter(|slot| (1..=9).contains(slot))
-                .unwrap_or(index as u8 + 1);
+                .unwrap_or(if index < 9 { index as u8 + 1 } else { 1 });
             // MOVE_MONSTER carries the activity with an additional facing bit;
             // the server shifts it before interpreting skill activities 42..59.
             let action = (42 + (slot as i8 - 1) * 2) * 2;
@@ -2077,4 +2069,19 @@ fn mob_frame_head_offset(frame: &openstory_assets::NxNode) -> Result<Option<(f32
         openstory_assets::NodeValue::Vector { x, y } => Some((x as f32, y as f32)),
         _ => None,
     })
+}
+
+
+fn resolve_mob_source(archive: &NxArchive, mob_id: i32) -> Result<(openstory_assets::NxNode, String, Option<openstory_assets::NxNode>), String> {
+    let mut path = format!("{mob_id:07}.img");
+    let mut seen = HashSet::new();
+    let mut original_info = None;
+    loop {
+        if !seen.insert(path.clone()) || seen.len() > 32 { return Err(format!("cyclic or deep monster link at {path}")); }
+        let mob = archive.root().resolve(&path).map_err(|e| e.to_string())?.ok_or_else(|| format!("missing monster {path}"))?;
+        let info = mob.child("info").map_err(|e| e.to_string())?;
+        if original_info.is_none() { original_info = info.clone(); }
+        let link = info.as_ref().and_then(|info| string_property(info,"link")).filter(|link| !link.is_empty());
+        if let Some(link) = link { path = format!("{link}.img"); } else { return Ok((mob,path,original_info)); }
+    }
 }

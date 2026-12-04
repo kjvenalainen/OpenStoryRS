@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[macro_use]
+mod logging;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod session;
 
@@ -8,6 +11,7 @@ mod native;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
+    logging::initialize();
     match native::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {
@@ -19,5 +23,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
+    logging::initialize();
     eprintln!("The browser entry point and transport adapter are not implemented yet.");
 }

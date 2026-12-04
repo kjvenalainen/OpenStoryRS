@@ -1,6 +1,6 @@
 use super::*;
 
-fn scene_with_mob() -> MapSceneRuntime {
+pub(super) fn scene_with_mob() -> MapSceneRuntime {
     let mut scene = MapSceneRuntime::new(
         MapSceneData {
             map_id: 100_000_000,
@@ -46,10 +46,19 @@ fn scene_with_mob() -> MapSceneRuntime {
                 can_fly: false,
                 body_attack: false,
                 boss: false,
+                invincible: false,
+                fixed_damage: None,
+                only_normal_attack: false,
+                hide_hp: false,
+                no_regen: false,
+                self_destruct_action: None,
                 knockback: 0,
                 speed: 0.0,
                 fly_speed: 0.0,
                 physical_attack: 1,
+                magic_attack: 1,
+                weapon_immune: false,
+                magic_immune: false,
                 level: 1,
                 accuracy: 0,
                 physical_defense: 0.0,
@@ -78,6 +87,7 @@ fn scene_with_mob() -> MapSceneRuntime {
                 }],
             )]),
             skill_actions: HashMap::new(),
+            combat: MobCombatRuntime::default(),
             nameplate: None,
             hit_effects: Vec::new(),
             dying: false,
@@ -93,8 +103,7 @@ fn scene_with_mob() -> MapSceneRuntime {
             fly_direction: 0,
             jump_origin_foothold: None,
             return_foothold: None,
-            aggro_target: None,
-            aggro_remaining: Duration::ZERO,
+            nameplate_remaining: Duration::ZERO,
         },
     );
     scene
@@ -338,6 +347,10 @@ fn controller_refresh_preserves_pending_first_hit() {
         foothold: 0,
         team: 0,
         is_new_spawn: false,
+        spawn_effect: -1,
+        parent_object_id: None,
+        targetable: true,
+        statuses: Vec::new(),
     };
     assert!(scene.refresh_existing_mob(&spawn));
     scene.advance_mobs(10);
@@ -367,92 +380,172 @@ fn ranged_skill_bonuses_extend_the_far_edge_of_the_attack_box() {
 }
 
 #[test]
-fn thunder_bolt_doubles_horizontal_range_and_expands_height_around_its_center() {
-    let original = [-170, 170, -70, 70];
-    let range = adjust_skill_attack_range(2_201_005, original);
-    assert_eq!(range, [-340, 340, -131, 79]);
-    assert_eq!(
-        attack_horizontal_bounds(100.0, true, range, 1.0, 0),
-        (-240.0, 440.0)
-    );
-    assert_eq!(
-        attack_horizontal_bounds(100.0, false, range, 1.0, 0),
-        (-240.0, 440.0)
-    );
-    assert_eq!(
-        adjust_skill_attack_range(2_101_005, original),
-        [-170, 170, -96, 44]
-    );
-
-    let mut scene = scene_with_mob();
-    for facing_right in [false, true] {
-        scene.facing_right = facing_right;
-        for x in [-300.0, 300.0] {
-            scene.mobs.get_mut(&1).unwrap().x = x;
-            assert!(
-                scene
-                    .nearest_attack_targets(1, original, 1.0, 0, false)
-                    .is_empty()
-            );
-            assert_eq!(
-                scene.nearest_attack_targets(1, range, 1.0, 0, false).len(),
-                1
-            );
-        }
-        scene.mobs.get_mut(&1).unwrap().x = 380.0;
-        assert!(
-            scene
-                .nearest_attack_targets(1, range, 1.0, 0, false)
-                .is_empty()
-        );
-    }
-    scene.mobs.get_mut(&1).unwrap().x = 100.0;
-    for y in [-120.0, 110.0] {
-        scene.mobs.get_mut(&1).unwrap().y = y;
+fn stepped_ranged_search_uses_body_overlap_and_facing() {
+    for facing_right in [true, false] {
+        let bounds = |near: f64, far: f64, top: f64, bottom: f64| {
+            if facing_right {
+                (near, top, far, bottom)
+            } else {
+                (-far, top, -near, bottom)
+            }
+        };
         assert_eq!(
-            scene.nearest_attack_targets(1, range, 1.0, 0, false).len(),
-            1
+            stepped_target_overlap(
+                (0.0, 0.0),
+                facing_right,
+                300.0,
+                bounds(40.0, 49.0, -30.0, -26.0)
+            ),
+            None
         );
-    }
-    for y in [-140.0, 130.0] {
-        scene.mobs.get_mut(&1).unwrap().y = y;
-        assert!(
-            scene
-                .nearest_attack_targets(1, range, 1.0, 0, false)
-                .is_empty()
+        assert_eq!(
+            stepped_target_overlap(
+                (0.0, 0.0),
+                facing_right,
+                300.0,
+                bounds(50.0, 51.0, -40.0, -39.0)
+            ),
+            Some(50.0)
+        );
+        assert_eq!(
+            stepped_target_overlap(
+                (0.0, 0.0),
+                facing_right,
+                300.0,
+                bounds(290.0, 300.0, -100.0, -99.0)
+            ),
+            Some(290.0)
+        );
+        assert_eq!(
+            stepped_target_overlap(
+                (0.0, 0.0),
+                facing_right,
+                300.0,
+                bounds(290.0, 300.0, 45.0, 46.0)
+            ),
+            None
+        );
+        assert_eq!(
+            stepped_target_overlap(
+                (0.0, 0.0),
+                facing_right,
+                300.0,
+                bounds(301.0, 310.0, -30.0, -26.0)
+            ),
+            None
         );
     }
 }
 
 #[test]
-fn mage_skill_ranges_cover_enemies_above_without_double_shifting_magic_claw() {
-    let original = [-170, 170, -70, 70];
-    for skill_id in [
-        2_001_005, 2_101_004, 2_201_005, 2_301_002, 12_101_003, 22_101_003,
+fn stepped_ranged_reach_matches_class_and_passive_ranges() {
+    use openstory_protocol::AttackType::{Magic, Ranged};
+    let reach = |kind, weapon, skill, count, bonus| {
+        stepped_target_reach(kind, weapon, skill, count, count > 1, 1.0, bonus)
+    };
+    assert_eq!(reach(Magic, 137, 2_001_005, 1, 0), Some(300.0));
+    assert_eq!(reach(Magic, 138, 2_321_001, 1, 0), Some(300.0));
+    assert_eq!(reach(Ranged, 145, 0, 1, 120), Some(420.0));
+    assert_eq!(reach(Ranged, 145, 3_001_004, 1, 120), Some(470.0));
+    assert_eq!(reach(Ranged, 147, 4_101_005, 1, 200), Some(400.0));
+    assert_eq!(reach(Magic, 137, 2_201_005, 6, 0), None);
+    assert_eq!(reach(Ranged, 149, 0, 1, 0), None);
+}
+
+#[test]
+fn lucky_seven_and_advancement_skills_use_stepped_search() {
+    use openstory_protocol::AttackType::{Magic, Ranged};
+    let mut scene = scene_with_mob();
+    for (kind, weapon, skill_id, bonus, reach) in [
+        (Ranged, 147, 4_001_003, 0, 200.0), // Lucky Seven
+        (Ranged, 147, 4_001_003, 200, 400.0),
+        (Ranged, 147, 4_121_007, 200, 400.0), // Triple Throw
+        (Ranged, 145, 3_011_004, 120, 420.0),
+        (Magic, 137, 2_101_004, 0, 300.0),
     ] {
-        let range = adjust_skill_attack_range(skill_id, original);
+        let selected_reach = stepped_target_reach(kind, weapon, skill_id, 1, false, 1.0, bonus);
+        assert_eq!(selected_reach, Some(reach));
+        scene.facing_right = true;
+        scene.mobs.get_mut(&1).unwrap().x = reach - 10.0;
+        scene.mobs.get_mut(&1).unwrap().y = 0.0;
         assert_eq!(
-            (range[2], range[3]),
-            if skill_id == 2_201_005 {
-                (-131, 79)
-            } else {
-                (-96, 44)
-            }
-        );
-        let mut scene = scene_with_mob();
-        scene.mobs.get_mut(&1).unwrap().y = -85.0;
-        assert!(
             scene
-                .nearest_attack_targets(1, original, 1.0, 0, false)
-                .is_empty()
-        );
-        assert_eq!(
-            scene.nearest_attack_targets(1, range, 1.0, 0, false).len(),
+                .nearest_attack_targets(1, [-400, -5, -50, 50], 1.0, 0, selected_reach)
+                .len(),
             1
         );
+        scene.mobs.get_mut(&1).unwrap().x = -100.0;
+        assert!(
+            scene
+                .nearest_attack_targets(1, [-400, -5, -50, 50], 1.0, 0, selected_reach)
+                .is_empty()
+        );
     }
-    assert_eq!(adjust_skill_attack_range(1_001_004, original), original);
-    assert_eq!(adjust_skill_attack_range(0, original), original);
+    // Multiple target capacity alone does not make a targeted skill an area attack.
+    assert_eq!(
+        stepped_target_reach(Ranged, 147, 4_001_003, 3, false, 1.0, 0),
+        Some(200.0)
+    );
+    assert_eq!(
+        stepped_target_reach(Ranged, 147, 4_111_005, 6, true, 1.0, 0),
+        None
+    );
+}
+
+#[test]
+fn thunder_bolt_uses_per_level_area_centered_at_the_feet() {
+    let mut scene = scene_with_mob();
+    for (range, half_width, half_height) in [
+        ([-150, 150, -50, 50], 150.0, 50.0),
+        ([-170, 170, -70, 70], 170.0, 70.0),
+    ] {
+        for facing_right in [false, true] {
+            scene.facing_right = facing_right;
+            assert_eq!(
+                attack_horizontal_bounds(0.0, facing_right, range, 1.0, 0),
+                (-half_width, half_width)
+            );
+            for x in [-half_width - 19.0, half_width + 19.0] {
+                scene.mobs.get_mut(&1).unwrap().x = x;
+                scene.mobs.get_mut(&1).unwrap().y = 0.0;
+                assert_eq!(
+                    scene.nearest_attack_targets(6, range, 1.0, 0, None).len(),
+                    1
+                );
+            }
+            for x in [-half_width - 21.0, half_width + 21.0] {
+                scene.mobs.get_mut(&1).unwrap().x = x;
+                assert!(
+                    scene
+                        .nearest_attack_targets(6, range, 1.0, 0, None)
+                        .is_empty()
+                );
+            }
+            scene.mobs.get_mut(&1).unwrap().x = 0.0;
+            for y in [-half_height, half_height + 40.0] {
+                scene.mobs.get_mut(&1).unwrap().y = y;
+                assert_eq!(
+                    scene.nearest_attack_targets(6, range, 1.0, 0, None).len(),
+                    1
+                );
+            }
+            for y in [-half_height - 1.0, half_height + 41.0] {
+                scene.mobs.get_mut(&1).unwrap().y = y;
+                assert!(
+                    scene
+                        .nearest_attack_targets(6, range, 1.0, 0, None)
+                        .is_empty()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn defined_area_ranges_ignore_projectile_range_adjustments() {
+    assert_eq!(area_attack_range_parameters(6, true, 1.5, 200), (1.0, 0));
+    assert_eq!(area_attack_range_parameters(1, true, 1.5, 200), (1.5, 200));
+    assert_eq!(area_attack_range_parameters(6, false, 1.5, 200), (1.5, 200));
 }
 
 #[test]
@@ -710,6 +803,7 @@ fn damage_roll_preserves_critical_for_local_presentation() {
     let mut scene = scene_with_mob();
     let mob = scene.mobs[&1].traits;
     let mut attack = BasicAttackStats {
+        is_skill: false,
         weapon_type: 130,
         attack_type: openstory_protocol::AttackType::Close,
         projectile_id: None,
@@ -745,6 +839,7 @@ fn damage_roll_preserves_critical_for_local_presentation() {
 #[test]
 fn mob_damage_and_hit_rate_use_upstream_v83_formulas() {
     let mut attack = BasicAttackStats {
+        is_skill: false,
         weapon_type: 130,
         attack_type: openstory_protocol::AttackType::Close,
         projectile_id: None,
@@ -928,11 +1023,33 @@ fn render_combat_damage_preview() {
     }
 }
 
-#[test]
-fn aggressive_controller_chases_without_a_recent_hit() {
+fn scene_with_roaming_mob(mode: i8, flying: bool) -> MapSceneRuntime {
     let mut scene = scene_with_mob();
+    scene.footholds = Some(
+        FootholdTree::new(vec![Foothold {
+            id: 1,
+            previous: 0,
+            next: 0,
+            layer: 1,
+            x1: -2000,
+            y1: 0,
+            x2: 2000,
+            y2: 0,
+        }])
+        .unwrap(),
+    );
     let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.control_mode = mode;
     mob.traits.can_move = true;
+    mob.traits.can_fly = flying;
+    mob.traits.speed = 0.1;
+    mob.traits.fly_speed = 0.05;
+    mob.body.foothold_id = 1;
+    mob.body.on_ground = true;
+    mob.body.flags.turn_at_edges = true;
+    if flying {
+        mob.body.mode = PhysicsMode::Flying;
+    }
     mob.animations.insert(
         MobMotion::Move,
         vec![MobFrameRuntime {
@@ -941,34 +1058,61 @@ fn aggressive_controller_chases_without_a_recent_hit() {
             sprites: Vec::new(),
         }],
     );
-    scene.set_mob_control(1, 2);
-    scene.advance_mobs(1);
-    assert_eq!(scene.mobs[&1].motion, MobMotion::Move);
-    assert!(!scene.mobs[&1].server_flip);
-    scene.advance_mobs(255);
-    scene.advance_mobs(255);
-    assert_eq!(scene.mobs[&1].motion, MobMotion::Move);
-    scene.set_mob_control(1, 0);
-    assert_eq!(scene.mobs[&1].control_mode, 0);
+    mob.choose_next_move();
+    scene
 }
 
 #[test]
-fn flying_mob_can_chase_a_target_directly_above() {
-    let mut scene = scene_with_mob();
-    let mob = scene.mobs.get_mut(&1).unwrap();
-    mob.traits.can_move = true;
-    mob.traits.can_fly = true;
-    mob.animations.insert(
-        MobMotion::Move,
-        vec![MobFrameRuntime {
-            delay: Duration::from_millis(100),
-            head_offset: None,
-            sprites: Vec::new(),
-        }],
-    );
-    mob.move_toward_aggro_target(100.0, -100.0, None);
-    assert_eq!(mob.motion, MobMotion::Move);
-    assert_eq!(mob.fly_direction, -1);
+fn controlled_mobs_roam_independently_of_player_position_and_control_mode() {
+    for flying in [false, true] {
+        let mut reference = scene_with_roaming_mob(1, flying);
+        reference.player.x = -1000.0;
+        let mut aggressive = scene_with_roaming_mob(2, flying);
+        aggressive.player.x = 100.0;
+        aggressive.mark_mob_attacked(1);
+        let mut paused = false;
+        let mut moved = false;
+        for _ in 0..1000 {
+            let expected_packets = reference.advance_mobs(1);
+            let packets = aggressive.advance_mobs(1);
+            let expected = &reference.mobs[&1];
+            let actual = &aggressive.mobs[&1];
+            assert_eq!(actual.body, expected.body);
+            assert_eq!(actual.motion, expected.motion);
+            assert_eq!(actual.server_stance, expected.server_stance);
+            assert_eq!(packets, expected_packets);
+            paused |= actual.motion == MobMotion::Stand;
+            moved |= actual.motion == MobMotion::Move;
+        }
+        assert!(paused && moved, "mobs should alternate roaming and pauses");
+    }
+}
+
+#[test]
+fn controlled_mobs_walk_through_the_player_instead_of_parking_beside_them() {
+    for mode in [1, 2] {
+        let mut scene = scene_with_roaming_mob(mode, false);
+        scene.player.x = 120.0;
+        scene.mark_mob_attacked(1);
+        let mob = scene.mobs.get_mut(&1).unwrap();
+        mob.server_flip = true;
+        mob.refresh_server_stance();
+        scene.advance_mobs(100);
+        let mob = &scene.mobs[&1];
+        assert_eq!(mob.motion, MobMotion::Move);
+        assert!(mob.x > scene.player.x + 32.0);
+        assert!(!mob.nameplate_remaining.is_zero());
+    }
+}
+
+#[test]
+fn releasing_mob_control_stops_local_roaming() {
+    let mut scene = scene_with_roaming_mob(2, false);
+    scene.advance_mobs(50);
+    scene.set_mob_control(1, 0);
+    let before = scene.mobs[&1].body.clone();
+    assert!(scene.advance_mobs(100).is_empty());
+    assert_eq!(scene.mobs[&1].body, before);
 }
 
 #[test]
@@ -1155,7 +1299,7 @@ fn stone_golem_skills_use_authored_animation_and_server_action() {
     };
     let packet = scene.apply_mob_movement_response(response).unwrap();
     assert_eq!(scene.mobs[&1].motion, MobMotion::Skill(1));
-    assert_eq!(packet[9], 84);
+    assert_eq!(packet[9] & !1, 84);
     assert_eq!((packet[10], packet[11]), (102, 1));
     assert_eq!(
         mob_motion_for_action((packet[9] >> 1) as i8),

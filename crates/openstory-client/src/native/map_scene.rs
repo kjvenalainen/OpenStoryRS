@@ -7,6 +7,24 @@ fn map_field_traction(map: &NxNode) -> Result<f64, String> {
         .map_or(1.0, f64::from))
 }
 
+fn restore_known_missing_portal_links(map_id: i32, portals: &mut [MapPortalAsset]) {
+    // Ice Valley II ships a `top00` arrival marker but no outgoing link, while
+    // Sharp Cliff I's matching `under00` portal points back to that marker.
+    // Restore the reciprocal hidden exit without changing newer NX data that
+    // already includes the destination.
+    if map_id == 211_040_200
+        && let Some(portal) = portals.iter_mut().find(|portal| {
+            portal.name == "top00"
+                && portal.portal_type == 1
+                && portal.target_map_id == 999_999_999
+        })
+    {
+        portal.portal_type = 10;
+        portal.target_name = "under00".to_owned();
+        portal.target_map_id = 211_040_300;
+    }
+}
+
 fn load_map_scene(
     archive: &NxArchive,
     character_archive: Option<&NxArchive>,
@@ -61,7 +79,8 @@ fn load_map_scene(
     let mut cache = MapArtCache::default();
     let mut map_art_animations = Vec::new();
     let mut map_backgrounds = Vec::new();
-    let portals = load_map_portals(&map)?;
+    let mut portals = load_map_portals(&map)?;
+    restore_known_missing_portal_links(map_id, &mut portals);
 
     if let Some(back) = map.child("back").map_err(|error| error.to_string())? {
         let entries = numeric_children(&back)?;

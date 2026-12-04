@@ -73,6 +73,23 @@ impl HitRect {
 pub(super) struct LinkHit {
     pub bounds: HitRect,
     pub target: String,
+    alpha: Vec<u8>,
+    width: usize,
+    height: usize,
+}
+
+impl LinkHit {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        if !self.bounds.contains(x, y) || self.width == 0 || self.height == 0 {
+            return false;
+        }
+
+        let source_x = (((x - self.bounds.x) / self.bounds.width) * self.width as f32) as usize;
+        let source_y = (((y - self.bounds.y) / self.bounds.height) * self.height as f32) as usize;
+        self.alpha
+            .get(source_y.saturating_mul(self.width).saturating_add(source_x))
+            .is_some_and(|alpha| *alpha != 0)
+    }
 }
 
 #[derive(Clone)]
@@ -593,6 +610,9 @@ pub(super) fn render(
                     height: image.height as f32 * map_scale,
                 },
                 target: link_map,
+                alpha: image.pixels.chunks_exact(4).map(|pixel| pixel[3]).collect(),
+                width: image.width,
+                height: image.height,
             });
         }
     }
@@ -1658,6 +1678,26 @@ fn draw_shadowed_text_color(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_hits_follow_visible_pixels_inside_scaled_bounds() {
+        let link = LinkHit {
+            bounds: HitRect {
+                x: 100.0,
+                y: 200.0,
+                width: 20.0,
+                height: 20.0,
+            },
+            target: "WorldMap000".into(),
+            alpha: vec![255, 0, 0, 0],
+            width: 2,
+            height: 2,
+        };
+
+        assert!(link.contains(101.0, 201.0));
+        assert!(!link.contains(111.0, 201.0));
+        assert!(!link.contains(99.0, 201.0));
+    }
 
     #[test]
     fn finds_substrings_in_map_names_and_marker_aliases() {

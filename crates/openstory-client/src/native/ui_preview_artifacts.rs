@@ -93,7 +93,7 @@ fn reference_crop(
                 350,
             )
         }
-        "panel-npc-chat" => (
+        "panel-npc-chat" | "panel-npc-chat-holy-stone" => (
             NpcDialogueLayout::PANEL_X as u32,
             NpcDialogueLayout::PANEL_Y as u32,
             NpcDialogueLayout::WIDTH as u32,

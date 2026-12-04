@@ -729,9 +729,9 @@ and sends the matching selection index.
   bounded `MOVE_MONSTER` claims and movement updates. Server-owned movement stays
   authoritative; duplicate spawn packets now reposition/revive an existing mob without
   uploading its art a second time or resetting an already acknowledged control claim.
-  Movable controlled mobs pursue the player responsible for a positive attack hit, using
-  local or remote player positions and stopping within 32 logical pixels; the normal
-  knockback reaction remains.
+  Controlled mobs follow upstream timed roaming, pause, and jump choices independently of
+  player proximity, successful hits, or aggressive control mode; the normal knockback
+  reaction remains. Successful hits still reveal the mob nameplate for four seconds.
   Mob stance fallback, direction metadata, death frames,
   and removal are connected to map state. Mob HP percentage and bounded status-mask
   packets update map state. HP bars appear for two seconds; boss mobs also show a four-second
@@ -744,7 +744,9 @@ and sends the matching selection index.
   Frozen, poisoned, and stunned mobs use the legacy blue,
   green, and yellow tint priorities. Mob spawn effect `-2` fades in over 40 fixed 8 ms
   updates. Kill animation `2` fades out from the current opacity over the same interval;
-  `0` removes immediately, `1` plays the authored death clip, and `3` remains a no-op.
+  `0` removes immediately and `1` plays the authored death clip. NX self-destruct action `3`
+  now runs the authored bomb attack, reports one timed explosion, and removes the actor;
+  mode `3` without self-destruct metadata retains its legacy no-op behavior.
   Duplicate spawns that revive an existing mob restore full opacity. Mob movement metadata
   now selects one-shot `attack1`–
   `attack9` and `skill1`–`skill9` NX animations. A server-authorized controlled-mob skill is
@@ -991,3 +993,26 @@ and sends the matching selection index.
   account credentials are configured, so login-to-field, channel-transfer, and transaction flows
   remain unverified. Full legacy parity and field-by-field audits for multipurpose handlers remain
   open; the NPC token-for-mesos purchase also remains disabled pending a corrected server contract.
+
+
+### Boss encounter compatibility audit
+
+- `FIELD_EFFECT` type 5 retains authoritative boss HP, maximum HP, and foreground/background
+  gauge colors. Boss bars persist, keep sub-percent health visible, clear on map changes or
+  the matching death, and ignore stale zero-HP updates from an earlier body stage.
+- Monster spawns retain fake/real targetability, linked parent object IDs, positive appearance
+  effects, and controller temporary statuses. Fake Zakum bodies remain inert until the
+  make-real packet; linked phases wait for their parent's death animation. Controller claims
+  preserve an active spawn animation. Changed templates on the same object ID reload art.
+- `regen` and `noregen`, deadly damage, `doFirst`, nested attack effects, authored knockback,
+  tremble (respecting Screen Shake), fixed-damage/normal-only targets and hidden HP are handled
+  by shared client paths. Linked art retains the original template's stats, and chained NX
+  links are bounded. Controller status packets preserve their variable-length payload.
+- Seduce overrides physical keys, suppresses attacks/potions, and allows Hero's Will; Weakness
+  suppresses voluntary jumps. Server packets remain authoritative for diseases and cancellation.
+- `audit_all_boss_assets` decodes all 461 boss-flagged templates in the local v83 NX archive,
+  checking animations, attacks, links and mob-skill references, with a CSV/error report under
+  `target/ui-previews`. Packet replay tests cover Zakum activation, arm/body progression,
+  linked revives, fake bombs, controller handoffs and malformed input. Representative boss
+  previews cover Zakum, Horntail, Papulatus, Pink Bean and Pianus at both preview sizes.
+  These checks establish offline coverage; full live-server playthroughs remain unverified.

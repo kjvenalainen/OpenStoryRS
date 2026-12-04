@@ -1189,7 +1189,7 @@ impl ClientApp {
         if let Some(animations) = self.mob_disease_effect_cache.get(&key) {
             return Ok(animations.clone());
         }
-        let path = format!("MobSkill.img/{skill_type}/level/{skill_level}/effect");
+        let path = format!("MobSkill.img/{skill_type}/level/{skill_level}/affected");
         let source = self
             .skill_archive
             .root()
@@ -1206,6 +1206,12 @@ impl ClientApp {
             if frames.is_empty() {
                 Vec::new()
             } else {
+                // Disease "affected" effects are authored at the character's head.
+                if integer_property(&source, "pos").unwrap_or(0) == 1 {
+                    for sprite in &mut sprites {
+                        sprite.rect.y -= 60.0;
+                    }
+                }
                 let draws = self.upload_dynamic_sprites(sprites)?;
                 vec![CharacterSkillEffectAnimation {
                     z: 0,

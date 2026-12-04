@@ -2235,7 +2235,20 @@ impl ClientApp {
                 match openstory_protocol::parse_remote_player_damage(packet) {
                     Ok(damage) => {
                         if let Some(scene) = self.map_scene.as_mut() {
-                            scene.show_remote_player_damage(damage);
+                            if self
+                                .active_character
+                                .as_ref()
+                                .is_some_and(|character| character.id == damage.character_id)
+                            {
+                                scene.show_local_player_damage(damage.damage);
+                                scene.apply_local_player_touch_knockback(
+                                    damage.damage,
+                                    0.0,
+                                    damage.direction.unwrap_or(0),
+                                );
+                            } else {
+                                scene.show_remote_player_damage(damage);
+                            }
                         }
                     }
                     Err(error) => eprintln!("OpenStory: invalid remote player damage: {error}"),
@@ -2876,8 +2889,26 @@ impl ClientApp {
                                 ))
                             })
                         });
+                        let removed_boss = self
+                            .map_scene
+                            .as_ref()
+                            .and_then(|scene| scene.mobs.get(&object_id))
+                            .map(|mob| mob.mob_id);
                         if let Some(scene) = self.map_scene.as_mut() {
                             scene.kill_mob(object_id, animation);
+                        }
+                        if self
+                            .boss_hp_health
+                            .is_some_and(|health| Some(health.template_id) == removed_boss)
+                            && self.map_scene.as_ref().is_none_or(|scene| {
+                                !scene.mobs.iter().any(|(&id, mob)| {
+                                    id != object_id
+                                        && Some(mob.mob_id) == removed_boss
+                                        && !mob.dying
+                                })
+                            })
+                        {
+                            self.clear_boss_hp_gauge();
                         }
                         if let Some((mob_id, x, y)) = mob_sound {
                             self.audio
@@ -2898,8 +2929,25 @@ impl ClientApp {
             openstory_protocol::OPCODE_MOB_MOVED => {
                 match openstory_protocol::parse_mob_movement(packet) {
                     Ok(movement) => {
+                        let cast = (movement.skill_id != 0)
+                            .then(|| {
+                                (self.map_scene.as_ref().is_some_and(|scene| {
+                                    scene.mobs.get(&movement.object_id).is_some_and(|mob| {
+                                        mob.control_mode <= 0 && !mob.is_immobilized() && !mob.dying
+                                    })
+                                }))
+                                .then_some((
+                                    movement.object_id,
+                                    movement.skill_id,
+                                    movement.skill_level,
+                                ))
+                            })
+                            .flatten();
                         if let Some(scene) = self.map_scene.as_mut() {
                             scene.apply_mob_movement(movement);
+                        }
+                        if let Some((object_id, skill, level)) = cast {
+                            self.show_mob_skill_cast(object_id, skill, level);
                         }
                     }
                     Err(error) => eprintln!("OpenStory: invalid mob movement: {error}"),
@@ -2912,6 +2960,13 @@ impl ClientApp {
                             .map_scene
                             .as_mut()
                             .and_then(|scene| scene.apply_mob_movement_response(response));
+                        if skill_packet.is_some() {
+                            self.show_mob_skill_cast(
+                                response.object_id,
+                                response.skill_id as u8,
+                                response.skill_level as u8,
+                            );
+                        }
                         if let Some(packet) = skill_packet
                             && self.channel_connected
                             && let Some(session) = self.session.as_ref()
@@ -2941,8 +2996,8 @@ impl ClientApp {
                 }
             }
             openstory_protocol::OPCODE_DAMAGE_MOB => {
-                match openstory_protocol::parse_mob_damage(packet) {
-                    Ok(damage) => {
+                match openstory_protocol::parse_mob_damage_with_hp(packet) {
+                    Ok((damage, hp)) => {
                         let mob_sound = (damage.damage > 0)
                             .then(|| {
                                 self.map_scene.as_ref().and_then(|scene| {
@@ -2952,8 +3007,14 @@ impl ClientApp {
                                 })
                             })
                             .flatten();
-                        if let Some(scene) = self.map_scene.as_mut() {
+                        let boss_hp = if let Some(scene) = self.map_scene.as_mut() {
                             scene.show_mob_damage(damage);
+                            hp.and_then(|hp| scene.show_mob_hp(hp))
+                        } else {
+                            None
+                        };
+                        if let Some((mob_id, percent)) = boss_hp {
+                            self.update_boss_hp_gauge(mob_id, percent);
                         }
                         if let Some((mob_id, x, y)) = mob_sound {
                             self.audio.play_mob_hit(&self.sound_archive, mob_id, (x, y));
@@ -2965,9 +3026,12 @@ impl ClientApp {
             openstory_protocol::OPCODE_APPLY_MOB_STATUS => {
                 match openstory_protocol::parse_mob_status(packet) {
                     Ok(update) => {
+                        let object_id = update.object_id;
+                        let entries = update.entries.clone();
                         if let Some(scene) = self.map_scene.as_mut() {
                             scene.apply_mob_status(update);
                         }
+                        self.show_mob_status_visuals(object_id, &entries);
                     }
                     Err(error) => eprintln!("OpenStory: invalid mob status update: {error}"),
                 }

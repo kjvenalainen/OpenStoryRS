@@ -76,36 +76,38 @@ impl ClientApp {
         self.quest_helper_tracking_initialized = true;
     }
 
-    fn register_inventory_equip_click(
+    fn register_inventory_item_click(
         &mut self,
         target: Option<(openstory_protocol::InventoryType, u16)>,
     ) -> bool {
         const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 
         let Some((inventory_type, slot)) = target else {
-            self.last_inventory_equip_click = None;
+            self.last_inventory_item_click = None;
             return false;
         };
         if !matches!(
             inventory_type,
-            openstory_protocol::InventoryType::Equip | openstory_protocol::InventoryType::Equipped
+            openstory_protocol::InventoryType::Equip
+                | openstory_protocol::InventoryType::Equipped
+                | openstory_protocol::InventoryType::Use
         ) {
-            self.last_inventory_equip_click = None;
+            self.last_inventory_item_click = None;
             return false;
         }
         let now = Instant::now();
         if self
-            .last_inventory_equip_click
+            .last_inventory_item_click
             .is_some_and(|(previous_type, previous_slot, at)| {
                 previous_type == inventory_type
                     && previous_slot == slot
                     && now.saturating_duration_since(at) <= DOUBLE_CLICK_INTERVAL
             })
         {
-            self.last_inventory_equip_click = None;
+            self.last_inventory_item_click = None;
             true
         } else {
-            self.last_inventory_equip_click = Some((inventory_type, slot, now));
+            self.last_inventory_item_click = Some((inventory_type, slot, now));
             false
         }
     }
@@ -652,6 +654,15 @@ impl ClientApp {
     }
 
     pub(super) fn use_skill(&mut self, skill: &SkillUiEntry) {
+        if character_has_buff(
+            &self.active_buffs,
+            openstory_protocol::BuffMaskGroup::Second,
+            STATUS_SEDUCE,
+        ) && !openstory_core::boss::is_heros_will(skill.id)
+        {
+            return;
+        }
+
         if skill.level <= 0 || skill.passive {
             return;
         }
@@ -869,6 +880,14 @@ impl ClientApp {
         inventory_type: openstory_protocol::InventoryType,
         slot: u16,
     ) {
+        if character_has_buff(
+            &self.active_buffs,
+            openstory_protocol::BuffMaskGroup::Second,
+            STATUS_SEDUCE,
+        ) {
+            return;
+        }
+
         let Some(inventory) = self.inventory.as_ref() else {
             return;
         };
@@ -1275,13 +1294,13 @@ impl ClientApp {
         let local_x = cursor.x - EQUIPMENT_INVENTORY_PANEL_X;
         let local_y = cursor.y - EQUIPMENT_INVENTORY_PANEL_Y;
         if ui_equipment::CLOSE.contains(local_x, local_y) {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             self.toggle_equipment_inventory();
         } else if let Some(tab) = EquipmentTab::ALL
             .into_iter()
             .find(|tab| tab.bounds().contains(local_x, local_y))
         {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             if self.equipment_tab != tab {
                 self.equipment_tab = tab;
                 self.refresh_equipment_inventory_texture();
@@ -1291,7 +1310,7 @@ impl ClientApp {
         } else if self.equipment_tab == EquipmentTab::Pet
             && ui_equipment::item_ignore_bounds().contains(local_x, local_y)
         {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             if self.inventory.as_ref().is_some_and(|inventory| {
                 inventory
                     .equipped()
@@ -1316,7 +1335,7 @@ impl ClientApp {
             self.update_inventory_hover();
             self.refresh_inventory_texture();
         } else {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
         }
         true
     }
@@ -1341,21 +1360,21 @@ impl ClientApp {
         let local_x = cursor.x - INVENTORY_PANEL_X;
         let local_y = cursor.y - INVENTORY_PANEL_Y;
         if ui_foundation::INVENTORY_CLOSE_BUTTON.contains(local_x, local_y) {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             self.show_inventory = false;
             self.inventory_hover_slot = None;
             self.pending_scroll_slot = None;
             return true;
         }
         if ui_foundation::INVENTORY_GATHER_BUTTON.contains(local_x, local_y) {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             if self.inventory_tab != openstory_protocol::InventoryType::Equipped {
                 self.request_inventory_arrange(false);
             }
             return true;
         }
         if ui_foundation::INVENTORY_MESO_BUTTON.contains(local_x, local_y) {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             self.request_meso_drop();
             return true;
         }
@@ -1363,14 +1382,14 @@ impl ClientApp {
         if (sort.x..sort.x + sort.width + 1.0).contains(&local_x)
             && (sort.y..sort.y + sort.height).contains(&local_y)
         {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             if self.inventory_tab != openstory_protocol::InventoryType::Equipped {
                 self.request_inventory_arrange(true);
             }
             return true;
         }
         if let Some(tab) = inventory_tab_at(cursor) {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             self.inventory_tab = tab;
             self.inventory_scroll_row = 0;
             self.update_inventory_hover();
@@ -1388,10 +1407,10 @@ impl ClientApp {
                 self.update_inventory_hover();
                 self.refresh_inventory_texture();
             } else {
-                self.register_inventory_equip_click(None);
+                self.register_inventory_item_click(None);
             }
         } else {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
         }
         true
     }
@@ -1452,7 +1471,7 @@ impl ClientApp {
             compose.awaiting_attachment && compose.kind.uses_item_attachment(compose.item_id)
         });
         if awaiting_attachment {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
             let selected_item_id = self.inventory.as_ref().and_then(|inventory| {
                 inventory
                     .items
@@ -1502,7 +1521,7 @@ impl ClientApp {
         let moved = cursor
             .is_none_or(|cursor| (cursor.x - origin.x).abs() + (cursor.y - origin.y).abs() >= 4.0);
         if moved {
-            self.register_inventory_equip_click(None);
+            self.register_inventory_item_click(None);
         }
         if moved && source_type == openstory_protocol::InventoryType::Equipped {
             let screen_cursor = cursor.map(|cursor| self.cursor.unwrap_or(cursor));
@@ -1671,11 +1690,19 @@ impl ClientApp {
             return;
         }
         if !moved || destination_is_source {
-            let double_click =
-                self.register_inventory_equip_click(Some((source_type, source_slot)));
+            let is_scroll = self.inventory.as_ref().is_some_and(|inventory| {
+                inventory.items.iter().any(|item| {
+                    item.inventory_type == openstory_protocol::InventoryType::Use
+                        && item.slot == source_slot
+                        && item.item_id / 10_000 == 204
+                })
+            });
+            let double_click = self
+                .register_inventory_item_click((!is_scroll).then_some((source_type, source_slot)));
             let activate = match source_type {
-                openstory_protocol::InventoryType::Equip => double_click,
-                openstory_protocol::InventoryType::Equipped => double_click,
+                openstory_protocol::InventoryType::Equip
+                | openstory_protocol::InventoryType::Equipped => double_click,
+                openstory_protocol::InventoryType::Use => is_scroll || double_click,
                 _ => true,
             };
             if activate {

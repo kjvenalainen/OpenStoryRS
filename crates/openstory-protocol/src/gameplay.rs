@@ -1375,6 +1375,13 @@ pub struct FieldObstacleToggle {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FieldEffect {
+    BossHp {
+        template_id: i32,
+        current: i32,
+        maximum: i32,
+        color: u8,
+        background_color: u8,
+    },
     ScreenAnimation(String),
     Sound(String),
     Music(String),
@@ -1470,6 +1477,8 @@ pub struct ForeignCharacterBuffUpdate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ForeignCharacterBuffCancel {
     pub character_id: i32,
+    pub first_mask: u64,
+    pub second_mask: u64,
     /// `true` when the cancellation mask removes Dark Sight.
     pub cancel_hidden: bool,
     /// `true` when the cancellation mask removes Monster Riding.
@@ -1533,6 +1542,8 @@ pub fn parse_foreign_character_buff_cancel(
     packet.skip(packet.remaining())?;
     Ok(ForeignCharacterBuffCancel {
         character_id,
+        first_mask,
+        second_mask,
         cancel_hidden: second_mask & DARK_SIGHT != 0,
         cancel_mount: first_mask & MONSTER_RIDING != 0,
     })
@@ -1678,6 +1689,10 @@ pub struct MapMobSpawn {
     pub foothold: u16,
     pub team: i8,
     pub is_new_spawn: bool,
+    pub spawn_effect: i8,
+    pub parent_object_id: Option<i32>,
+    pub targetable: bool,
+    pub statuses: Vec<MobStatusEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2462,9 +2477,21 @@ pub fn take_damage_packet(
     mob_object_id: i32,
     direction: u8,
 ) -> Vec<u8> {
+    mob_attack_damage_packet(timestamp, damage, mob_id, mob_object_id, direction, -1)
+}
+
+/// Attack indices are zero-based; -1 is reserved for body contact.
+pub fn mob_attack_damage_packet(
+    timestamp: u32,
+    damage: i32,
+    mob_id: i32,
+    mob_object_id: i32,
+    direction: u8,
+    attack_index: i8,
+) -> Vec<u8> {
     let mut packet = PacketWriter::new(OPCODE_TAKE_DAMAGE);
     packet.write_u32(timestamp);
-    packet.write_i8(-1); // Touch damage.
+    packet.write_i8(attack_index);
     packet.write_u8(0); // Element.
     packet.write_i32(damage);
     packet.write_i32(mob_id);
@@ -2508,14 +2535,33 @@ pub fn drop_meso_packet(client_tick: i32, amount: i32) -> Option<Vec<u8>> {
 }
 
 pub fn parse_mob_damage(bytes: &[u8]) -> Result<MobDamage, PacketError> {
+    parse_mob_damage_with_hp(bytes).map(|(damage, _)| damage)
+}
+
+/// Extended v83 DAMAGE_MONSTER packets include authoritative HP after healing.
+/// Older servers may omit the HP pair entirely.
+pub fn parse_mob_damage_with_hp(
+    bytes: &[u8],
+) -> Result<(MobDamage, Option<MobHpUpdate>), PacketError> {
     let mut packet = PacketReader::new(bytes);
     expect_opcode(&mut packet, OPCODE_DAMAGE_MOB)?;
     let object_id = packet.read_i32()?;
     packet.skip(1)?;
-    Ok(MobDamage {
+    let damage = MobDamage {
         object_id,
         damage: packet.read_i32()?,
-    })
+    };
+    let hp = if packet.is_empty() {
+        None
+    } else {
+        let current = packet.read_i32()?.max(0);
+        let maximum = packet.read_i32()?;
+        (maximum > 0).then(|| MobHpUpdate {
+            object_id,
+            percentage: (i64::from(current) * 100 / i64::from(maximum)).clamp(0, 100) as i8,
+        })
+    };
+    Ok((damage, hp))
 }
 
 pub fn parse_mob_movement_response(bytes: &[u8]) -> Result<MobMovementResponse, PacketError> {
@@ -2868,32 +2914,75 @@ fn parse_mob_spawn_fields(
     object_id: i32,
     control_mode: i8,
 ) -> Result<MapMobSpawn, PacketError> {
-    packet.skip(1)?; // Controller marker.
+    let marker = packet.read_u8()?;
     let mob_id = packet.read_i32()?;
-    packet.skip(16)?;
+    // Controller spawns may contain temporary statuses. Cosmic duplicates each
+    // 32-bit mask into both halves of its long; consume each status only once.
+    let first_mask = packet.read_u64()? as u32;
+    let second_mask = packet.read_u64()? as u32;
+    let mut statuses = Vec::new();
+    read_status_entries(packet, MobStatusMaskGroup::First, first_mask, &mut statuses)?;
+    read_status_entries(
+        packet,
+        MobStatusMaskGroup::Second,
+        second_mask,
+        &mut statuses,
+    )?;
+    let reflection = first_mask & 0x60000000;
+    if reflection != 0 {
+        packet.skip(reflection.count_ones() as usize * 4 + 4)?;
+    }
     let (x, y) = packet.read_point_i16()?;
     let stance = packet.read_u8()?;
     packet.skip(2)?;
     let foothold = packet.read_u16()?;
     let effect = packet.read_i8()?;
-    if effect > 0 {
-        packet.skip(3)?;
-        if effect == 15 {
-            packet.skip(1)?;
+    let mut parent_object_id = if effect == -3 {
+        Some(packet.read_i32()?)
+    } else {
+        None
+    };
+    let mut spawn_effect = effect;
+    if effect > 0 && packet.remaining() == 8 {
+        packet.skip(3)?; // Original v83 positive-effect layout.
+    } else if effect > 0 {
+        // A positive spawn effect carries either a linked parent int or three
+        // padding bytes followed by the parent's normal appearance marker.
+        let payload = packet.read_bytes(4)?;
+        if effect == 15 && packet.remaining() == 6 {
+            spawn_effect = packet.read_i8()?;
+        } else if payload[..3] == [0, 0, 0] && (payload[3] as i8) < 0 {
+            spawn_effect = payload[3] as i8;
+        } else if payload != [0, 0, 0, 0] {
+            parent_object_id = Some(i32::from_le_bytes(
+                payload.try_into().expect("four-byte spawn payload"),
+            ));
         }
     }
-    let team = packet.read_i8()?;
+    let fake = control_mode > 0 && marker == 5;
+    if fake {
+        packet.skip(1)?;
+    }
+    let mut team = packet.read_i8()?;
+    // Cosmic's make-real packet writes a short -1 in place of effect/team.
+    if control_mode == 0 && marker == 5 && effect == -1 && team == -1 {
+        team = 0;
+    }
     packet.skip(4)?;
     Ok(MapMobSpawn {
         object_id,
         mob_id,
-        control_mode,
+        control_mode: if fake { 0 } else { control_mode },
         x,
         y,
         stance,
         foothold,
         team,
-        is_new_spawn: effect == -2,
+        is_new_spawn: spawn_effect == -2 || spawn_effect > 0,
+        spawn_effect,
+        parent_object_id,
+        targetable: !fake && spawn_effect != -4,
+        statuses,
     })
 }
 
@@ -3199,8 +3288,7 @@ pub fn parse_npc_scriptable(bytes: &[u8]) -> Result<Vec<i32>, PacketError> {
     Ok(npc_ids)
 }
 
-/// Parses a v83 `FIELD_EFFECT` event. Type 1 only announces a boss HP bar and
-/// has no client payload; unsupported effect types are safely ignored.
+/// Parses v83 field effects, including the type-5 authoritative boss HP gauge.
 pub fn parse_field_effect(bytes: &[u8]) -> Result<Option<FieldEffect>, PacketError> {
     let mut packet = PacketReader::new(bytes);
     expect_opcode(&mut packet, OPCODE_FIELD_EFFECT)?;
@@ -3211,6 +3299,13 @@ pub fn parse_field_effect(bytes: &[u8]) -> Result<Option<FieldEffect>, PacketErr
     let effect = match effect_type {
         0 | 2 | 3 => Some(FieldEffect::ScreenAnimation(packet.read_string()?)),
         4 => Some(FieldEffect::Sound(packet.read_string()?)),
+        5 => Some(FieldEffect::BossHp {
+            template_id: packet.read_i32()?,
+            current: packet.read_i32()?,
+            maximum: packet.read_i32()?,
+            color: packet.read_u8()?,
+            background_color: packet.read_u8()?,
+        }),
         6 => Some(FieldEffect::Music(packet.read_string()?)),
         _ => None,
     };
@@ -4700,5 +4795,230 @@ mod environmental_damage_tests {
             environmental_damage_packet(0x0102_0304, 10),
             vec![48, 0, 4, 3, 2, 1, 253, 0, 10, 0, 0, 0]
         );
+    }
+}
+
+#[cfg(test)]
+mod mob_combat_packet_tests {
+    use super::*;
+
+    #[test]
+    fn scripted_attack_reports_preserve_attack_index_and_touch_layout() {
+        let touch = take_damage_packet(123, 456, 9300012, 42, 1);
+        let magic = mob_attack_damage_packet(123, 456, 9300012, 42, 1, 2);
+        assert_eq!(touch.len(), 21);
+        assert_eq!(touch[6], 255);
+        assert_eq!(magic[6], 2);
+        assert_eq!(&magic[..6], &touch[..6]);
+        assert_eq!(&magic[7..], &touch[7..]);
+    }
+
+    #[test]
+    fn mob_status_and_healing_packets_reject_every_truncated_required_field() {
+        let mut status = PacketWriter::new(OPCODE_APPLY_MOB_STATUS);
+        status.write_i32(42);
+        status.write_bytes(&[0; 8]);
+        status.write_u32(0);
+        status.write_u32(0x4000);
+        status.write_i16(150);
+        status.write_u16(101);
+        status.write_u16(1);
+        status.write_i16(-1);
+        let bytes = status.into_bytes();
+        assert_eq!(parse_mob_status(&bytes).unwrap().entries[0].value, 150);
+        for end in 0..bytes.len() {
+            assert!(parse_mob_status(&bytes[..end]).is_err());
+        }
+        let mut heal = PacketWriter::new(OPCODE_DAMAGE_MOB);
+        heal.write_i32(42);
+        heal.write_u8(0);
+        heal.write_i32(-1234);
+        let bytes = heal.into_bytes();
+        assert_eq!(parse_mob_damage(&bytes).unwrap().damage, -1234);
+        for end in 0..bytes.len() {
+            assert!(parse_mob_damage(&bytes[..end]).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod mob_healing_hp_tests {
+    use super::*;
+    #[test]
+    fn healing_retains_server_hp_and_rejects_partial_hp_pairs() {
+        let mut packet = PacketWriter::new(OPCODE_DAMAGE_MOB);
+        packet.write_i32(42);
+        packet.write_u8(0);
+        packet.write_i32(-100);
+        let short = packet.into_bytes();
+        assert!(parse_mob_damage_with_hp(&short).unwrap().1.is_none());
+        let mut bytes = short.clone();
+        bytes.extend_from_slice(&750_i32.to_le_bytes());
+        bytes.extend_from_slice(&1000_i32.to_le_bytes());
+        let (damage, hp) = parse_mob_damage_with_hp(&bytes).unwrap();
+        assert_eq!(damage.damage, -100);
+        assert_eq!(hp.unwrap().percentage, 75);
+        for end in short.len() + 1..bytes.len() {
+            assert!(parse_mob_damage_with_hp(&bytes[..end]).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod boss_encounter_packet_tests {
+    use super::*;
+    fn mob_packet(
+        controller: bool,
+        fake: bool,
+        effect: i8,
+        parent: Option<i32>,
+        buffed: bool,
+    ) -> Vec<u8> {
+        let mut p = PacketWriter::new(if controller {
+            OPCODE_SPAWN_MOB_CONTROLLER
+        } else {
+            OPCODE_SPAWN_MOB
+        });
+        if controller {
+            p.write_i8(1);
+        }
+        p.write_i32(42);
+        p.write_u8(if fake { 5 } else { 1 });
+        p.write_i32(8800000);
+        p.write_i64(0);
+        p.write_i64(if buffed { 0x0000_4000_0000_4000 } else { 0 });
+        if buffed {
+            p.write_i16(150);
+            p.write_i32(101 | (1 << 16));
+            p.write_i16(-1);
+        }
+        p.write_point_i16(123, 456);
+        p.write_u8(4);
+        p.write_i16(0);
+        p.write_u16(7);
+        p.write_i8(effect);
+        if let Some(parent) = parent {
+            p.write_i32(parent);
+        } else if fake {
+            p.write_u8(255);
+        }
+        p.write_i8(0);
+        p.write_i32(0);
+        p.into_bytes()
+    }
+    #[test]
+    fn boss_hp_packets_keep_full_health_and_colors_and_reject_every_short_packet() {
+        let mut p = PacketWriter::new(OPCODE_FIELD_EFFECT);
+        p.write_i8(5);
+        p.write_i32(8800000);
+        p.write_i32(1);
+        p.write_i32(66000000);
+        p.write_u8(1);
+        p.write_u8(5);
+        let bytes = p.into_bytes();
+        assert_eq!(
+            parse_field_effect(&bytes).unwrap(),
+            Some(FieldEffect::BossHp {
+                template_id: 8800000,
+                current: 1,
+                maximum: 66000000,
+                color: 1,
+                background_color: 5
+            })
+        );
+        for end in 0..bytes.len() {
+            if end == 2 {
+                continue;
+            }
+            assert!(parse_field_effect(&bytes[..end]).is_err(), "prefix {end}");
+        }
+    }
+    #[test]
+    fn fake_zakum_body_and_make_real_packets_preserve_targetability() {
+        let bytes = mob_packet(true, true, -2, None, false);
+        let MobControllerUpdate::Spawn(fake) = parse_mob_controller(&bytes).unwrap() else {
+            panic!("expected spawn")
+        };
+        assert!(!fake.targetable);
+        assert_eq!(fake.control_mode, 0);
+        assert_eq!((fake.x, fake.y, fake.foothold), (123, 456, 7));
+        for end in 0..bytes.len() {
+            if end == 7 {
+                continue;
+            }
+            assert!(parse_mob_controller(&bytes[..end]).is_err(), "prefix {end}");
+        }
+        let mut real = PacketWriter::new(OPCODE_SPAWN_MOB);
+        real.write_i32(42);
+        real.write_u8(5);
+        real.write_i32(8800000);
+        real.write_bytes(&[0; 16]);
+        real.write_point_i16(123, 456);
+        real.write_u8(4);
+        real.write_i16(0);
+        real.write_u16(7);
+        real.write_i16(-1);
+        real.write_i32(0);
+        let real = parse_mob_spawn(&real.into_bytes()).unwrap();
+        assert!(real.targetable);
+        assert!(!real.is_new_spawn);
+        assert_eq!(real.team, 0);
+    }
+    #[test]
+    fn linked_revive_packets_retain_parent_and_controller_statuses_stay_aligned() {
+        let bytes = mob_packet(false, false, -3, Some(41), false);
+        let spawn = parse_mob_spawn(&bytes).unwrap();
+        assert_eq!(spawn.parent_object_id, Some(41));
+        for end in 0..bytes.len() {
+            assert!(parse_mob_spawn(&bytes[..end]).is_err(), "prefix {end}");
+        }
+        let bytes = mob_packet(true, false, -1, None, true);
+        let MobControllerUpdate::Spawn(spawn) = parse_mob_controller(&bytes).unwrap() else {
+            panic!("expected spawn")
+        };
+        assert_eq!(spawn.statuses.len(), 1);
+        assert_eq!(spawn.statuses[0].value, 150);
+        assert_eq!(spawn.statuses[0].flag, 0x4000);
+        assert_eq!((spawn.x, spawn.y, spawn.foothold), (123, 456, 7));
+        assert!(spawn.targetable);
+    }
+}
+
+#[cfg(test)]
+mod boss_positive_spawn_effect_tests {
+    use super::*;
+    #[test]
+    fn positive_effects_accept_original_v83_and_cosmic_appearances_and_linked_parents() {
+        for kind in 0..3 {
+            let mut p = PacketWriter::new(OPCODE_SPAWN_MOB);
+            p.write_i32(2);
+            p.write_u8(1);
+            p.write_i32(8500002);
+            p.write_bytes(&[0; 16]);
+            p.write_point_i16(120, 340);
+            p.write_u8(4);
+            p.write_i16(0);
+            p.write_u16(9);
+            p.write_i8(3);
+            match kind {
+                0 => p.write_bytes(&[0; 3]),
+                1 => {
+                    p.write_bytes(&[0; 3]);
+                    p.write_i8(-2);
+                }
+                _ => p.write_i32(1234),
+            }
+            p.write_i8(1);
+            p.write_i32(0);
+            let spawn = parse_mob_spawn(&p.into_bytes()).unwrap();
+            assert_eq!(spawn.team, 1);
+            assert_eq!(spawn.foothold, 9);
+            if kind == 2 {
+                assert_eq!(spawn.parent_object_id, Some(1234));
+            } else {
+                assert!(spawn.parent_object_id.is_none());
+                assert!(spawn.is_new_spawn);
+            }
+        }
     }
 }

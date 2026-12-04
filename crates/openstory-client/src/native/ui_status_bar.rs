@@ -186,13 +186,8 @@ struct BossHpGaugePanel {
     pixels: Vec<u8>,
 }
 
-fn build_boss_hp_gauge_panel(
-    archive: &NxArchive,
-    font: &fontdue::Font,
-    mob_id: i32,
-    name: &str,
-    percentage: u8,
-) -> Result<BossHpGaugePanel, String> {
+
+fn build_boss_hp_gauge_panel_with_colors(archive: &NxArchive, font: &fontdue::Font, mob_id: i32, name: &str, fraction: f64, color: u8, background_color: u8) -> Result<BossHpGaugePanel, String> {
     const WIDTH: usize = 420;
     const HEIGHT: usize = 56;
     const BAR_X: i32 = 60;
@@ -249,15 +244,22 @@ fn build_boss_hp_gauge_panel(
     )?;
 
     let fill_start = BAR_X + 4;
-    let fill_width = (BAR_WIDTH - 9) * i32::from(percentage) / 100;
-    let gauge_base = "UIWindow.img/MobGage/Gage/1/0";
-    let gauge_highlight = "UIWindow.img/MobGage/Gage/1/1";
+    let fraction = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    let fill_width = ((f64::from(BAR_WIDTH - 9) * fraction).ceil() as i32).clamp(0, BAR_WIDTH - 9);
+    let color = if (1..=7).contains(&color) { color } else { 1 };
+    if (1..=7).contains(&background_color) {
+        for (layer, y) in [(0, BAR_Y+5),(1,BAR_Y+4)] {
+            composite_tiled_ui_bitmap(&mut pixels, WIDTH, HEIGHT, archive, &format!("UIWindow.img/MobGage/Gage/{background_color}/{layer}"), fill_start, fill_start + BAR_WIDTH - 9, y)?;
+        }
+    }
+    let gauge_base = format!("UIWindow.img/MobGage/Gage/{color}/0");
+    let gauge_highlight = format!("UIWindow.img/MobGage/Gage/{color}/1");
     composite_tiled_ui_bitmap(
         &mut pixels,
         WIDTH,
         HEIGHT,
         archive,
-        gauge_base,
+        &gauge_base,
         fill_start,
         fill_start + fill_width,
         BAR_Y + 5,
@@ -267,7 +269,7 @@ fn build_boss_hp_gauge_panel(
         WIDTH,
         HEIGHT,
         archive,
-        gauge_highlight,
+        &gauge_highlight,
         fill_start,
         fill_start + fill_width,
         BAR_Y + 4,

@@ -931,6 +931,7 @@ fn mob_frames_runtime(
 }
 
 struct MapSceneRuntime {
+    screen_shake: openstory_core::boss::BossScreenShake,
     map_id: i32,
     view_width: f32,
     underwater: bool,
@@ -1101,6 +1102,8 @@ struct SkillHitEffectAsset {
 }
 
 struct MapCharacterSkillEffect {
+    disease: Option<(u16, u16)>,
+    remaining: Duration,
     character_id: Option<i32>,
     point_position: Option<(f64, f64)>,
     z: i8,
@@ -1125,6 +1128,8 @@ struct MapMobHitEffect {
     frames: Vec<ProjectileFrameRuntime>,
     frame_index: usize,
     elapsed: Duration,
+    status: Option<(openstory_protocol::MobStatusMaskGroup, u32)>,
+    remaining: Duration,
 }
 
 struct PendingMobAttackImpact {
@@ -1143,7 +1148,6 @@ struct PendingMobKill {
     remaining: Duration,
 }
 
-const RANGED_TARGET_ANGLE_PENALTY_PX_PER_RADIAN: f64 = 64.0;
 
 struct MapProjectileRuntime {
     frames: Vec<ProjectileFrameRuntime>,
@@ -2402,6 +2406,7 @@ struct NpcDialogueUi {
     number_input_selected: bool,
     texture: GpuTexture,
     panel: SpriteRect,
+    texture_panel: SpriteRect,
     buttons: Vec<NpcDialogueButton>,
 }
 
@@ -3283,6 +3288,7 @@ enum MobMotion {
     Jump,
     Hit,
     Die,
+    Regen,
     Attack(u8),
     Skill(u8),
 }
@@ -3369,14 +3375,7 @@ fn mob_head_offset(mob: &MapMobRuntime, frame: &MobFrameRuntime) -> (f32, f32) {
         })
 }
 
-#[derive(Clone, Copy)]
-enum MobAggroTarget {
-    LocalPlayer,
-    RemotePlayer(i32),
-}
-
-const MOB_AGGRO_STOP_DISTANCE: f64 = 32.0;
-const MOB_AGGRO_DURATION: Duration = Duration::from_secs(4);
+const MOB_NAMEPLATE_DURATION: Duration = Duration::from_secs(4);
 
 struct MapMobRuntime {
     mob_id: i32,
@@ -3395,6 +3394,7 @@ struct MapMobRuntime {
     elapsed: Duration,
     animations: HashMap<MobMotion, Vec<MobFrameRuntime>>,
     skill_actions: HashMap<(u8, u8), (u8, i8)>,
+    combat: MobCombatRuntime,
     nameplate: Option<(usize, SpriteRect)>,
     hit_effects: Vec<MapMobHitEffect>,
     dying: bool,
@@ -3410,8 +3410,7 @@ struct MapMobRuntime {
     fly_direction: i8,
     jump_origin_foothold: Option<u16>,
     return_foothold: Option<u16>,
-    aggro_target: Option<MobAggroTarget>,
-    aggro_remaining: Duration,
+    nameplate_remaining: Duration,
 }
 
 struct MapSummonRuntime {
@@ -4172,10 +4171,19 @@ struct MobTraits {
     can_fly: bool,
     body_attack: bool,
     boss: bool,
+    invincible: bool,
+    fixed_damage: Option<i32>,
+    only_normal_attack: bool,
+    hide_hp: bool,
+    no_regen: bool,
+    self_destruct_action: Option<i8>,
     knockback: i32,
     speed: f64,
     fly_speed: f64,
     physical_attack: i32,
+    magic_attack: i32,
+    weapon_immune: bool,
+    magic_immune: bool,
     level: i32,
     accuracy: i32,
     physical_defense: f64,
@@ -4189,10 +4197,15 @@ struct MobTouchAttack {
     mob_id: i32,
     damage: i32,
     origin_x: f64,
+    attack_index: Option<u8>,
+    magic: bool,
+    deadly: bool,
+    forced_knockback: bool,
 }
 
 #[derive(Clone, Copy)]
 struct BasicAttackStats {
+    is_skill: bool,
     weapon_type: i32,
     attack_type: openstory_protocol::AttackType,
     projectile_id: Option<i32>,
@@ -4274,22 +4287,6 @@ impl MapMobRuntime {
         horizontal_speed > 0.0
             && distance >= 0.0
             && distance <= horizontal_speed * fall_ticks + LANDING_MARGIN
-    }
-
-    fn return_drop_direction(&self, footholds: &FootholdTree) -> Option<bool> {
-        let can_drop_left = self.can_drop_to_return_foothold_toward(footholds, false);
-        let can_drop_right = self.can_drop_to_return_foothold_toward(footholds, true);
-        match (can_drop_left, can_drop_right) {
-            (false, false) => None,
-            (true, false) => Some(false),
-            (false, true) => Some(true),
-            (true, true) => {
-                let floor = footholds.get(self.body.foothold_id)?;
-                let left_distance = (self.body.x - f64::from(floor.left())).abs();
-                let right_distance = (f64::from(floor.right()) - self.body.x).abs();
-                Some(right_distance < left_distance)
-            }
-        }
     }
 
     fn has_reached_return_foothold(&self, footholds: &FootholdTree) -> bool {
@@ -4419,7 +4416,7 @@ impl MapMobRuntime {
                 MobMotion::Attack(_) | MobMotion::Skill(_) => {
                     self.set_motion(MobMotion::Stand);
                 }
-                MobMotion::Die => {}
+                MobMotion::Die | MobMotion::Regen => {}
             }
             if self.motion == MobMotion::Move && self.traits.can_fly {
                 self.fly_direction = (self.random() % 3) as i8 - 1;
@@ -4462,89 +4459,6 @@ impl MapMobRuntime {
         }
     }
 
-    fn move_toward_aggro_target(
-        &mut self,
-        target_x: f64,
-        target_y: f64,
-        footholds: Option<&FootholdTree>,
-    ) {
-        if !self.traits.can_move
-            || self.dying
-            || matches!(
-                self.motion,
-                MobMotion::Hit | MobMotion::Jump | MobMotion::Attack(_) | MobMotion::Skill(_)
-            )
-        {
-            return;
-        }
-
-        let old_motion = self.motion;
-        let old_flip = self.server_flip;
-        let old_fly_direction = self.fly_direction;
-        let dx = target_x - self.x;
-        let return_route = if target_y > self.y + MOB_AGGRO_STOP_DISTANCE {
-            footholds.and_then(|tree| {
-                self.return_drop_direction(tree)
-                    .map(|direction| (direction, tree))
-            })
-        } else {
-            None
-        };
-        if let Some((return_direction, footholds)) = return_route {
-            let chase_direction = dx >= 0.0;
-            self.server_flip = if dx.abs() > MOB_AGGRO_STOP_DISTANCE
-                && self.can_drop_to_return_foothold_toward(footholds, chase_direction)
-            {
-                chase_direction
-            } else {
-                return_direction
-            };
-            self.set_motion(MobMotion::Move);
-        } else {
-            self.server_flip = dx >= 0.0;
-            if dx.abs() > MOB_AGGRO_STOP_DISTANCE
-                || (self.traits.can_fly && (target_y - self.y).abs() > MOB_AGGRO_STOP_DISTANCE)
-            {
-                self.set_motion(MobMotion::Move);
-            } else {
-                self.set_motion(MobMotion::Stand);
-            }
-        }
-        if self.traits.can_fly {
-            self.fly_direction = if target_y < self.y - MOB_AGGRO_STOP_DISTANCE {
-                -1
-            } else if target_y > self.y + MOB_AGGRO_STOP_DISTANCE {
-                1
-            } else {
-                0
-            };
-        }
-
-        if old_motion != self.motion
-            || old_flip != self.server_flip
-            || old_fly_direction != self.fly_direction
-        {
-            self.ai_counter = 0;
-            self.refresh_server_stance();
-            self.movement_dirty = true;
-        }
-    }
-
-    fn finish_aggro_action(
-        &mut self,
-        target_x: f64,
-        target_y: f64,
-        footholds: Option<&FootholdTree>,
-    ) {
-        let old_motion = self.motion;
-        self.set_motion(MobMotion::Stand);
-        if old_motion != self.motion {
-            self.refresh_server_stance();
-            self.movement_dirty = true;
-        }
-        self.move_toward_aggro_target(target_x, target_y, footholds);
-    }
-
     fn set_motion(&mut self, desired: MobMotion) {
         let Some(motion) = first_mob_motion(&self.animations, desired) else {
             return;
@@ -4563,7 +4477,7 @@ impl MapMobRuntime {
             MobMotion::Jump => 6,
             MobMotion::Hit => 8,
             MobMotion::Die => 10,
-            MobMotion::Attack(_) | MobMotion::Skill(_) => 4,
+            MobMotion::Attack(_) | MobMotion::Skill(_) | MobMotion::Regen => 4,
         };
         self.server_stance = stance + u8::from(!self.server_flip);
     }
@@ -4606,10 +4520,8 @@ fn advance_mob_animation(mob: &mut MapMobRuntime, elapsed: Duration) -> bool {
         }
         mob.elapsed -= delay;
         if mob.frame_index + 1 == frame_count {
-            if mob.dying && mob.motion == MobMotion::Die {
-                return true;
-            }
-            if matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_)) {
+            if mob.dying && (mob.motion == MobMotion::Die || mob.combat.self_destructing) { return true; }
+            if matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_) | MobMotion::Regen) {
                 let desired = if mob.is_immobilized() {
                     MobMotion::Stand
                 } else {
@@ -4806,6 +4718,7 @@ impl MapSceneRuntime {
             })
             .collect();
         let runtime = Self {
+            screen_shake: openstory_core::boss::BossScreenShake::default(),
             map_id: scene.map_id,
             view_width: scene.view_width,
             underwater: scene.underwater,
@@ -5454,7 +5367,10 @@ impl MapSceneRuntime {
             }
             player.stance = fragment.stance;
             player.facing_left = fragment.stance & 1 != 0;
-            player.attack_stance = None;
+            // Movement updates can arrive while a remote attack animation is
+            // still playing (for example, an actor that keeps walking between
+            // casts). Let the attack finish; advance_remote_players clears
+            // attack_stance when its final frame has elapsed.
             if player.dead {
                 player.snap_to_ground_if_needed(footholds);
             }
@@ -5541,10 +5457,7 @@ impl MapSceneRuntime {
             if source_position.is_some()
                 && target.damage_lines.iter().any(|damage| damage.damage > 0)
             {
-                self.mark_mob_aggro(
-                    target.object_id,
-                    MobAggroTarget::RemotePlayer(attack.attacker_id),
-                );
+                self.mark_mob_attacked(target.object_id);
             }
             let mut stack_offset = 0.0;
             for (hit_index, damage) in target.damage_lines.into_iter().enumerate() {
@@ -6180,7 +6093,7 @@ impl MapSceneRuntime {
         range: [i16; 4],
         horizontal_range_multiplier: f64,
         horizontal_range_bonus: i16,
-        ranged_attack: bool,
+        stepped_reach: Option<f64>,
     ) -> Vec<(i32, MobTraits, (f64, f64))> {
         if maximum_targets == 0 {
             return Vec::new();
@@ -6197,43 +6110,25 @@ impl MapSceneRuntime {
         let mut targets = self
             .mobs
             .iter()
-            .filter(|(_, mob)| !mob.dying)
+            .filter(|(_, mob)| mob.can_target())
             .filter_map(|(object_id, mob)| {
                 let (mob_left, mob_top, mob_right, mob_bottom) = mob.current_bounds()?;
-                // Mob sprites are usually anchored at their feet, so their
-                // bounds naturally give attacks extra reach downward. Mirror
-                // that offset for elevated mobs to balance ranged reach.
-                let (mob_top, mob_bottom) = if ranged_attack && mob.y < self.player.y {
-                    (2.0 * mob.y - mob_bottom, 2.0 * mob.y - mob_top)
-                } else {
-                    (mob_top, mob_bottom)
-                };
                 let dx = mob.x - self.player.x;
                 let dy = mob.y - self.player.y;
-                let rank = if ranged_attack {
-                    // Favor flatter shots while retaining a distance
-                    // preference, using the rendered projectile's path.
-                    let projectile_x =
-                        self.player.x + if mob.x < self.player.x { -30.0 } else { 30.0 };
-                    let projectile_y = self.player.y - 26.0;
-                    let target_y = mob.y - 24.0;
-                    let trajectory_dx = (mob.x - projectile_x).abs();
-                    let trajectory_dy = (target_y - projectile_y).abs();
-                    let trajectory_length = trajectory_dx.hypot(trajectory_dy);
-                    let trajectory_angle = trajectory_dy.atan2(trajectory_dx);
-                    (
-                        trajectory_length
-                            + trajectory_angle * RANGED_TARGET_ANGLE_PENALTY_PX_PER_RADIAN,
-                        trajectory_length,
-                    )
+                let rank = if let Some(reach) = stepped_reach {
+                    let step = stepped_target_overlap(
+                        (self.player.x, self.player.y), self.facing_right, reach,
+                        (mob_left, mob_top, mob_right, mob_bottom),
+                    )?;
+                    (step, dx.abs())
                 } else {
+                    if !(range_left <= mob_right && range_right >= mob_left
+                        && range_top <= mob_bottom && range_bottom >= mob_top) {
+                        return None;
+                    }
                     (dx * dx + dy * dy, 0.0)
                 };
-                (range_left <= mob_right
-                    && range_right >= mob_left
-                    && range_top <= mob_bottom
-                    && range_bottom >= mob_top)
-                    .then_some((*object_id, mob.traits, (mob.x, mob.y), rank))
+                Some((*object_id, mob.combat_traits(), (mob.x, mob.y), rank))
             })
             .collect::<Vec<_>>();
         targets.sort_by(|left, right| {
@@ -6261,13 +6156,16 @@ impl MapSceneRuntime {
         &mut self,
         elapsed: Duration,
         protected: bool,
+        darksight: bool,
         player_level: i32,
         player_avoidability: i32,
     ) -> Option<MobTouchAttack> {
         self.touch_damage_cooldown = self.touch_damage_cooldown.saturating_sub(elapsed);
         self.local_invincibility_remaining =
             self.local_invincibility_remaining.saturating_sub(elapsed);
-        if protected
+        let attack = self.check_mob_attack_hits(elapsed, protected, darksight, player_level, player_avoidability);
+        if attack.is_some() { return attack; }
+        if protected || darksight
             || !self.touch_damage_cooldown.is_zero()
             || !self.local_invincibility_remaining.is_zero()
         {
@@ -6281,7 +6179,7 @@ impl MapSceneRuntime {
         let candidate = self
             .mobs
             .iter()
-            .filter(|(_, mob)| !mob.dying && mob.traits.body_attack)
+            .filter(|(_, mob)| mob.can_act() && mob.traits.body_attack)
             .filter_map(|(object_id, mob)| {
                 let (mob_left, mob_top, mob_right, mob_bottom) = mob.current_bounds()?;
                 let overlaps = player_left < mob_right
@@ -6291,7 +6189,7 @@ impl MapSceneRuntime {
                 overlaps.then_some((
                     *object_id,
                     mob.mob_id,
-                    mob.traits,
+                    mob.combat_traits(),
                     mob.x,
                     (mob.x - self.player.x).powi(2) + (mob.y - self.player.y).powi(2),
                 ))
@@ -6322,6 +6220,10 @@ impl MapSceneRuntime {
             mob_id,
             damage,
             origin_x,
+            attack_index: None,
+            magic: false,
+            deadly: false,
+            forced_knockback: false,
         })
     }
 
@@ -6913,6 +6815,8 @@ impl MapSceneRuntime {
         for animation in animations {
             if !animation.frames.is_empty() {
                 self.character_effects.push(MapCharacterSkillEffect {
+                    disease: None,
+                    remaining: Duration::ZERO,
                     character_id,
                     point_position: None,
                     z: animation.z,
@@ -6929,6 +6833,8 @@ impl MapSceneRuntime {
     fn show_point_skill_effect(&mut self, x: f64, y: f64, frames: Vec<ProjectileFrameRuntime>) {
         if !frames.is_empty() {
             self.character_effects.push(MapCharacterSkillEffect {
+                    disease: None,
+                remaining: Duration::ZERO,
                 character_id: None,
                 point_position: Some((x, y)),
                 z: 0,
@@ -6942,22 +6848,21 @@ impl MapSceneRuntime {
     }
 
     fn advance_character_effects(&mut self, updates: u8) {
+        let delta = Duration::from_millis(8 * u64::from(updates));
         self.character_effects.retain_mut(|effect| {
-            for _ in 0..updates {
-                let Some(frame) = effect.frames.get(effect.frame_index) else {
-                    return false;
-                };
-                effect.elapsed = effect.elapsed.saturating_add(Duration::from_secs_f32(
-                    0.008 * effect.speed_factor.clamp(0.2, 3.0),
-                ));
-                if effect.elapsed < frame.delay {
-                    continue;
-                }
-                effect.elapsed -= frame.delay;
-                if effect.frame_index + 1 >= effect.frames.len() {
-                    return false;
-                }
-                effect.frame_index += 1;
+            if effect.character_id.is_some_and(|id| !self.remote_players.contains_key(&id)) { return false; }
+            let active = delta.saturating_sub(effect.remaining);
+            effect.remaining = effect.remaining.saturating_sub(delta);
+            if !effect.remaining.is_zero() { return true; }
+            effect.elapsed = effect.elapsed.saturating_add(active.mul_f32(effect.speed_factor.clamp(0.2,3.0)));
+            loop {
+                let Some(frame)=effect.frames.get(effect.frame_index) else { return false; };
+                let delay=frame.delay.max(Duration::from_millis(1));
+                if effect.elapsed < delay { break; }
+                effect.elapsed -= delay;
+                if effect.frame_index+1 >= effect.frames.len() {
+                    if effect.disease.is_some() { effect.frame_index=0; } else { return false; }
+                } else { effect.frame_index+=1; }
             }
             true
         });
@@ -7024,6 +6929,8 @@ impl MapSceneRuntime {
                 (0.0, 0.0)
             };
             mob.hit_effects.push(MapMobHitEffect {
+                status: None,
+                remaining: Duration::ZERO,
                 z: animation.z,
                 flip_x,
                 anchor_x,
@@ -7113,14 +7020,8 @@ impl MapSceneRuntime {
     }
 
     fn advance_mobs(&mut self, updates: u8) -> Vec<Vec<u8>> {
+        self.screen_shake.advance(updates);
         let elapsed = Duration::from_millis(8 * u64::from(updates));
-        let local_player_position = (self.player.x, self.player.y);
-        let remote_player_positions = self
-            .remote_players
-            .iter()
-            .filter(|(_, player)| !player.dead)
-            .map(|(id, player)| (*id, (player.x, player.y)))
-            .collect::<HashMap<_, _>>();
         self.damage_numbers.retain_mut(|number| {
             number.elapsed = number.elapsed.saturating_add(elapsed);
             number.elapsed < number.lifetime
@@ -7154,24 +7055,41 @@ impl MapSceneRuntime {
                 true
             }
         });
+        self.activate_linked_mobs();
+        let player_position = (self.player.x, self.player.y);
         let footholds = self.footholds.as_ref();
         let mut packets = Vec::new();
         self.mobs.retain(|object_id, mob| {
+            if mob.combat.parent_object_id.is_some() { return true; }
+            if mob.combat.self_destructing && mob.combat.pending_attack.is_none() {return false;}
+            mob.combat.cooldown = mob.combat.cooldown.saturating_sub(elapsed);
             mob.hp_bar_remaining = mob.hp_bar_remaining.saturating_sub(elapsed);
             mob.hit_effects.retain_mut(|effect| {
-                for _ in 0..updates {
-                    effect.elapsed = effect.elapsed.saturating_add(Duration::from_millis(8));
-                    loop {
-                        let Some(frame) = effect.frames.get(effect.frame_index) else {
+                if effect.status.is_some_and(|status| !mob.statuses.contains(&status)) {
+                    return false;
+                }
+                let active_elapsed = elapsed.saturating_sub(effect.remaining);
+                effect.remaining = effect.remaining.saturating_sub(elapsed);
+                if !effect.remaining.is_zero() {
+                    return true;
+                }
+                effect.elapsed = effect.elapsed.saturating_add(active_elapsed);
+                loop {
+                    let Some(frame) = effect.frames.get(effect.frame_index) else {
+                        return false;
+                    };
+                    let delay = frame.delay.max(Duration::from_millis(1));
+                    if effect.elapsed < delay {
+                        break;
+                    }
+                    effect.elapsed -= delay;
+                    if effect.frame_index + 1 >= effect.frames.len() {
+                        if effect.status.is_some() {
+                            effect.frame_index = 0;
+                        } else {
                             return false;
-                        };
-                        if effect.elapsed < frame.delay {
-                            break;
                         }
-                        effect.elapsed -= frame.delay;
-                        if effect.frame_index + 1 >= effect.frames.len() {
-                            return false;
-                        }
+                    } else {
                         effect.frame_index += 1;
                     }
                 }
@@ -7201,18 +7119,10 @@ impl MapSceneRuntime {
                 if mob.dying && mob.motion == MobMotion::Die && animation_ended {
                     return false;
                 }
-                if mob.dying {
-                    continue;
-                }
-                let mut aggro_expired = false;
-                if !mob.aggro_remaining.is_zero() {
-                    mob.aggro_remaining =
-                        mob.aggro_remaining.saturating_sub(Duration::from_millis(8));
-                    if mob.aggro_remaining.is_zero() {
-                        mob.aggro_target = None;
-                        aggro_expired = true;
-                    }
-                }
+                if mob.dying || !mob.can_act() { continue; }
+                mob.nameplate_remaining = mob
+                    .nameplate_remaining
+                    .saturating_sub(Duration::from_millis(8));
                 let immobilized = mob.is_immobilized();
                 if mob.control_mode <= 0 && !immobilized {
                     continue;
@@ -7232,54 +7142,27 @@ impl MapSceneRuntime {
                     continue;
                 }
 
-                let aggro_position = mob.aggro_target.and_then(|target| match target {
-                    MobAggroTarget::LocalPlayer => Some(local_player_position),
-                    MobAggroTarget::RemotePlayer(player_id) => {
-                        remote_player_positions.get(&player_id).copied()
-                    }
-                });
-                if mob.aggro_target.is_some() && aggro_position.is_none() {
-                    mob.aggro_target = None;
-                    mob.aggro_remaining = Duration::ZERO;
+                if mob.try_start_attack(*object_id, player_position, &mut packets) {
+                    continue;
                 }
-                let aggro_position = aggro_position.or_else(|| {
-                    (mob.control_mode == 2).then_some(local_player_position)
-                });
-                let aggro_position = aggro_position.map(|(x, y)| {
-                    if mob.traits.can_fly {
-                        if let Some(tree) = footholds {
-                            let bounds = tree.bounds();
-                            return (x.clamp(f64::from(bounds.left_wall), f64::from(bounds.right_wall)),
-                                y.clamp(f64::from(bounds.top), f64::from(bounds.bottom)));
-                        }
-                    }
-                    (x, y)
-                });
-                if let Some((target_x, target_y)) = aggro_position {
-                    mob.move_toward_aggro_target(target_x, target_y, footholds);
-                }
-
                 mob.ai_counter = mob.ai_counter.saturating_add(1);
                 if let Some(footholds) = footholds {
+                    let movement_traits = mob.combat_traits();
                     match mob.motion {
                         MobMotion::Move if mob.traits.can_fly => {
-                            let horizontal = if aggro_position.is_some_and(|(x, _)| {
-                                (x - mob.x).abs() <= MOB_AGGRO_STOP_DISTANCE
-                            }) {
-                                0.0
-                            } else if mob.server_flip {
-                                mob.traits.fly_speed
+                            let horizontal = if mob.server_flip {
+                                movement_traits.fly_speed
                             } else {
-                                -mob.traits.fly_speed
+                                -movement_traits.fly_speed
                             };
-                            let vertical = f64::from(mob.fly_direction) * mob.traits.fly_speed;
+                            let vertical = f64::from(mob.fly_direction) * movement_traits.fly_speed;
                             mob.body.apply_force(horizontal, vertical);
                         }
                         MobMotion::Move => {
                             let horizontal = if mob.server_flip {
-                                mob.traits.speed
+                                movement_traits.speed
                             } else {
-                                -mob.traits.speed
+                                -movement_traits.speed
                             };
                             mob.body.apply_force(horizontal, 0.0);
                         }
@@ -7340,11 +7223,7 @@ impl MapSceneRuntime {
                     if footholds.is_some_and(|tree| mob.has_reached_return_foothold(tree)) {
                         mob.return_foothold = None;
                     }
-                    if let Some((target_x, target_y)) = aggro_position {
-                        mob.finish_aggro_action(target_x, target_y, footholds);
-                    } else {
-                        mob.choose_next_move();
-                    }
+                    mob.choose_next_move();
                     packets.push(mob_movement_packet(*object_id, mob, 0));
                     mob.ai_counter = 0;
                     continue;
@@ -7365,23 +7244,19 @@ impl MapSceneRuntime {
                     packets.push(mob_movement_packet(*object_id, mob, 1));
                 }
 
-                let normal_next = match mob.motion {
+                // Upstream chooses a new roaming action after an animation
+                // cycle and 200 ticks, independently of player proximity or
+                // aggressive controller mode. Hits retain their shorter recovery.
+                let next = match mob.motion {
                     MobMotion::Hit => mob.ai_counter > 200,
                     MobMotion::Jump => false,
                     MobMotion::Attack(_) | MobMotion::Skill(_) => {
                         animation_ended && mob.ai_counter > 200
                     }
-                    _ if aggro_position.is_some() => false,
                     _ => animation_ended && mob.ai_counter > 200,
                 };
-                let next = normal_next
-                    || (aggro_expired && matches!(mob.motion, MobMotion::Move | MobMotion::Stand));
                 if next {
-                    if let Some((target_x, target_y)) = aggro_position {
-                        mob.finish_aggro_action(target_x, target_y, footholds);
-                    } else {
-                        mob.choose_next_move();
-                    }
+                    mob.choose_next_move();
                     packets.push(mob_movement_packet(*object_id, mob, 0));
                     mob.ai_counter = 0;
                 }
@@ -7402,6 +7277,7 @@ impl MapSceneRuntime {
         for (object_id, animation) in due_kills {
             self.apply_mob_kill_animation(object_id, animation);
         }
+        self.prepare_mob_attack_visuals();
         packets
     }
 
@@ -7409,9 +7285,7 @@ impl MapSceneRuntime {
         let Some(mob) = self.mobs.get_mut(&movement.object_id) else {
             return;
         };
-        if mob.control_mode > 0 || mob.is_frozen() {
-            return;
-        }
+        if mob.control_mode > 0 || mob.is_frozen() || mob.motion == MobMotion::Regen { return; }
         // Equip/status-only fragments have no position fields. A trailing
         // command 10/14/21 must not reset a mob to the parser's zero defaults.
         if let Some(fragment) = movement
@@ -7448,31 +7322,37 @@ impl MapSceneRuntime {
             }
         }
         if !mob.is_immobilized() {
-            if let Some(action) = mob_motion_for_action(movement.action) {
+            if let Some(action) = mob_motion_for_movement(mob, &movement) {
                 mob.set_action_motion(action);
+                if let MobMotion::Attack(index) = action {
+                    mob.combat.attack_option = movement.option as u16;
+                    mob.schedule_attack(index);
+                }
             }
         }
+        self.prepare_mob_attack_visuals();
     }
 
     fn apply_mob_movement_response(
         &mut self,
         response: openstory_protocol::MobMovementResponse,
     ) -> Option<Vec<u8>> {
-        if !response.use_skills {
-            return None;
-        }
         let mob = self.mobs.get_mut(&response.object_id)?;
-        if mob.control_mode <= 0 || mob.dying || mob.is_immobilized() {
+        mob.combat.current_mp = Some(response.current_mp);
+        if !response.use_skills { return None; }
+        if mob.control_mode <= 0 || !mob.can_act() || mob.is_immobilized()
+            || matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_)) {
             return None;
         }
         let skill_id = response.skill_id as u8;
-        let skill_level = u8::try_from(response.skill_level).ok()?;
+        let skill_level = response.skill_level as u8;
         let (slot, action) = *mob.skill_actions.get(&(skill_id, skill_level))?;
         mob.set_action_motion(MobMotion::Skill(slot));
+        mob.combat.cooldown = Duration::from_secs(2);
         Some(openstory_protocol::move_mob_action(
             response.object_id,
             0,
-            action,
+            action + i8::from(!mob.server_flip),
             skill_id,
             skill_level,
             0,
@@ -7507,7 +7387,9 @@ impl MapSceneRuntime {
     }
 
     fn show_mob_damage(&mut self, damage: openstory_protocol::MobDamage) {
-        if damage.damage <= 0 {
+        if damage.damage == 0 { return; }
+        if damage.damage < 0 {
+            self.show_mob_damage_line(damage, false, 0.0);
             return;
         }
         // Server-originated damage (DoT, mist, Body Pressure, and similar)
@@ -7538,17 +7420,12 @@ impl MapSceneRuntime {
         mob.movement_dirty = true;
     }
 
-    fn mark_mob_aggro(&mut self, object_id: i32, target: MobAggroTarget) {
+    pub(super) fn mark_mob_attacked(&mut self, object_id: i32) {
         if let Some(mob) = self.mobs.get_mut(&object_id)
             && !mob.dying
         {
-            mob.aggro_target = Some(target);
-            mob.aggro_remaining = MOB_AGGRO_DURATION;
+            mob.nameplate_remaining = MOB_NAMEPLATE_DURATION;
         }
-    }
-
-    pub(super) fn mark_local_mob_aggro(&mut self, object_id: i32) {
-        self.mark_mob_aggro(object_id, MobAggroTarget::LocalPlayer);
     }
 
     fn show_mob_damage_line(
@@ -7594,19 +7471,21 @@ impl MapSceneRuntime {
         Some(MobDamageNumber {
             world_x,
             world_y,
-            digits: if damage.damage <= 0 {
+            digits: if damage.damage == 0 {
                 Vec::new()
             } else {
                 damage
                     .damage
+                    .unsigned_abs()
+                    .min(999_999)
                     .to_string()
                     .bytes()
                     .map(|digit| digit - b'0')
                     .collect()
             },
-            miss: damage.damage <= 0,
+            miss: damage.damage == 0,
             critical,
-            heal: false,
+            heal: damage.damage < 0,
             player_damage: false,
             lifetime: Duration::from_millis(1500),
             rise_speed: 31.25,
@@ -7768,8 +7647,10 @@ impl MapSceneRuntime {
         };
         for entry in update.entries {
             mob.statuses.insert((entry.group, entry.flag));
+            mob.combat.status_values.insert((entry.group, entry.flag), entry.value);
         }
         if mob.is_immobilized() {
+            mob.combat.pending_attack = None;
             mob.apply_immobilized_pose();
         }
     }
@@ -7791,6 +7672,7 @@ impl MapSceneRuntime {
             while mask != 0 {
                 let flag = 1_u32 << mask.trailing_zeros();
                 mob.statuses.remove(&(group, flag));
+                mob.combat.status_values.remove(&(group, flag));
                 mask &= !flag;
             }
         }
@@ -7822,7 +7704,11 @@ impl MapSceneRuntime {
     }
 
     fn refresh_existing_mob(&mut self, spawn: &openstory_protocol::MapMobSpawn) -> bool {
-        if !self.mobs.contains_key(&spawn.object_id) {
+        let Some(existing) = self.mobs.get(&spawn.object_id) else { return false; };
+        if existing.mob_id != spawn.mob_id {
+            self.mobs.remove(&spawn.object_id);
+            self.pending_mob_kills.remove(&spawn.object_id);
+            self.pending_mob_attack_impacts.retain(|impact| impact.object_id != spawn.object_id);
             return false;
         }
         if spawn.is_new_spawn {
@@ -7833,11 +7719,26 @@ impl MapSceneRuntime {
         let Some(mob) = self.mobs.get_mut(&spawn.object_id) else {
             return false;
         };
+        mob.combat.untargetable = !spawn.targetable;
+        if spawn.is_new_spawn || spawn.parent_object_id.is_some() { mob.combat.parent_object_id = spawn.parent_object_id; }
         if spawn.is_new_spawn {
-            mob.aggro_target = None;
-            mob.aggro_remaining = Duration::ZERO;
+            mob.statuses.clear();
+            mob.combat.status_values.clear();
+            mob.combat.pending_attack = None;
+            mob.combat.cooldown=Duration::ZERO;
+            mob.combat.current_mp=None;
+            mob.combat.first_attack_done=false;
+            mob.combat.self_destructing=false;
+            mob.hit_effects.clear();
+            mob.hp_percent = None;
+            mob.hp_bar_remaining = Duration::ZERO;
+            mob.nameplate_remaining = Duration::ZERO;
             mob.jump_origin_foothold = None;
             mob.return_foothold = None;
+        }
+        for status in &spawn.statuses {
+            mob.statuses.insert((status.group, status.flag));
+            mob.combat.status_values.insert((status.group, status.flag), status.value);
         }
         if mob.control_mode <= 0 {
             mob.x = f64::from(spawn.x);
@@ -7861,7 +7762,7 @@ impl MapSceneRuntime {
             } else {
                 mob_motion_for_stance(spawn.stance)
             };
-            mob.set_motion(desired);
+            if mob.motion != MobMotion::Regen || mob.is_immobilized() { mob.set_motion(desired); }
         }
         if spawn.control_mode > 0 && mob.control_mode <= 0 {
             mob.control_mode = spawn.control_mode;
@@ -7872,15 +7773,23 @@ impl MapSceneRuntime {
         mob.dying = false;
         mob.fade_remaining = None;
         mob.fade_in_remaining = None;
-        if mob.motion == MobMotion::Die {
-            mob.set_motion(MobMotion::Stand);
-            mob.refresh_server_stance();
-        }
+        if mob.motion == MobMotion::Die { mob.set_motion(MobMotion::Stand); mob.refresh_server_stance(); }
+        if spawn.is_new_spawn { mob.start_regen(); }
         true
     }
 
     fn kill_mob(&mut self, object_id: i32, animation: i8) {
         if !self.mobs.contains_key(&object_id) {
+            return;
+        }
+        if (0..=2).contains(&animation) && let Some(mob)=self.mobs.get_mut(&object_id) {
+            mob.combat.untargetable=true;
+            mob.combat.pending_attack=None;
+        }
+        if animation == 3 && self.mobs.get(&object_id).is_some_and(|mob|mob.traits.self_destruct_action==Some(3)) {
+            if self.mobs[&object_id].combat.self_destructing {return;}
+            self.apply_mob_kill_animation(object_id,animation);
+            self.prepare_mob_attack_visuals();
             return;
         }
         let impact_delay = self
@@ -7911,7 +7820,19 @@ impl MapSceneRuntime {
         let Some(mob) = self.mobs.get_mut(&object_id) else {
             return;
         };
+        mob.combat.pending_attack = None;
+        mob.combat.attack_visuals_pending = false;
+        mob.hit_effects.clear();
         match animation {
+            3 if mob.traits.self_destruct_action==Some(3) => {
+                if let Some(index)=mob.combat.attacks.keys().copied().next() {
+                    mob.set_action_motion(MobMotion::Attack(index));
+                    mob.schedule_attack(index);
+                    mob.combat.self_destructing=true;
+                    mob.combat.untargetable=true;
+                    mob.dying=true;
+                } else { mob.set_motion(MobMotion::Die); mob.dying=true; }
+            }
             1 => {
                 // The legacy client falls back to a stance the mob has when its
                 // NX archive has no DIE clip, then keeps it until server removal.
@@ -8039,7 +7960,7 @@ fn select_portal<'a>(
 ) -> Option<&'a MapPortalRuntime> {
     let eligible = |portal: &&MapPortalRuntime| {
         (up || matches!(portal.portal_type, 3 | 9))
-            && portal_activation_contains(portal, x, y, frames)
+            && portal_activation_contains_in_map(portals, portal, x, y, frames)
     };
     // Prefer a real destination over an overlapping script or tutorial marker.
     portals
@@ -8077,6 +7998,48 @@ fn portal_activation_contains(
             (left..=left + f64::from(rect.width)).contains(&dx)
         })
     })
+}
+
+fn portal_activation_contains_in_map(
+    portals: &[MapPortalRuntime],
+    portal: &MapPortalRuntime,
+    x: f64,
+    y: f64,
+    regular_frames: &[PortalFrameRuntime],
+) -> bool {
+    if portal.portal_type == 3 && (-100.0..=25.0).contains(&(y - portal.y)) {
+        let mut row_xs = portals
+            .iter()
+            .filter(|candidate| {
+                candidate.portal_type == 3
+                    && candidate.target_map_id == portal.target_map_id
+                    && candidate.target_name == portal.target_name
+                    && (candidate.y - portal.y).abs() <= 1.0
+            })
+            .map(|candidate| candidate.x)
+            .collect::<Vec<_>>();
+        row_xs.sort_by(f64::total_cmp);
+        row_xs.dedup_by(|left, right| (*left - *right).abs() < 1.0);
+        if let Some(index) = row_xs
+            .iter()
+            .position(|candidate_x| (*candidate_x - portal.x).abs() < 1.0)
+        {
+            let mut start = index;
+            while start > 0 && row_xs[start] - row_xs[start - 1] <= 120.0 {
+                start -= 1;
+            }
+            let mut end = index;
+            while end + 1 < row_xs.len() && row_xs[end + 1] - row_xs[end] <= 120.0 {
+                end += 1;
+            }
+            // A regular row of touch portals encodes one wider landing zone.
+            // Keep widely separated clusters as independent exits.
+            if end > start && (row_xs[start] - 50.0..=row_xs[end] + 50.0).contains(&x) {
+                return true;
+            }
+        }
+    }
+    portal_activation_contains(portal, x, y, regular_frames)
 }
 
 fn nearby_map_seat(seats: &[(i16, i16)], player: &PhysicsBody) -> Option<(i16, i16)> {

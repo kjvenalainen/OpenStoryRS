@@ -2,6 +2,7 @@
 
 //! Platform-independent game primitives shared by native and browser clients.
 
+pub mod boss;
 pub mod buffs;
 pub mod combat;
 pub mod foothold;

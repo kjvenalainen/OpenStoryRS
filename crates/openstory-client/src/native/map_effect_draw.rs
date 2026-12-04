@@ -10,7 +10,7 @@ fn append_mob_hit_effect_draws<'a>(
     for effect in mob
         .hit_effects
         .iter()
-        .filter(|effect| (effect.z >= 0) == above_mob)
+        .filter(|effect| effect.remaining.is_zero() && (effect.z >= 0) == above_mob)
     {
         let Some(frame) = effect.frames.get(effect.frame_index) else {
             continue;

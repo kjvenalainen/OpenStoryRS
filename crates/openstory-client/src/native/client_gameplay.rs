@@ -2,7 +2,41 @@ use super::*;
 
 impl ClientApp {
     pub(super) fn update_boss_hp_gauge(&mut self, mob_id: i32, percentage: u8) {
-        if percentage == 0 {
+        if self.boss_hp_health.is_some() {
+            return;
+        }
+        self.render_boss_hp_gauge(mob_id, f64::from(percentage) / 100.0, 1, 0, false);
+    }
+
+    pub(super) fn apply_boss_health(&mut self, health: openstory_core::boss::BossHealth) {
+        if !health.alive() {
+            if self
+                .boss_hp_health
+                .is_some_and(|old| old.template_id == health.template_id)
+            {
+                self.clear_boss_hp_gauge();
+            }
+            return;
+        }
+        self.boss_hp_health = Some(health);
+        self.render_boss_hp_gauge(
+            health.template_id,
+            health.fraction(),
+            health.color,
+            health.background_color,
+            true,
+        );
+    }
+
+    fn render_boss_hp_gauge(
+        &mut self,
+        mob_id: i32,
+        fraction: f64,
+        color: u8,
+        background_color: u8,
+        persistent: bool,
+    ) {
+        if fraction <= 0.0 {
             self.clear_boss_hp_gauge();
             return;
         }
@@ -18,12 +52,14 @@ impl ClientApp {
                 _ => None,
             })
             .unwrap_or_else(|| format!("Monster {mob_id}"));
-        let panel = match build_boss_hp_gauge_panel(
+        let panel = match build_boss_hp_gauge_panel_with_colors(
             &self.legacy_ui_archive,
             &self.font,
             mob_id,
             &name,
-            percentage,
+            fraction,
+            color,
+            background_color,
         ) {
             Ok(panel) => panel,
             Err(error) => {
@@ -51,10 +87,15 @@ impl ClientApp {
                 }
             }
         }
-        self.boss_hp_gauge_remaining = Duration::from_secs(4);
+        self.boss_hp_gauge_remaining = if persistent {
+            Duration::MAX
+        } else {
+            Duration::from_secs(4)
+        };
     }
 
     pub(super) fn clear_boss_hp_gauge(&mut self) {
+        self.boss_hp_health = None;
         self.boss_hp_gauge_texture = None;
         self.boss_hp_gauge_remaining = Duration::ZERO;
     }
@@ -209,6 +250,20 @@ impl ClientApp {
                 now,
             );
         }
+        if character_has_buff(
+            &self.active_buffs,
+            openstory_protocol::BuffMaskGroup::Second,
+            STATUS_SEDUCE,
+        ) {
+            self.stand_from_local_seat();
+            if let Some(scene) = self.map_scene.as_mut() {
+                if scene.local_ladder.take().is_some() {
+                    scene.player.on_ground = false;
+                    scene.player.mode = PhysicsMode::Normal;
+                }
+                scene.attack_stance = None;
+            }
+        }
         for (skill_type, skill_level) in disease_effects {
             self.show_mob_disease_effect(None, skill_type, skill_level);
         }
@@ -222,6 +277,22 @@ impl ClientApp {
         }
         self.refresh_map_hud();
         self.refresh_status_texture();
+    }
+
+    fn retain_active_disease_visuals(&mut self) {
+        let active: HashSet<_> = self
+            .active_buffs
+            .values()
+            .filter_map(|buff| mob_disease_skill_parts(buff.skill_id))
+            .collect();
+        if let Some(scene) = self.map_scene.as_mut() {
+            scene.character_effects.retain(|effect| {
+                effect.character_id.is_some()
+                    || effect
+                        .disease
+                        .is_none_or(|disease| active.contains(&disease))
+            });
+        }
     }
 
     pub(super) fn show_mob_disease_effect(
@@ -242,8 +313,27 @@ impl ClientApp {
                 Vec::new()
             }
         };
+        let repeat = self
+            .skill_archive
+            .root()
+            .resolve(&format!(
+                "MobSkill.img/{skill_type}/level/{skill_level}/affected"
+            ))
+            .ok()
+            .flatten()
+            .is_some_and(|node| integer_property(&node, "repeat").unwrap_or(0) != 0);
         if let Some(scene) = self.map_scene.as_mut() {
+            scene.character_effects.retain(|effect| {
+                !(effect.character_id == character_id
+                    && effect.disease == Some((skill_type, skill_level)))
+            });
+            let first = scene.character_effects.len();
             scene.show_character_skill_effect(character_id, animations, 1.0);
+            if repeat {
+                for effect in &mut scene.character_effects[first..] {
+                    effect.disease = Some((skill_type, skill_level));
+                }
+            }
         }
     }
 
@@ -254,6 +344,7 @@ impl ClientApp {
         let mount_cancelled = update.first_mask & STATUS_MONSTER_RIDING != 0;
         self.active_buffs
             .cancel_masks(update.first_mask, update.second_mask);
+        self.retain_active_disease_visuals();
         if mount_cancelled
             && let Some(look) = self
                 .active_character
@@ -356,6 +447,7 @@ impl ClientApp {
             ))
             .is_some_and(|buff| buff.value > 0);
         self.active_buffs.expire(now);
+        self.retain_active_disease_visuals();
         let map_loading = self.map_loading_started_at.is_some();
         if self.active_buffs.len() != initial_count && !map_loading {
             self.refresh_map_hud();

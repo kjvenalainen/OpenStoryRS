@@ -1,4 +1,3 @@
-use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
@@ -239,11 +238,6 @@ fn debug_log(message: &str) {
         return;
     }
     eprintln!("{message}");
-    if let Some(path) = std::env::var_os("OPENSTORY_DEBUG_LOG") {
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "{message}");
-        }
-    }
 }
 
 fn debug_packet(action: &str, packet: &[u8]) {

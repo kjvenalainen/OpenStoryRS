@@ -82,12 +82,18 @@ after the handshake. The Save Login ID checkbox remembers the account name only;
 password is never written to settings. `OPENSTORY_MACHINE_ID` optionally supplies the legacy machine
 serial as hexadecimal and defaults to zero.
 Set `OPENSTORY_DEBUG_NETWORK=1` to log connection stages and packet opcodes for diagnosis;
-packet contents are not logged. Set `OPENSTORY_DEBUG_LOG=/path/to/file` to keep those
-diagnostic lines in a file when launching through macOS Launch Services. Set
+packet contents are not logged. Release builds also write console diagnostics to
+`~/Library/Logs/OpenStoryRS/OpenStoryRS.log` on macOS or
+`%LOCALAPPDATA%/OpenStoryRS/Logs/OpenStoryRS.log` on Windows. Logs rotate at 1 MiB,
+keeping two previous files. Set `OPENSTORY_LOG_FILE=/path/to/file` to choose another
+log destination (`OPENSTORY_DEBUG_LOG` remains an alias). Debug builds keep console
+output by default; set either path variable to save it to a file too. Set
 `OPENSTORY_BGM_VOLUME` or `OPENSTORY_SFX_VOLUME` to a percentage from 0 to 100.
 
 To package a native macOS app bundle, run `scripts/package-macos.sh`; it writes
-`target/OpenStoryRS.app` and signs the local bundle ad hoc for development.
+`target/OpenStoryRS.app` and signs the local bundle ad hoc for development. The
+bundle and Windows executable use the icon in `assets/icon.png`; each platform's
+icon format is generated during packaging or the Windows build.
 
 The NX reader, fixed-step clock, logical viewport, foothold physics, bounded packet
 primitives, v83 Maple encryption, partial-frame decoder, and login, world-list,
@@ -262,9 +268,9 @@ the Monster Book, and World Map. Its Trade button opens the `/trade` composer. S
 and holds their hit-reaction pose until the server cancels the status. `DAMAGE_MONSTER` packets float the legacy digits
 from `Effect.nx` above the mob with a 1.5-second rise and fade. Controlled mobs use the
 shared foothold physics and v83 `MOVE_MONSTER` updates, while remote movement remains
-server-authoritative. Movable controlled mobs pursue the player who lands a positive hit,
-while the server’s aggressive control mode keeps them pursuing the controlling player.
-They stop nearby while preserving their normal hit reaction. Static map obstacles such as
+server-authoritative. Controlled mobs follow the upstream timed roaming, pause, and
+jump choices, including in aggressive control mode; player proximity and successful hits
+do not make them stop beside the player. The normal hit reaction remains. Static map obstacles such as
 thorns use their NX collision bounds and damage values and report hits to the server.
 Animated obstacle hazards are not yet supported. In a field, press Enter to open
 the public chat composer, type a message, and press Enter to send. After sending, gameplay
@@ -364,9 +370,44 @@ reduce contact damage, and local hits show damage/miss feedback with recoil. Rep
 limited to one per 500 ms of continuous overlap while HP remains server-authoritative.
 Frozen, poisoned, and stunned mobs receive the legacy blue, green, and yellow tints. When
 the server authorizes a controlled mob skill, the client sends the action selected from the
-mob's ordered `info/skill` entries and plays its matching NX animation. `SPAWN_MIST` and
+mob's ordered `info/skill` entries and plays its matching NX animation and timed cast effect.
+Controlled mobs also select NX-authored attacks, with mirrored ranges, windup, projectiles,
+warning and hit art, damage/miss numbers, and player recoil. Multi-area attacks share their
+selected area mask across movement packets, warning placement, and hit detection. Magic hits use MDEF and report
+their attack index so the server can apply diseases, MP burn, and deadly attacks. Mob buff
+values affect attack, defense, accuracy, avoidance, and immunity; persistent buff and disease
+visuals clear on cancellation. Server-reported mob healing shows healing numbers, and local
+server-directed damage (including reflection) shows player feedback. `SPAWN_MIST` and
 `REMOVE_MIST` render and clear the legacy translucent poison, smoke-screen, and mob-skill
-area effects. NPC storage uses a compact five-column All view with native item icons,
+area effects.
+
+Boss encounters use the server's dedicated HP packet, keeping exact current/max HP and both
+NX gauge colors. The gauge persists until the boss dies, a replacement phase updates it,
+or the map changes; a living boss below one percent still has a visible bar. New spawns
+play their NX `regen` animation when available, respecting `noregen`. Fake bodies cannot be
+targeted or attack until the server makes them real. Linked phases wait for their parent to
+finish dying, and a reused object ID reloads the replacement template instead of retaining
+old art or statuses. Zakum's eight-arm/body activation and three body stages follow these
+server events; the client does not manufacture arm deaths or phase spawns.
+NX `deadlyAttack` hits bypass ordinary defense reduction and report current HP minus one;
+the server owns MP burn, diseases, summons, banishment, and loot. `doFirst` openers,
+additional lightning effect layers, forced knockback, optional screen shake, fixed-damage
+and normal-attack-only targets, and invincible or hidden-HP actors share the same handling
+across bosses. Seduce overrides movement and blocks attacks and item use, with Hero's Will
+remaining available; Weakness blocks voluntary jumping. NX self-destruct action 3 plays the
+bomb's attack, reports its timed explosion once, and removes the actor, including fake
+Papulatus bombs.
+
+The offline boss audit decodes every boss-flagged template in the existing v83 `Mob.nx`
+and checks its animations, attack ranges, and skill references. Run it with
+`OPENSTORY_DATA_DIR=/path/to/wz cargo test -p openstory-client audit_all_boss_assets -- --ignored --nocapture`.
+It writes `target/ui-previews/boss-audit.csv` and an error report. The
+`render_boss_encounter_previews` ignored test renders Zakum's spawn, arms, body stages and
+deadly hit, plus Horntail, Papulatus, Pink Bean and Pianus at 1024x768 and 1440x900.
+Asset and packet tests do not establish that every encounter has been played through on a
+live server; custom server scripts and non-v83 boss mechanics remain outside that evidence.
+
+NPC storage uses a compact five-column All view with native item icons,
 store/take actions, and meso transfers. All stored item categories share its
 selection and scrolling order. Clicking a stack opens a quantity prompt for partial
 deposits and withdrawals; withdrawals retrieve the v83 stack and return the unselected
@@ -428,8 +469,8 @@ polish, birthday verification for character deletion, and
 most other game UI remain under development. Mob movement now uses server-reported attack
 and skill actions to play one-shot `attack1`–`attack9` and `skill1`–`skill9` animations when
 those frames exist in the mob assets. When the server grants a controlled mob a skill, the
-client sends its matching indexed action. Mob skill-effect visuals and expressions remain
-open.
+client sends its matching indexed action and renders its authored cast and status effects.
+Additional character expressions remain open.
 Music, UI, movement, portal, attack, mob, and skill-use sounds now play through the native
 audio mixer with world-distance attenuation and a 64 MiB least-recently-used cache; a browser audio backend
 remains future work.

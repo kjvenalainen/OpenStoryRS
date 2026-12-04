@@ -10,6 +10,8 @@
 	<string>com.openstory.openstoryrs</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleIconFile</key>
+	<string>OpenStoryRS.icns</string>
 	<key>CFBundleName</key>
 	<string>OpenStoryRS</string>
 	<key>CFBundlePackageType</key>

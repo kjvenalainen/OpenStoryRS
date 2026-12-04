@@ -591,6 +591,7 @@ fn append_map_entity_draws<'a>(
                 }
             }
             MapActor::Mob(mob) => {
+                if mob.combat.parent_object_id.is_some() { continue; }
                 let Some(frame) = mob
                     .animations
                     .get(&mob.motion)
@@ -648,7 +649,7 @@ fn append_map_entity_draws<'a>(
                     });
                 }
                 append_mob_hit_effect_draws(mob, scene, textures, true, draws);
-                if !mob.dying && !mob.hp_bar_remaining.is_zero() {
+                if !mob.dying && !mob.traits.hide_hp && !mob.hp_bar_remaining.is_zero() {
                     if let Some(percent) = mob.hp_percent.filter(|percent| *percent > 0) {
                         let top = frame
                             .sprites
@@ -668,7 +669,7 @@ fn append_map_entity_draws<'a>(
                     }
                 }
                 if !mob.dying
-                    && mob.aggro_target.is_some()
+                    && !mob.nameplate_remaining.is_zero()
                     && let Some((texture_index, rect)) = mob.nameplate
                     && let Some(texture) = textures.get(texture_index)
                 {
@@ -942,6 +943,7 @@ fn append_map_entity_draws<'a>(
                 }
             }
             MapActor::CharacterSkillEffect(effect) => {
+                if !effect.remaining.is_zero() { continue; }
                 if *effect_budget == 0 {
                     continue;
                 }

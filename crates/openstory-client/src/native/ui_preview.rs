@@ -321,6 +321,7 @@ pub(super) fn run(
         } else if matches!(
             *name,
             "panel-npc-chat"
+                | "panel-npc-chat-holy-stone"
                 | "panel-npc-chat-inventory"
                 | "panel-npc-chat-long"
                 | "panel-npc-chat-long-scrolled"
@@ -349,6 +350,8 @@ pub(super) fn run(
                 let (npc_id, message_type, navigation, raw_text) = match *name {
                     "panel-npc-chat-long" | "panel-npc-chat-long-scrolled" => (2004, 0, None,
                         (1..=18).map(|index| format!("Line {index}: A longer dialogue should remain inside the window.\n")).collect()),
+                    "panel-npc-chat-holy-stone" => (2_030_006, 0, None,
+                        "Bring me a Dark Crystal to proceed with the trial.".to_owned()),
                     "panel-npc-chat-menu" => {
                         let choices = vec![NpcQuestChoice { quest_id: 1038, side: 1, ready: true },
                             NpcQuestChoice { quest_id: 1040, side: 0, ready: true }];
@@ -2055,6 +2058,7 @@ fn build_scene(
             Ok(scene)
         }
         "page-world-map"
+        | "page-world-map-overview"
         | "page-world-map-link"
         | "page-world-map-marker"
         | "page-world-map-search"
@@ -2085,14 +2089,18 @@ fn build_scene(
                 map,
                 ui,
                 100_000_000,
-                matches!(
-                    name,
-                    "page-world-map-result"
-                        | "page-world-map-selected"
-                        | "page-world-map-towns"
-                        | "page-world-map-teleport-confirmation"
-                )
-                .then_some("WorldMap020"),
+                if name == "page-world-map-overview" {
+                    Some("WorldMap")
+                } else {
+                    matches!(
+                        name,
+                        "page-world-map-result"
+                            | "page-world-map-selected"
+                            | "page-world-map-towns"
+                            | "page-world-map-teleport-confirmation"
+                    )
+                    .then_some("WorldMap020")
+                },
                 true,
                 query,
                 if search_pending { "" } else { query },
@@ -6912,6 +6920,14 @@ fn write_png(path: &Path, width: u32, height: u32, bgra: &[u8]) -> io::Result<()
 #[cfg(test)]
 #[path = "combat_preview_tests.rs"]
 mod combat_preview_tests;
+
+#[cfg(test)]
+#[path = "mob_combat_tests.rs"]
+mod mob_combat_tests;
+
+#[cfg(test)]
+#[path = "boss_preview_tests.rs"]
+mod boss_preview_tests;
 
 #[cfg(test)]
 #[path = "portal_preview_tests.rs"]

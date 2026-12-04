@@ -272,6 +272,16 @@ impl ClientApp {
         &mut self,
         update: openstory_protocol::ForeignCharacterBuffCancel,
     ) {
+        if let Some(scene) = self.map_scene.as_mut() {
+            scene.character_effects.retain(|effect| {
+                if effect.character_id != Some(update.character_id) {
+                    return true;
+                }
+                effect.disease.is_none_or(|(skill, _)| {
+                    !mob_disease_cancelled(skill, update.first_mask, update.second_mask)
+                })
+            });
+        }
         if !update.cancel_hidden && !update.cancel_mount {
             return;
         }
@@ -1224,7 +1234,14 @@ impl ClientApp {
                     input,
                     number_input_selected,
                     texture,
-                    panel,
+                    panel: SpriteRect {
+                        x: NpcDialogueLayout::PANEL_X,
+                        y: NpcDialogueLayout::PANEL_Y,
+                        width: NpcDialogueLayout::WIDTH as f32,
+                        height: NpcDialogueLayout::HEIGHT as f32,
+                        blend_mode: BlendMode::Alpha,
+                    },
+                    texture_panel: panel,
                     buttons,
                 });
                 if opening_dialogue {
@@ -2228,7 +2245,7 @@ impl ClientApp {
                     ui.text_view_height = text_view_height;
                     ui.text_scroll = ui.text_scroll.min(ui.text_max_scroll);
                     ui.texture = texture;
-                    ui.panel = panel;
+                    ui.texture_panel = panel;
                     ui.buttons = buttons;
                 }
             }
@@ -2734,6 +2751,7 @@ impl ClientApp {
             .as_mut()
             .is_some_and(|scene| scene.refresh_existing_mob(&spawn))
         {
+            self.show_mob_status_visuals(spawn.object_id, &spawn.statuses);
             return;
         }
         let mut sprites = Vec::new();
@@ -2749,6 +2767,19 @@ impl ClientApp {
                 return;
             }
         };
+        let attack_assets = append_mob_attack_assets(
+            &mut sprites,
+            &self.mob_archive,
+            spawn.mob_id,
+            &mut self.remote_art_cache,
+        )
+        .unwrap_or_else(|error| {
+            eprintln!(
+                "OpenStory: could not load mob attacks {}: {error}",
+                spawn.mob_id
+            );
+            Vec::new()
+        });
         let name = nx_string_value(
             &self.string_archive,
             &format!("Mob.img/{}/name", spawn.mob_id),
@@ -2803,6 +2834,31 @@ impl ClientApp {
             elapsed: Duration::ZERO,
             animations,
             skill_actions,
+            combat: MobCombatRuntime {
+                untargetable: !spawn.targetable,
+                parent_object_id: spawn.parent_object_id,
+                skill_delays: load_mob_skill_delays(&self.mob_archive, spawn.mob_id),
+                attacks: attack_assets
+                    .into_iter()
+                    .map(|(index, mut attack, frames)| {
+                        attack.hit_frames = projectile_frames_runtime(frames.hit, &draws);
+                        attack.effect_frames = projectile_frames_runtime(frames.effect, &draws);
+                        attack.warning_frames = projectile_frames_runtime(frames.warning, &draws);
+                        attack.ball_frames = projectile_frames_runtime(frames.ball, &draws);
+                        attack.extra_effects = frames
+                            .extra
+                            .into_iter()
+                            .map(|extra| MobAttackExtraEffect {
+                                frames: projectile_frames_runtime(extra.frames, &draws),
+                                delay: extra.delay,
+                                offset: extra.offset,
+                            })
+                            .collect();
+                        (index, attack)
+                    })
+                    .collect(),
+                ..Default::default()
+            },
             nameplate: draws.get(nameplate_sprite_index).copied(),
             hit_effects: Vec::with_capacity(2),
             dying: false,
@@ -2821,10 +2877,18 @@ impl ClientApp {
             fly_direction: 0,
             jump_origin_foothold: None,
             return_foothold: None,
-            aggro_target: None,
-            aggro_remaining: Duration::ZERO,
+            nameplate_remaining: Duration::ZERO,
         };
-        if spawn.control_mode > 0 && mob.motion == MobMotion::Stand {
+        for status in &spawn.statuses {
+            mob.statuses.insert((status.group, status.flag));
+            mob.combat
+                .status_values
+                .insert((status.group, status.flag), status.value);
+        }
+        if spawn.is_new_spawn || spawn.spawn_effect == -3 {
+            mob.start_regen();
+        }
+        if spawn.control_mode > 0 && mob.can_act() && mob.motion == MobMotion::Stand {
             mob.choose_next_move();
         }
         if let Some(scene) = self.map_scene.as_mut() {
@@ -2841,6 +2905,7 @@ impl ClientApp {
                 );
             }
         }
+        self.show_mob_status_visuals(spawn.object_id, &spawn.statuses);
     }
 
     pub(super) fn spawn_summon(&mut self, spawn: openstory_protocol::MapSummonSpawn) {
@@ -3583,6 +3648,21 @@ impl ClientApp {
 
     pub(super) fn apply_field_effect(&mut self, effect: openstory_protocol::FieldEffect) {
         match effect {
+            openstory_protocol::FieldEffect::BossHp {
+                template_id,
+                current,
+                maximum,
+                color,
+                background_color,
+            } => {
+                self.apply_boss_health(openstory_core::boss::BossHealth {
+                    template_id,
+                    current,
+                    maximum,
+                    color,
+                    background_color,
+                });
+            }
             openstory_protocol::FieldEffect::ScreenAnimation(path) => {
                 let frames = match self.load_field_effect_frames(&path) {
                     Ok(frames) => frames,
