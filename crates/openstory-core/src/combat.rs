@@ -114,17 +114,59 @@ pub fn skill_job_can_use(job_id: u16, skill_id: i32) -> bool {
 }
 
 /// Returns whether the local player's position permits a skill cast.
-/// Skills without a verified positional restriction remain unrestricted.
+///
+/// Unlisted skills (including passives) remain unrestricted. Pirate and fourth
+/// job skills follow the same conventions as comparable earlier-job skills.
 pub fn skill_position_allows_cast(skill_id: i32, on_ground: bool, climbing: bool) -> bool {
     match skill_id {
-        // Magician attack spells and the two wizards' Slow.
-        2_001_004 | 2_001_005 | 2_101_003 | 2_101_004 | 2_101_005 | 2_201_003 | 2_201_004
-        | 2_201_005 | 2_111_006 | 2_211_002 | 2_211_006 => on_ground && !climbing,
-        // Shockwave's v83 description and action strike the ground; this is
-        // an inference from the skill data and needs live-client verification.
-        5_111_006 | 15_111_003 => on_ground && !climbing,
-        // Hermit's Flash Jump is an aerial movement skill.
+        // Ground-only: projectiles, most spells, summons, and ground attacks.
+        1_000
+        | 1_311_006
+        | 2_001_004 | 2_001_005
+        | 2_101_003..=2_101_005 | 2_201_003..=2_201_005 | 2_301_005
+        | 2_111_003 | 2_111_006 | 2_211_002 | 2_211_003 | 2_211_006
+        | 2_311_002 | 2_311_004 | 2_311_006
+        | 3_001_004 | 3_001_005 | 3_101_005 | 3_201_005
+        | 3_111_002..=3_111_006 | 3_211_002..=3_211_006
+        | 4_211_006
+        // Fourth job: Rush, spell casts, summons, and bow/crossbow shots.
+        | 1_121_006 | 1_221_007 | 1_321_003
+        | 2_121_001 | 2_121_003 | 2_121_005..=2_121_007
+        | 2_221_001 | 2_221_003 | 2_221_005..=2_221_007
+        | 2_321_001 | 2_321_003 | 2_321_006..=2_321_008
+        | 3_121_004 | 3_121_006 | 3_121_007
+        | 3_221_001 | 3_221_005..=3_221_007
+        | 4_121_004 | 4_221_004 | 4_221_006
+        // Pirate ranged shots, summons, and attacks aimed at the ground.
+        | 5_001_003 | 5_111_006 | 5_201_001 | 5_201_002
+        | 5_211_001 | 5_211_002 | 5_211_004..=5_211_006
+        | 5_221_003 | 5_221_004 | 5_221_007 | 5_221_008
+        | 15_111_003 => on_ground && !climbing,
+
+        // Ground or air: physical attacks, debuffs, and teleport.
+        1_001_004 | 1_001_005 | 1_201_006
+        | 1_111_003..=1_111_008 | 1_211_002 | 1_211_009
+        | 1_311_001..=1_311_004 | 1_311_007
+        | 2_101_002 | 2_201_002 | 2_301_001 | 2_301_002
+        | 2_111_002 | 2_111_004 | 2_211_004 | 2_311_005
+        | 3_101_003 | 3_201_003
+        | 4_001_002 | 4_001_334 | 4_001_344 | 4_101_005
+        | 4_201_004 | 4_201_005 | 4_111_003..=4_111_005
+        | 4_211_002 | 4_211_004
+        // Fourth-job melee attacks and comparable debuffs.
+        | 1_121_001 | 1_121_008 | 1_221_001 | 1_221_009 | 1_221_011
+        | 1_321_001 | 3_121_003 | 3_221_003
+        | 4_121_003 | 4_121_007 | 4_121_008
+        | 4_221_001 | 4_221_003 | 4_221_007
+        // Pirate melee attacks and mobility.
+        | 5_001_001 | 5_001_002 | 5_001_005
+        | 5_101_002..=5_101_004 | 5_111_002 | 5_111_004
+        | 5_121_001 | 5_121_002 | 5_121_004 | 5_121_005 | 5_121_007
+        | 5_201_004..=5_201_006 | 5_221_009 => !climbing,
+
+        // Flash Jump is an aerial movement skill.
         4_111_006 => !on_ground && !climbing,
+        // Buffs, passives, and skills without a specified restriction.
         _ => true,
     }
 }
@@ -192,6 +234,51 @@ mod tests {
         SkillUseBlockReason, SkillUseRules, evaluate_skill_use, fallback_weapon_attack_class,
         regular_attack_stance, skill_job_can_use, weapon_damage_multiplier,
     };
+
+    #[test]
+    fn skill_positions_follow_class_restrictions() {
+        use super::skill_position_allows_cast as allows;
+
+        let ground = [
+            1_000, 1_311_006, 2_001_004, 2_001_005, 2_101_003, 2_101_004, 2_101_005, 2_201_003,
+            2_201_004, 2_201_005, 2_301_005, 2_111_003, 2_111_006, 2_211_002, 2_211_003, 2_211_006,
+            2_311_002, 2_311_004, 2_311_006, 3_001_004, 3_001_005, 3_101_005, 3_201_005, 3_111_002,
+            3_111_003, 3_111_004, 3_111_005, 3_111_006, 3_211_002, 3_211_003, 3_211_004, 3_211_005,
+            3_211_006, 4_211_006, 1_121_006, 2_121_007, 3_121_004, 5_111_006, 5_211_001, 5_221_007,
+        ];
+        let ground_air = [
+            1_001_004, 1_001_005, 1_201_006, 1_111_003, 1_111_004, 1_111_005, 1_111_006, 1_111_007,
+            1_111_008, 1_211_002, 1_211_009, 1_311_001, 1_311_002, 1_311_003, 1_311_004, 1_311_007,
+            2_101_002, 2_201_002, 2_301_001, 2_301_002, 2_111_002, 2_111_004, 2_211_004, 2_311_005,
+            3_101_003, 3_201_003, 4_001_002, 4_001_334, 4_001_344, 4_101_005, 4_201_004, 4_201_005,
+            4_111_003, 4_111_004, 4_111_005, 4_211_002, 4_211_004, 1_121_008, 4_221_007, 5_001_002,
+        ];
+        for (skills, expected) in [
+            (&ground[..], [true, false, false, false]),
+            (&ground_air[..], [true, true, false, false]),
+            (&[4_111_006][..], [false, true, false, false]),
+            (
+                &[
+                    1_001, 1_002, 1_001_003, 2_301_004, 4_211_001, 5_101_006, 1_121_000, 999_999,
+                ][..],
+                [true, true, true, true],
+            ),
+        ] {
+            for &skill in skills {
+                for ((on_ground, climbing), allowed) in
+                    [(true, false), (false, false), (true, true), (false, true)]
+                        .into_iter()
+                        .zip(expected)
+                {
+                    assert_eq!(
+                        allows(skill, on_ground, climbing),
+                        allowed,
+                        "skill {skill}, on_ground={on_ground}, climbing={climbing}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn weapon_damage_multipliers_match_v83_categories() {

@@ -572,6 +572,8 @@ and sends the matching selection index.
   actor kind, and ID within each layer; foreground map art and global overlays remain in
   the final pass. Local attack casts now use the same NX level/weapon-aware effects and
   skill-selected action stances; non-attack skill casts also show their local use effects.
+  Local casts enforce skill-specific ground, air, and climbing restrictions; Pirate and
+  fourth-job restrictions are inferred from comparable earlier skills.
   Remote `SPAWN_CHAR` and Monster Riding buff packets now load `Character.nx/TamingMob`
   mount animations, use the v83 gait fallbacks and frame delays, draw the mount below the
   rider, and follow each frame's `map/navel` seat point. Mount cancellation removes the
