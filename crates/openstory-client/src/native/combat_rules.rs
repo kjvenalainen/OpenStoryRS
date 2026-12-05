@@ -102,6 +102,9 @@ fn skill_use_block_reason(
     let uses_projectile = weapon_type.is_some_and(|kind| weapon_projectile_prefix(kind).is_some());
     let available_projectiles =
         weapon_type.map_or(0, |kind| weapon_projectile_count(inventory, kind));
+    if skill_missing_required_item(skill, inventory) {
+        return Some("You need the required item to use that skill.");
+    }
     match evaluate_skill_use(SkillUseRules {
         skill_id: skill.id,
         skill_level: skill.level,
@@ -133,6 +136,31 @@ fn skill_use_block_reason(
         }
         None => None,
     }
+}
+
+fn skill_missing_required_item(
+    skill: &SkillUiEntry,
+    inventory: Option<&openstory_protocol::InventorySnapshot>,
+) -> bool {
+    let Some((item_id, required_count)) = skill.item_requirement else {
+        return false;
+    };
+    let available_count = inventory.map_or(0, |inventory| {
+        inventory
+            .items
+            .iter()
+            .filter(|item| {
+                item.item_id == item_id
+                    && matches!(
+                        item.inventory_type,
+                        openstory_protocol::InventoryType::Use
+                            | openstory_protocol::InventoryType::Etc
+                    )
+            })
+            .map(|item| item.count)
+            .fold(0_u16, u16::saturating_add)
+    });
+    available_count < required_count
 }
 
 fn area_attack_range_parameters(
@@ -804,6 +832,7 @@ fn basic_attack_stats(
         },
         i32::from,
     );
+    let critical = physical_critical_chance(skill_archive, skills, weapon_type);
 
     Ok(Some(BasicAttackStats {
         is_skill: false,
@@ -824,11 +853,26 @@ fn basic_attack_stats(
         skill_damage_multiplier: 1.0,
         fixed_damage: None,
         accuracy,
-        // This client does not currently derive critical chance from a
-        // character skill or equipment stat. Do not grant every character a
-        // synthetic 5% chance.
-        critical: 0.0,
+        critical,
     }))
+}
+
+fn physical_critical_chance(
+    skill_archive: &NxArchive,
+    skills: &HashMap<i32, openstory_protocol::SkillEntry>,
+    weapon_type: i32,
+) -> f64 {
+    let passive_ids: &[i32] = match weapon_type {
+        147 => &[4_100_001, 14_100_001],
+        145 | 146 => &[3_000_001],
+        _ => &[],
+    };
+    passive_ids
+        .iter()
+        .filter_map(|skill_id| learned_skill_level(skill_archive, skills, *skill_id))
+        .filter_map(|level| integer_property(&level, "prop"))
+        .map(|chance| chance.clamp(0, 100) as f64 / 100.0)
+        .fold(0.0, f64::max)
 }
 
 struct StatusDetailCombatValues {
@@ -941,12 +985,27 @@ fn basic_attack_damage(
     attack: BasicAttackStats,
     mob: MobTraits,
 ) -> (i32, bool) {
-    if mob.invincible || (mob.only_normal_attack && attack.is_skill) { return (0, false); }
+    if mob.invincible || (mob.only_normal_attack && attack.is_skill) {
+        return (0, false);
+    }
+    if attack.fixed_damage == Some(0) {
+        return (0, false);
+    }
     if (attack.magic_damage && mob.magic_immune) || (!attack.magic_damage && mob.weapon_immune) {
         return (1, false);
     }
     if let Some(damage) = mob.fixed_damage { return (damage, false); }
     if let Some(damage) = attack.fixed_damage {
+        if attack.is_skill && attack.skill_damage_multiplier > 1.0 {
+            let critical = attack.attack_type != openstory_protocol::AttackType::Magic
+                && scene.next_attack_random() < attack.critical;
+            let damage = if critical {
+                f64::from(damage) * attack.skill_damage_multiplier
+            } else {
+                f64::from(damage)
+            };
+            return (damage.clamp(1.0, 99_999.0) as i32, critical);
+        }
         return (damage.clamp(1, 99_999), false);
     }
     let element_multiplier = elemental_effectiveness(attack.element, mob.elemental_resistances);

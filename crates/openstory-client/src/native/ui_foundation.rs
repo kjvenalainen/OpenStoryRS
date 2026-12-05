@@ -147,12 +147,6 @@ pub(super) const QUEST_HELPER_BUTTON: UiRect = UiRect::new(
     86.0,
     17.0,
 );
-pub(super) const QUEST_TELEPORT_BUTTON: UiRect = UiRect::new(
-    super::QUEST_LOG_PANEL_WIDTH as f32 - 61.0,
-    QUEST_FOOTER_BUTTON_Y - 27.0,
-    57.0,
-    17.0,
-);
 pub(super) const QUEST_FORFEIT_BUTTON: UiRect = UiRect::new(
     super::QUEST_LOG_PANEL_WIDTH as f32 - 61.0,
     QUEST_FOOTER_BUTTON_Y,

@@ -92,7 +92,7 @@ enum MapActor<'a> {
     Pet(&'a MapPetRuntime),
     Mob(&'a MapMobRuntime),
     DetachedMobHitEffect(&'a DetachedMobHitEffect),
-    Mist(&'a openstory_protocol::MapMistSpawn),
+    Mist(&'a MapMistRuntime),
     Npc(&'a MapNpcRuntime),
     HiredMerchant(&'a MapHiredMerchantRuntime),
     CharacterSkillEffect(&'a MapCharacterSkillEffect),
@@ -238,16 +238,17 @@ impl<'a> MapEntityDrawFrame<'a> {
         }
         if graphics_quality > 25 {
             for (&object_id, mist) in &scene.mists {
-                if mist.right <= mist.left || mist.bottom <= mist.top {
+                let spawn = &mist.spawn;
+                if spawn.right <= spawn.left || spawn.bottom <= spawn.top {
                     continue;
                 }
                 let layer = map_entity_foothold_layer(
                     scene,
                     0,
-                    (f64::from(mist.left) + f64::from(mist.right)) / 2.0,
-                    f64::from(mist.bottom),
+                    (f64::from(spawn.left) + f64::from(spawn.right)) / 2.0,
+                    f64::from(spawn.bottom),
                 );
-                let y = (f64::from(mist.top) + f64::from(mist.bottom)) / 2.0;
+                let y = (f64::from(spawn.top) + f64::from(spawn.bottom)) / 2.0;
                 frame.push_layer(layer, (y, 5, object_id, MapActor::Mist(mist)));
             }
         }
@@ -892,6 +893,31 @@ fn append_map_entity_draws<'a>(
                 }
             }
             MapActor::Mist(mist) => {
+                if !mist.frames.is_empty() {
+                    for (x, y, tile) in mist_tiles(&mist.spawn) {
+                        let frame =
+                            &mist.frames[mist_frame_index(&mist.frames, mist.elapsed, tile)];
+                        for (texture_index, rect) in &frame.sprites {
+                            let Some(texture) = textures.get(*texture_index) else {
+                                continue;
+                            };
+                            draws.push(SpriteDraw {
+                                texture,
+                                x: 512.0 + (x - scene.player.x) as f32 + rect.x,
+                                y: GAMEPLAY_CAMERA_CENTER_Y + (y - scene.player.y) as f32 + rect.y,
+                                width: rect.width,
+                                height: rect.height,
+                                uv: [0.0, 0.0, 1.0, 1.0],
+                                tint: [1.0, 1.0, 1.0],
+                                blend_mode: rect.blend_mode,
+                                flip_x: false,
+                                opacity: 1.0,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                let mist = &mist.spawn;
                 let Some(texture) = solid_textures.get(1) else {
                     continue;
                 };
@@ -1236,6 +1262,24 @@ fn append_map_entity_draws<'a>(
                         openstory_protocol::BuffMaskGroup::Second,
                         STATUS_DARKSIGHT,
                     );
+                let shadow_partner_active = active_buffs.values().any(|buff| {
+                    is_shadow_partner_skill(buff.skill_id) && buff.is_active_at(Instant::now())
+                });
+                let shadow_partner_frame = if shadow_partner_active {
+                    scene.active_avatar_frame.and_then(|active_index| {
+                        let sequence_index = scene.avatar_frames[..=active_index]
+                            .iter()
+                            .filter(|avatar_frame| avatar_frame.motion == frame.motion)
+                            .count()
+                            .saturating_sub(1);
+                        scene
+                            .shadow_partner_frames
+                            .get(&frame.motion)
+                            .and_then(|frames| frames.get(sequence_index % frames.len().max(1)))
+                    })
+                } else {
+                    None
+                };
                 let (tint, opacity) =
                     character_damage_tint(scene.local_invincibility_remaining, hidden);
                 let sit_offset_y = scene
@@ -1301,6 +1345,30 @@ fn append_map_entity_draws<'a>(
                     textures,
                     draws,
                 );
+                if !hidden && let Some(shadow_frame) = shadow_partner_frame {
+                    let shadow_offset_x = if facing_right { -14.0 } else { 14.0 };
+                    for (texture_index, rect) in &shadow_frame.sprites {
+                        let Some(texture) = textures.get(*texture_index) else {
+                            continue;
+                        };
+                        draws.push(SpriteDraw {
+                            texture,
+                            x: if facing_right {
+                                1024.0 - (rect.x + rect.width) + rider_offset_x + shadow_offset_x
+                            } else {
+                                rect.x + rider_offset_x + shadow_offset_x
+                            },
+                            y: rect.y + rider_offset_y,
+                            width: rect.width,
+                            height: rect.height,
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            tint: [1.0, 1.0, 1.0],
+                            blend_mode: rect.blend_mode,
+                            flip_x: facing_right,
+                            opacity: opacity * 0.9,
+                        });
+                    }
+                }
                 for sprite in &frame.sprites {
                     if sprite.is_face
                         && let Some(expression) = scene.local_face_expression.as_ref()
@@ -1422,7 +1490,8 @@ fn append_map_entity_draws<'a>(
                     let Some(texture) = textures.get(*texture_index) else {
                         continue;
                     };
-                    let x = if projectile.facing_left {
+                    let flip_x = projectile.flip_x();
+                    let x = if flip_x {
                         anchor_x - (rect.x + rect.width)
                     } else {
                         anchor_x + rect.x
@@ -1436,7 +1505,7 @@ fn append_map_entity_draws<'a>(
                         uv: [0.0, 0.0, 1.0, 1.0],
                         tint: [1.0, 1.0, 1.0],
                         blend_mode: rect.blend_mode,
-                        flip_x: projectile.facing_left,
+                        flip_x,
                         opacity: 1.0,
                     });
                 }

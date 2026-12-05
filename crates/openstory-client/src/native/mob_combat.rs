@@ -7,6 +7,7 @@ struct MobCombatRuntime {
     attacks: BTreeMap<u8, MobAttackRuntime>,
     skill_delays: HashMap<(u8, u8), Duration>,
     status_values: HashMap<(openstory_protocol::MobStatusMaskGroup, u32), i16>,
+    poison_tick_remaining: Option<Duration>,
     pending_attack: Option<(u8, Duration, f64, f64, bool)>,
     cooldown: Duration,
     current_mp: Option<u16>,
@@ -798,7 +799,7 @@ impl MapSceneRuntime {
             }
         }
         for (frames, x, y, target, speed, delay) in projectiles {
-            self.launch_projectile_from(frames, x, y, target.0, target.1, speed, delay);
+            self.launch_projectile_from(frames, x, y, target.0, target.1, speed, delay, false);
         }
         for (x, y, frames) in warnings {
             self.show_point_skill_effect(x, y, frames);

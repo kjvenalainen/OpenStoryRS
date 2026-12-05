@@ -270,7 +270,10 @@ display a two-second bar, and positive HP deltas float the legacy blue healing d
 Skills, key settings, quick slots, Cash Shop, Options, and a menu for quests, social panels,
 the Monster Book, and World Map. Its Trade button opens the `/trade` composer. Stun and shadow-web hold mobs in their stand animation. Freeze stops mobs in place
 and holds their hit-reaction pose until the server cancels the status. `DAMAGE_MONSTER` packets float the legacy digits
-from `Effect.nx` above the mob with a 1.5-second rise and fade. Controlled mobs use the
+from `Effect.nx` above the mob with a 1.5-second rise and fade.
+Poison status also displays its server-provided tick value once per second; actual HP
+changes remain server-authoritative, and the last displayed value can differ from the
+server's damage when poison leaves a mob at 1 HP. Controlled mobs use the
 shared foothold physics and v83 `MOVE_MONSTER` updates, while remote movement remains
 server-authoritative. Controlled mobs follow the upstream timed roaming, pause, and
 jump choices, including in aggressive control mode; player proximity and successful hits
@@ -382,8 +385,8 @@ their attack index so the server can apply diseases, MP burn, and deadly attacks
 values affect attack, defense, accuracy, avoidance, and immunity; persistent buff and disease
 visuals clear on cancellation. Server-reported mob healing shows healing numbers, and local
 server-directed damage (including reflection) shows player feedback. `SPAWN_MIST` and
-`REMOVE_MIST` render and clear the legacy translucent poison, smoke-screen, and mob-skill
-area effects.
+`REMOVE_MIST` create and clear area effects. Poison Mist uses its animated NX tiles;
+smoke-screen and mob-skill areas use translucent placeholders.
 
 Boss encounters use the server's dedicated HP packet, keeping exact current/max HP and both
 NX gauge colors. The gauge persists until the boss dies, a replacement phase updates it,
@@ -510,8 +513,9 @@ matching pet sound category. `PET_EXCEPTION_LIST` packets consume the pet serial
 item IDs and report the server's exclusion count in yellow chat.
 Equip the **Item Ignore Pendant**, then click its slot in the Equipment Inventory's **Pet** tab to
 open the client Exception List beside it. Registered item IDs are skipped by local pet pickup;
-type an item name and choose **Register** to add its closest match. `*` matches any sequence of
-characters in an item name and registers all matching items, or drag an item from inventory into
+type an item name and choose a search result to add it while keeping the results open, or **Add All**
+to add the displayed results and close the results list. Choose **Register** to add the closest match.
+`*` matches any sequence of characters in an item name and registers all matching items, or drag an item from inventory into
 the list. Select an entry and choose **Delete** to remove it. **Meso** separately toggles meso
 pickup, and **Low Lvl** skips equipment whose NX required level is below the current character
 level. Red toggle buttons mean the filter is on; green means those pickups are allowed. These

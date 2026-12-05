@@ -322,6 +322,7 @@ fn load_map_scene(
             foreground_start_index,
             map_art_animations,
             avatar_frames,
+            shadow_partner_frames: HashMap::new(),
             minimap,
             portals,
             regular_portal_frames,
@@ -332,6 +333,45 @@ fn load_map_scene(
         login_buttons: Vec::new(),
         save_id_indicator_draws: None,
     })
+}
+
+fn load_map_scene_with_skills(
+    map_archive: &NxArchive,
+    character_archive: &NxArchive,
+    skill_archive: &NxArchive,
+    map_id: i32,
+    portal_id: u8,
+    character: &openstory_protocol::CharacterInfo,
+    font: &fontdue::Font,
+    view_width: f32,
+) -> Result<LoginSceneAssets, String> {
+    let mut scene = load_map_scene(
+        map_archive,
+        Some(character_archive),
+        map_id,
+        portal_id,
+        Some(character),
+        font,
+        view_width,
+    )?;
+    let skill_id = match character.stats.job {
+        411 | 412 => Some(SKILL_SHADOW_PARTNER),
+        1411 | 1412 => Some(SKILL_NIGHTWALKER_SHADOW_PARTNER),
+        _ => None,
+    };
+    let (Some(skill_id), Some(map_scene)) = (skill_id, scene.map_scene.as_mut()) else {
+        return Ok(scene);
+    };
+    let mut cache = MapArtCache::default();
+    map_scene.shadow_partner_frames = append_shadow_partner_animations(
+        &mut scene.sprites,
+        skill_archive,
+        character_archive,
+        &character.look,
+        skill_id,
+        &mut cache,
+    )?;
+    Ok(scene)
 }
 
 fn map_portal_id_for_target(archive: &NxArchive, map_id: i32, target_name: &str) -> u8 {

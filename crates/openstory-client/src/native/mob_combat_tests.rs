@@ -153,6 +153,36 @@ fn darksight_does_not_block_magic_but_blocks_physical_attacks() {
 }
 
 #[test]
+fn poison_status_displays_periodic_damage_until_cancelled() {
+    let mut scene = scene_with_mob();
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x200,
+        entries: vec![openstory_protocol::MobStatusEntry {
+            group,
+            flag: 0x200,
+            value: 123,
+            skill_id: 2_111_003,
+            duration: -1,
+        }],
+    });
+    scene.advance_mobs(124);
+    assert!(scene.damage_numbers.is_empty());
+    scene.advance_mobs(1);
+    assert_eq!(scene.damage_numbers.last().unwrap().digits, vec![1, 2, 3]);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x200,
+    });
+    scene.damage_numbers.clear();
+    scene.advance_mobs(125);
+    assert!(scene.damage_numbers.is_empty());
+}
+
+#[test]
 fn monster_buffs_change_damage_and_defense_then_restore_on_cancel() {
     let mut scene = scene_with_mob();
     scene.mobs.get_mut(&1).unwrap().traits.physical_attack = 100;

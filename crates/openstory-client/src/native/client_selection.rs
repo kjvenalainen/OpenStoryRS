@@ -773,6 +773,11 @@ impl ClientApp {
         let Some(character) = self.active_character.as_mut() else {
             return;
         };
+        let previous_appearance = (
+            character.look.skin,
+            character.look.face_id,
+            character.look.hair_id,
+        );
         let mut meso_changed = false;
         for change in update.changes {
             use openstory_protocol::CharacterStatChange as Change;
@@ -808,6 +813,25 @@ impl ClientApp {
                 }
                 Change::Pet(_) | Change::GachaExperience(_) => {}
             }
+        }
+        let appearance_changed = previous_appearance
+            != (
+                character.look.skin,
+                character.look.face_id,
+                character.look.hair_id,
+            );
+        let face_changed = previous_appearance.1 != character.look.face_id;
+        let updated_look = appearance_changed.then(|| character.look.clone());
+        if let Some(look) = updated_look {
+            if let Some(scene) = self.map_scene.as_mut() {
+                if face_changed {
+                    scene.local_face_expression = None;
+                }
+                if let Err(error) = self.refresh_local_avatar_appearance(&look) {
+                    eprintln!("OpenStory: could not update character appearance: {error}");
+                }
+            }
+            self.refresh_equipment_inventory_texture();
         }
         if let Some(level) = inferred_level
             && let Some(character) = self.active_character.as_mut()

@@ -1198,9 +1198,7 @@ const QUEST_SCROLLBAR_WIDTH: usize = 15;
 const QUEST_SCROLLBAR_ARROW_HEIGHT: usize = 13;
 const QUEST_SCROLLBAR_THUMB_HEIGHT: usize = 25;
 const QUEST_DETAIL_BODY_TOP: usize = 129;
-const QUEST_DETAIL_TELEPORT_GAP: usize = 4;
-const QUEST_DETAIL_BODY_BOTTOM: usize =
-    ui_foundation::QUEST_TELEPORT_BUTTON.y as usize - QUEST_DETAIL_TELEPORT_GAP;
+const QUEST_DETAIL_BODY_BOTTOM: usize = QUEST_LOG_PANEL_HEIGHT as usize - 55;
 const QUEST_DETAIL_ACTIVE_BODY_BOTTOM: usize = 294;
 const QUEST_DETAIL_SCROLLBAR_INSET: usize = 5;
 
@@ -1265,70 +1263,6 @@ fn draw_quest_panel_scrollbar(
         "Basic.img/VScr4/enabled/thumb0",
         x as i32,
         thumb_y as i32,
-    );
-}
-
-fn draw_quest_teleport_button(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    font: &fontdue::Font,
-    enabled: bool,
-) {
-    let button = ui_foundation::QUEST_TELEPORT_BUTTON;
-    let x = button.x.round() as usize;
-    let y = button.y.round() as usize;
-    let button_width = button.width.round() as usize;
-    let button_height = button.height.round() as usize;
-    let (edge, highlight, face, shadow, text) = if enabled {
-        (
-            [33, 76, 37],
-            [151, 207, 137],
-            [76, 157, 70],
-            [37, 104, 45],
-            [255, 255, 255],
-        )
-    } else {
-        (
-            [86, 83, 77],
-            [179, 175, 166],
-            [139, 135, 126],
-            [100, 96, 88],
-            [201, 197, 188],
-        )
-    };
-    for dy in 0..button_height {
-        for dx in 0..button_width {
-            let px = x + dx;
-            let py = y + dy;
-            if px >= width || py >= height {
-                continue;
-            }
-            let color = if dx == 0 || dx + 1 == button_width || dy == 0 || dy + 1 == button_height {
-                edge
-            } else if dy == 1 || dx == 1 {
-                highlight
-            } else if dy + 2 == button_height {
-                shadow
-            } else {
-                face
-            };
-            let offset = (py * width + px) * 4;
-            pixels[offset..offset + 4].copy_from_slice(&[color[2], color[1], color[0], 255]);
-        }
-    }
-    draw_dialogue_text(
-        font,
-        pixels,
-        width,
-        height,
-        "TELEPORT",
-        x as i32 + 4,
-        y as i32 + 3,
-        8.0,
-        button_width.saturating_sub(8),
-        button_height.saturating_sub(5),
-        text,
     );
 }
 
@@ -2028,13 +1962,6 @@ fn render_quest_log_panel(
                 );
             }
         }
-        let teleport_enabled = active
-            && log
-                .started
-                .iter()
-                .find(|quest| quest.id == id)
-                .is_some_and(|quest| quest_is_completable(quest, archive, inventory, log));
-        draw_quest_teleport_button(&mut pixels, WIDTH, HEIGHT, font, teleport_enabled);
         let forfeit_path = if active {
             "UIWindow.img/Quest/BtGiveup/normal/0"
         } else {

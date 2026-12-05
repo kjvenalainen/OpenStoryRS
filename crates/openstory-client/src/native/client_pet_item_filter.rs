@@ -129,7 +129,12 @@ impl ClientApp {
             return true;
         }
         if ui_pet_item_filter::search_dropdown_contains(local_x, local_y, &self.pet_item_filter) {
-            if let Some(item_id) =
+            if ui_pet_item_filter::add_all_at(local_x, local_y, &self.pet_item_filter) {
+                let item_ids = self.pet_item_filter.search_results.clone();
+                self.pet_item_filter.query.clear();
+                self.pet_item_filter.schedule_search();
+                self.add_pet_item_filter_ids(&item_ids);
+            } else if let Some(item_id) =
                 ui_pet_item_filter::search_result_at(local_x, local_y, &self.pet_item_filter)
             {
                 self.add_pet_item_filter_id(item_id);
@@ -319,7 +324,6 @@ impl ClientApp {
             added_ids.push(item_id);
         }
 
-        self.pet_item_filter.clear_query();
         self.pet_item_filter.scroll = 0;
         self.pet_item_filter.selected_item_id = added_ids
             .first()
@@ -342,6 +346,7 @@ impl ClientApp {
                 .collect(),
         );
         ui_pet_item_filter::sort_item_order(&mut self.pet_item_filter);
+        self.refresh_pet_item_filter_search_results();
         self.pet_item_filter.notice = Some(format!(
             "Added {} of {} matching items",
             added_ids.len(),
@@ -357,7 +362,6 @@ impl ClientApp {
         }
         self.ensure_pet_item_filter_labels();
         let name = item_name(item_id, &self.string_archive, &mut self.item_name_cache);
-        self.pet_item_filter.clear_query();
         self.pet_item_filter.scroll = 0;
         self.pet_item_filter.selected_item_id = Some(item_id);
         if self.pet_item_filter.ignored_item_ids.contains(&item_id) {
@@ -380,9 +384,26 @@ impl ClientApp {
                 .collect(),
         );
         ui_pet_item_filter::sort_item_order(&mut self.pet_item_filter);
+        self.refresh_pet_item_filter_search_results();
         self.pet_item_filter.notice = Some(format!("Added: {name}"));
         self.persist_pet_item_filter();
         self.refresh_pet_item_filter_texture();
+    }
+
+    fn refresh_pet_item_filter_search_results(&mut self) {
+        if self.pet_item_filter.query.trim().is_empty() {
+            return;
+        }
+        if let Some(index) = self.owl_name_index.as_deref() {
+            let (results, count) = ui_pet_item_filter::search_item_ids(
+                &self.pet_item_filter.query,
+                index,
+                &self.pet_item_filter.ignored_item_lookup,
+            );
+            self.pet_item_filter.search_results = results;
+            self.pet_item_filter.search_result_count = count;
+            self.pet_item_filter.search_due_at = None;
+        }
     }
 
     fn remove_pet_item_filter_item(&mut self) {
@@ -403,6 +424,7 @@ impl ClientApp {
                 .collect(),
         );
         ui_pet_item_filter::sort_item_order(&mut self.pet_item_filter);
+        self.refresh_pet_item_filter_search_results();
         let name = item_name(item_id, &self.string_archive, &mut self.item_name_cache);
         self.pet_item_filter.notice = Some(format!("Deleted: {name}"));
         self.persist_pet_item_filter();

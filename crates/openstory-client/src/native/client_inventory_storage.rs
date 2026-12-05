@@ -1007,14 +1007,14 @@ impl ClientApp {
     pub(super) fn click_character_info(&mut self, cursor: Point) {
         let x = cursor.x - CHARACTER_INFO_PANEL_X;
         let y = cursor.y - CHARACTER_INFO_PANEL_Y;
-        if (255.0..267.0).contains(&x) && (5.0..17.0).contains(&y) {
+        if (531.0..543.0).contains(&x) && (6.0..18.0).contains(&y) {
             self.character_info = None;
             self.character_info_texture = None;
             return;
         }
-        if (179.0..206.0).contains(&y) && (167.0..269.0).contains(&x) {
-            let index = ((x - 167.0) / 34.0) as usize;
-            if (x - 167.0) % 34.0 >= 30.0 {
+        if (206.0..233.0).contains(&y) && (167.0..257.0).contains(&x) {
+            let index = ((x - 167.0) / 30.0) as usize;
+            if (x - 167.0) % 30.0 >= 27.0 {
                 return;
             }
             if let Some(ui) = self.character_info.as_mut() {
@@ -1025,11 +1025,11 @@ impl ClientApp {
             self.refresh_character_info_texture();
             return;
         }
-        if (146.0..158.0).contains(&y) && (488.0..518.0).contains(&x) {
+        if (37.0..49.0).contains(&y) && (501.0..531.0).contains(&x) {
             if let Some(ui) = self.character_info.as_mut() {
-                if x < 500.0 {
+                if x < 513.0 {
                     ui.wishlist_offset = ui.wishlist_offset.saturating_sub(1);
-                } else if x >= 506.0 {
+                } else if x >= 519.0 {
                     ui.wishlist_offset = ui
                         .wishlist_offset
                         .saturating_add(1)
@@ -1042,29 +1042,29 @@ impl ClientApp {
         let Some(name) = self.character_info.as_ref().map(|ui| ui.name.clone()) else {
             return;
         };
-        if (382.0..394.0).contains(&y) {
-            if (443.0..455.0).contains(&x) {
+        if (377.0..389.0).contains(&y) {
+            if (457.0..469.0).contains(&x) {
                 self.request_character_fame(true);
-            } else if (461.0..473.0).contains(&x) {
+            } else if (475.0..487.0).contains(&x) {
                 self.request_character_fame(false);
             }
             return;
         }
-        if (326.0..343.0).contains(&y) {
-            if (306.0..365.0).contains(&x) {
+        if (325.0..342.0).contains(&y) {
+            if (289.0..348.0).contains(&x) {
                 if let Ok(packet) = openstory_protocol::invite_to_party_packet(&name) {
                     self.send_party_packet(packet, "Party invitation sent.");
                 }
                 self.character_info = None;
                 self.character_info_texture = None;
-            } else if (372.0..431.0).contains(&x) {
+            } else if (355.0..414.0).contains(&x) {
                 self.execute_trade_command(TradeCommand::Invite(name));
                 self.character_info = None;
                 self.character_info_texture = None;
             }
             return;
         }
-        if (443.0..508.0).contains(&x) && (348.0..372.0).contains(&y) {
+        if (458.0..523.0).contains(&x) && (344.0..368.0).contains(&y) {
             if self.guild_info.is_none() {
                 self.push_chat_line(
                     "[Guild] You must be in a guild to invite someone.".to_owned(),

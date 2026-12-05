@@ -356,6 +356,61 @@ fn append_summon_animation(
     Ok(Vec::new())
 }
 
+fn append_shadow_partner_animations(
+    sprites: &mut Vec<DecodedSprite>,
+    skill_archive: &NxArchive,
+    character_archive: &NxArchive,
+    look: &openstory_protocol::CharacterLook,
+    skill_id: i32,
+    cache: &mut MapArtCache,
+) -> Result<HashMap<AvatarMotion, Vec<ProjectileFrameAsset>>, String> {
+    let skill_path = format!("{:03}.img/skill/{skill_id}", skill_id / 10_000);
+    let Some(special) = skill_archive
+        .root()
+        .resolve(&skill_path)
+        .map_err(|error| error.to_string())?
+        .and_then(|skill| skill.child("special").ok().flatten())
+    else {
+        return Ok(HashMap::new());
+    };
+    let two_handed = character_weapon_id(look).is_some_and(is_two_handed_weapon);
+    let (stand, walk) = if two_handed {
+        ("stand2", "walk2")
+    } else {
+        ("stand1", "walk1")
+    };
+    let attack_stances = character_weapon_attack_stances(character_archive, look)?;
+    let mut animations = HashMap::new();
+    for state in special.children().map_err(|error| error.to_string())? {
+        let state_name = state.name().map_err(|error| error.to_string())?;
+        let motion = match state_name.as_str() {
+            "stand1" | "stand2" if state_name == stand => AvatarMotion::Stand,
+            "walk1" | "walk2" if state_name == walk => AvatarMotion::Walk,
+            "alert" => AvatarMotion::Alert,
+            "prone" => AvatarMotion::Crouch,
+            _ => {
+                let Some((stance, _)) = attack_stances
+                    .iter()
+                    .find(|(_, stance_name)| *stance_name == state_name)
+                else {
+                    continue;
+                };
+                AvatarMotion::Attack(*stance)
+            }
+        };
+        let frames = append_summon_frames_from_node(
+            sprites,
+            &state,
+            &format!("skill:{skill_path}/special/{state_name}"),
+            cache,
+        )?;
+        if !frames.is_empty() {
+            animations.insert(motion, frames);
+        }
+    }
+    Ok(animations)
+}
+
 fn append_dragon_animation(
     sprites: &mut Vec<DecodedSprite>,
     archive: &NxArchive,

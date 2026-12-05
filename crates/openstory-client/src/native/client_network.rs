@@ -405,12 +405,13 @@ impl ClientApp {
                 };
                 let frame_name = frame_node.name().map_err(|error| error.to_string())?;
                 let first_sprite = sprites.len();
+                let brow = vector_path(&face_node, "map/brow").unwrap_or((0.0, 0.0));
                 append_map_art_sprite(
                     &mut sprites,
                     &face_node,
                     &format!("character:{expression_path}/{frame_name}/face"),
-                    512.0,
-                    GAMEPLAY_CAMERA_CENTER_Y,
+                    512.0 - brow.0,
+                    GAMEPLAY_CAMERA_CENTER_Y - brow.1,
                     255,
                     false,
                     &mut self.remote_art_cache,
@@ -1139,6 +1140,39 @@ impl ClientApp {
         }
         self.skill_effect_cache.insert(key, animations.clone());
         Ok(animations)
+    }
+
+    pub(super) fn load_mist_frames(
+        &mut self,
+        skill_id: i32,
+    ) -> Result<Vec<ProjectileFrameRuntime>, String> {
+        let path = format!("{:03}.img/skill/{skill_id:07}/tile", skill_id / 10_000);
+        let key = format!("mist:{path}");
+        if let Some(frames) = self.field_effect_cache.get(&key) {
+            return Ok(frames.clone());
+        }
+        let source = self
+            .skill_archive
+            .root()
+            .resolve(&path)
+            .map_err(|error| error.to_string())?;
+        let mut sprites = Vec::new();
+        let assets = if let Some(source) = source {
+            append_animation_frames_from_node_at(
+                &mut sprites,
+                &source,
+                &key,
+                0.0,
+                0.0,
+                &mut self.remote_art_cache,
+            )?
+        } else {
+            Vec::new()
+        };
+        let draws = self.upload_dynamic_sprites(sprites)?;
+        let frames = projectile_frames_runtime(assets, &draws);
+        self.field_effect_cache.insert(key, frames.clone());
+        Ok(frames)
     }
 
     pub(super) fn load_skill_point_effect(

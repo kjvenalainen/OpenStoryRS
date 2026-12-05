@@ -90,13 +90,6 @@ impl State {
             Some(Instant::now() + SEARCH_DEBOUNCE_DELAY)
         };
     }
-
-    pub(super) fn clear_query(&mut self) {
-        self.query.clear();
-        self.search_due_at = None;
-        self.search_results.clear();
-        self.search_result_count = 0;
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +116,19 @@ fn dropdown_bounds(state: &State) -> UiRect {
     let height =
         SECTION_HEADER_HEIGHT + dropdown_row_count(state) as f32 * SEARCH_RESULT_ROW_HEIGHT;
     UiRect::new(CONTENT.x, CONTENT.y, CONTENT.width, height)
+}
+
+fn add_all_bounds() -> UiRect {
+    UiRect::new(
+        CONTENT.x + CONTENT.width - 57.0,
+        CONTENT.y + 1.0,
+        55.0,
+        SECTION_HEADER_HEIGHT - 2.0,
+    )
+}
+
+pub(super) fn add_all_at(x: f32, y: f32, state: &State) -> bool {
+    dropdown_open(state) && !state.search_results.is_empty() && add_all_bounds().contains(x, y)
 }
 
 fn ignored_header_y(state: &State) -> f32 {
@@ -759,10 +765,7 @@ fn draw_search_dropdown(
         header.height as usize,
         [242, 225, 185, 255],
     );
-    let header_label = format!(
-        "Search results · click to add ({})",
-        state.search_result_count
-    );
+    let header_label = format!("Search results ({})", state.search_result_count);
     draw_text_role(
         font,
         pixels,
@@ -772,10 +775,38 @@ fn draw_search_dropdown(
         header.x as i32 + 4,
         header.y as i32 + 2,
         UiTextRole::Small,
-        header.width as usize - 8,
+        header.width as usize - 66,
         12,
         Some([100, 74, 33]),
     );
+
+    if !state.search_results.is_empty() {
+        let button = add_all_bounds();
+        fill_dialogue_rect(
+            pixels,
+            WIDTH,
+            HEIGHT,
+            button.x as usize,
+            button.y as usize,
+            button.width as usize,
+            button.height as usize,
+            [255, 249, 230, 255],
+        );
+        rect_outline(pixels, WIDTH, HEIGHT, button, [180, 145, 83, 255]);
+        draw_text_role(
+            font,
+            pixels,
+            WIDTH,
+            HEIGHT,
+            "+ Add All",
+            button.x as i32 + 5,
+            button.y as i32 + 1,
+            UiTextRole::Small,
+            button.width as usize - 8,
+            12,
+            Some([100, 74, 33]),
+        );
+    }
 
     if state.search_results.is_empty() {
         super::draw_dialogue_text(

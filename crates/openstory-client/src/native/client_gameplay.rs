@@ -571,6 +571,26 @@ impl ClientApp {
             let Some(character) = self.active_character.as_ref() else {
                 continue;
             };
+            if skill_missing_required_item(&skill, self.inventory.as_ref()) {
+                self.auto_buff_skills.remove(&skill_id);
+                self.auto_buff_skill_entries.remove(&skill_id);
+                self.auto_buff_retry_at.remove(&skill_id);
+                indicators_changed = true;
+                let required_item = skill
+                    .item_requirement
+                    .map(|(item_id, _)| {
+                        item_name(item_id, &self.string_archive, &mut self.item_name_cache)
+                    })
+                    .unwrap_or_else(|| "the required item".to_owned());
+                self.push_chat_line(
+                    format!(
+                        "[Skills] {} auto-recast disabled: you need {} to cast this skill.",
+                        skill.name, required_item
+                    ),
+                    [255, 215, 128],
+                );
+                continue;
+            }
             if skill_use_block_reason(&skill, character, self.inventory.as_ref()).is_some() {
                 // Keep the skill armed while its MP or another use requirement
                 // is unavailable; the next frame checks again.

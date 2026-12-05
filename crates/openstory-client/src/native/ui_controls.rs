@@ -1051,6 +1051,17 @@ fn gameplay_key_binding(
 // Releases run before modal/text input routing. Retain the action from key-down
 // so changing a keymap while a key is held cannot leave its old action active.
 impl GameplayInput {
+    fn prepare_map_transition(&mut self) {
+        self.held_bindings
+            .retain(|_, binding| binding.kind == 5 && matches!(binding.action, 200..=202));
+        self.down = false;
+        self.pickup = false;
+        self.pickup_cooldown_ticks = 0;
+        self.sit = false;
+        self.jump_buffer = 0;
+        self.jump_down_ticks = 0;
+    }
+
     fn release_key(&mut self, key: PhysicalKey) {
         if let Some(binding) = self.held_bindings.remove(&key)
             && !self.held_bindings.values().any(|other| *other == binding)
@@ -1105,6 +1116,28 @@ impl GameplayInput {
 #[cfg(test)]
 mod keyboard_input_tests {
     use super::*;
+
+    #[test]
+    fn map_transition_keeps_held_directions_and_tracks_releases() {
+        let mut input = GameplayInput::default();
+        let left = PhysicalKey::Code(KeyCode::KeyA);
+        let up = PhysicalKey::Code(KeyCode::ArrowUp);
+        let pickup = PhysicalKey::Code(KeyCode::KeyZ);
+        for (key, action) in [(left, 200), (up, 202), (pickup, 50)] {
+            input.held_bindings.insert(key, openstory_protocol::KeyBinding { kind: 5, action });
+        }
+        input.left = true;
+        input.up = true;
+        input.pickup = true;
+        input.jump_buffer = 1;
+        input.prepare_map_transition();
+        assert!(input.left && input.up);
+        assert!(!input.pickup && input.jump_buffer == 0);
+        assert!(!input.held_bindings.contains_key(&pickup));
+        input.release_key(left);
+        input.release_key(up);
+        assert!(!input.left && !input.up);
+    }
 
     #[test]
     fn releasing_one_of_two_bound_keys_keeps_the_action_until_both_release() {

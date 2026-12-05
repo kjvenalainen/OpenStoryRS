@@ -226,7 +226,14 @@ const STATUS_DARKNESS: u64 = 0x0010_0000_0000_0000;
 const STATUS_WEAKEN: u64 = 0x4000_0000_0000_0000;
 const STATUS_CURSE: u64 = 0x8000_0000_0000_0000;
 const STATUS_DARKSIGHT: u64 = 0x0000_0400_0000_0000;
+const SKILL_SHADOW_PARTNER: i32 = 4_111_002;
+const SKILL_NIGHTWALKER_SHADOW_PARTNER: i32 = 14_111_000;
 const STATUS_MONSTER_RIDING: u64 = 0x0020_0000_0000_0000;
+
+fn is_shadow_partner_skill(skill_id: i32) -> bool {
+    matches!(skill_id, SKILL_SHADOW_PARTNER | SKILL_NIGHTWALKER_SHADOW_PARTNER)
+}
+
 fn mob_disease_skill_parts(encoded_skill_id: i32) -> Option<(u16, u16)> {
     let encoded = encoded_skill_id as u32;
     let skill_type = encoded as u16;

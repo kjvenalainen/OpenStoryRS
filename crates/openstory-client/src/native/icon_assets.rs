@@ -427,11 +427,28 @@ fn append_map_background_frame(
             + number_property(entry, "y").unwrap_or(0.0)
             + ry * (view_center_y - camera_y) / 100.0
     };
-    let repeat_x = matches!(kind, 1 | 3 | 4 | 6).then(|| {
-        integer_property(entry, "cx")
-            .filter(|value| *value > 0)
-            .unwrap_or(i64::from(cache_entry.0.max(1))) as f32
-    });
+    // These v83 backdrops were authored as single images for an 800px view.
+    // Extend them across wider views without repeating unrelated scenery.
+    let extend_backdrop = kind == 0 && cache_entry.0 > 0
+        && matches!(
+            path,
+            "Back/dryRock.img/back/1"
+                | "Back/shouwa_jp.img/back/0"
+                | "Back/shouwa_jp.img/back/1"
+                | "Back/snowyLightrock2.img/back/28"
+                | "Back/snowyLightrock2.img/back/33"
+                | "Back/toyCastleDungeon.img/back/0"
+                | "Back/toyCastleDungeon.img/back/1"
+        );
+    let repeat_x = if extend_backdrop {
+        Some(cache_entry.0.max(1) as f32 * 2.0)
+    } else {
+        matches!(kind, 1 | 3 | 4 | 6).then(|| {
+            integer_property(entry, "cx")
+                .filter(|value| *value > 0)
+                .unwrap_or(i64::from(cache_entry.0.max(1))) as f32
+        })
+    };
     let repeat_y = matches!(kind, 2 | 3 | 5 | 7).then(|| {
         integer_property(entry, "cy")
             .filter(|value| *value > 0)
@@ -443,7 +460,8 @@ fn append_map_background_frame(
         f64::from(anchor_x) - f64::from(cache_entry.2.0),
         f64::from(anchor_y) - f64::from(cache_entry.2.1),
     );
-    let (width, height) = (cache_entry.0 as f32, cache_entry.1 as f32);
+    let texture_width = cache_entry.0 * if extend_backdrop { 2 } else { 1 };
+    let (width, height) = (texture_width as f32, cache_entry.1 as f32);
     let start = (
         map_background_origin(origin.0, repeat_x, width),
         map_background_origin(origin.1, repeat_y, height),
@@ -465,14 +483,28 @@ fn append_map_background_frame(
     };
     let opacity = integer_property(entry, "a").unwrap_or(255).clamp(0, 255) as u8;
     let flipped = integer_property(entry, "f").unwrap_or(0) != 0;
-    let texture_key = map_texture_key(&path, opacity, flipped);
-    let pixels = prepare_map_pixels(
+    let mut texture_key = map_texture_key(&path, opacity, flipped);
+    let mut pixels = prepare_map_pixels(
         &cache_entry.3,
         cache_entry.0,
         cache_entry.1,
         opacity,
         flipped,
     );
+    if extend_backdrop {
+        // Reflect the original image at both edges. A plain repeat leaves a
+        // visible vertical seam when the two sides of the art differ.
+        texture_key.push_str(":mirrored-extension");
+        let source_width = cache_entry.0 as usize;
+        let mut extended = Vec::with_capacity(pixels.len() * 2);
+        for row in pixels.chunks_exact(source_width * 4) {
+            extended.extend_from_slice(row);
+            for pixel in row.chunks_exact(4).rev() {
+                extended.extend_from_slice(pixel);
+            }
+        }
+        pixels = extended.into();
+    }
     let additive = integer_property(&art, "blend").unwrap_or(0) != 0
         || art
             .child("0")
@@ -498,7 +530,7 @@ fn append_map_background_frame(
                 blend_mode,
             },
             depth_order: 0,
-            texture_width: cache_entry.0,
+            texture_width,
             texture_height: cache_entry.1,
             pixels: pixels.clone(),
         });

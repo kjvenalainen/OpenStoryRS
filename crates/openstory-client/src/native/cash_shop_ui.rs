@@ -1845,6 +1845,16 @@ pub(super) fn render_preview(
         }
     }
 
+    if variant == "equip-face"
+        && let Some(product) = products
+            .iter()
+            .find(|product| product.item_id / 10_000 == 101)
+    {
+        state.try_on_items.clear();
+        state.selected_sn = Some(product.sn);
+        add_try_on_item(&mut state, product.item_id);
+    }
+
     let mut icon_cache = HashMap::new();
     let mut name_cache = HashMap::new();
     let mut preview_character = super::ui_preview::preview_character();

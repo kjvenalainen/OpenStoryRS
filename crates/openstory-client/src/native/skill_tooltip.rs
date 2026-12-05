@@ -478,10 +478,49 @@ impl ClientApp {
     // Re-evaluate before drawing so scrolling, server level updates, dialog
     // stacking, dragging, and resizing also work with a stationary pointer.
     pub(super) fn refresh_skill_tooltip(&mut self) {
+        let key_config_cursor = self.cursor.filter(|cursor| {
+            self.show_key_config
+                && self.topmost_dialog_window_at(*cursor) == Some(DialogWindow::KeyConfig)
+        });
+        let key_config_skill_id = key_config_cursor
+            .filter(|_| {
+                self.current_field.is_some()
+                    && self.cash_shop.is_none()
+                    && self.npc_shop.is_none()
+                    && self.dialog_window_drag.is_none()
+                    && self.skill_book_drag.is_none()
+                    && self.inventory_drag_source.is_none()
+                    && self.key_config_capture.is_none()
+                    && self.key_config_pointer_start.is_none()
+                    && self.inventory_drop_prompt.is_none()
+                    && !self.quit_confirmation
+                    && !self.wedding_panel_open
+                    && self.server_notice_popup.is_none()
+                    && self.rps_game.is_none()
+            })
+            .and_then(|cursor| {
+                let (offset_x, offset_y) = self.dialog_window_offset(DialogWindow::KeyConfig);
+                let fallback = default_keymap_bindings();
+                let bindings = self
+                    .key_config_draft
+                    .as_deref()
+                    .or(self.server_keymap.as_deref())
+                    .unwrap_or(&fallback);
+                keyboard_settings::skill_at(
+                    cursor.x - KEY_CONFIG_PANEL_X - offset_x,
+                    cursor.y - KEY_CONFIG_PANEL_Y - offset_y,
+                    self.key_config_scroll_row,
+                    &self.key_config_actions,
+                    bindings,
+                    self.quickslot_key_capture.is_some(),
+                )
+            });
+        let key_config_skill = key_config_skill_id.and_then(|id| self.skill_ui_entry_by_id(id));
         let buff_hover = self
             .cursor
             .filter(|cursor| {
-                self.current_field.is_some()
+                key_config_cursor.is_none()
+                    && self.current_field.is_some()
                     && self.cash_shop.is_none()
                     && self.npc_shop.is_none()
                     && self.dialog_window_drag.is_none()
@@ -507,7 +546,8 @@ impl ClientApp {
         let quickslot_skill_id = self
             .quickslot_hover_slot
             .filter(|_| {
-                self.current_field.is_some()
+                key_config_cursor.is_none()
+                    && self.current_field.is_some()
                     && self.show_quickslots
                     && self.cash_shop.is_none()
                     && self.npc_shop.is_none()
@@ -540,44 +580,48 @@ impl ClientApp {
             .filter(|_| buff_remaining.is_some())
             .and_then(|id| self.skill_ui_entry_by_id(id));
         let quickslot_skill = quickslot_skill_id.and_then(|id| self.skill_ui_entry_by_id(id));
-        let skillbook_hover = if buff_skill.is_none() && quickslot_skill.is_none() {
-            self.cursor
-                .filter(|cursor| {
-                    self.current_field.is_some()
-                        && self.show_skill_book
-                        && self.cash_shop.is_none()
-                        && self.dialog_window_drag.is_none()
-                        && self.skill_book_drag.is_none()
-                        && self.inventory_drag_source.is_none()
-                        && self.inventory_drop_prompt.is_none()
-                        && !self.quit_confirmation
-                        && !self.wedding_panel_open
-                        && self.server_notice_popup.is_none()
-                        && self.rps_game.is_none()
-                        && self.dialog_window_hit_test(DialogWindow::SkillBook, *cursor)
-                })
-                .and_then(|cursor| {
-                    let (x, y) = self.dialog_window_offset(DialogWindow::SkillBook);
-                    (0..SKILL_BOOK_VISIBLE_ROWS).find(|row| {
-                        ui_foundation::skill_row(*row).contains(
-                            cursor.x - x - SKILL_BOOK_PANEL_X,
-                            cursor.y - y - SKILL_BOOK_PANEL_Y,
-                        )
+        let skillbook_hover =
+            if key_config_cursor.is_none() && buff_skill.is_none() && quickslot_skill.is_none() {
+                self.cursor
+                    .filter(|cursor| {
+                        self.current_field.is_some()
+                            && self.show_skill_book
+                            && self.cash_shop.is_none()
+                            && self.dialog_window_drag.is_none()
+                            && self.skill_book_drag.is_none()
+                            && self.inventory_drag_source.is_none()
+                            && self.inventory_drop_prompt.is_none()
+                            && !self.quit_confirmation
+                            && !self.wedding_panel_open
+                            && self.server_notice_popup.is_none()
+                            && self.rps_game.is_none()
+                            && self.dialog_window_hit_test(DialogWindow::SkillBook, *cursor)
                     })
-                })
-                .and_then(|row| {
-                    self.skill_book_entries
-                        .get(self.skill_book_scroll_row.saturating_add(row))
-                        .cloned()
-                })
-        } else {
-            None
-        };
+                    .and_then(|cursor| {
+                        let (x, y) = self.dialog_window_offset(DialogWindow::SkillBook);
+                        (0..SKILL_BOOK_VISIBLE_ROWS).find(|row| {
+                            ui_foundation::skill_row(*row).contains(
+                                cursor.x - x - SKILL_BOOK_PANEL_X,
+                                cursor.y - y - SKILL_BOOK_PANEL_Y,
+                            )
+                        })
+                    })
+                    .and_then(|row| {
+                        self.skill_book_entries
+                            .get(self.skill_book_scroll_row.saturating_add(row))
+                            .cloned()
+                    })
+            } else {
+                None
+            };
         let item_buff = buff_hover
             .filter(|id| *id < 0 && buff_remaining.is_some())
             .and_then(i32::checked_abs);
         let has_buff_tooltip = buff_skill.is_some() || item_buff.is_some();
-        let hovered = buff_skill.or(quickslot_skill).or(skillbook_hover);
+        let hovered = key_config_skill
+            .or(buff_skill)
+            .or(quickslot_skill)
+            .or(skillbook_hover);
         let remaining = if has_buff_tooltip {
             buff_remaining
         } else {

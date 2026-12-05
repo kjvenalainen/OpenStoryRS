@@ -1,5 +1,190 @@
 use super::*;
 
+fn poison_mist_fixture() -> openstory_protocol::MapMistSpawn {
+    openstory_protocol::MapMistSpawn {
+        object_id: 42,
+        mist_type: 1,
+        owner_id: 1,
+        skill_id: 2_111_003,
+        skill_level: 1,
+        delay: 0,
+        left: 272,
+        top: 350,
+        right: 752,
+        bottom: 510,
+    }
+}
+
+#[test]
+fn mist_tiles_animate_and_follow_server_lifetime() {
+    let spawn = poison_mist_fixture();
+    let mut scene = scene_with_mob();
+    let frames = vec![
+        ProjectileFrameRuntime {
+            delay: Duration::from_millis(100),
+            sprites: Vec::new()
+        };
+        3
+    ];
+    scene.spawn_mist(spawn, frames);
+    assert_eq!(mist_tiles(&spawn).len(), 24);
+    assert_eq!(
+        mist_frame_index(&scene.mists[&42].frames, Duration::ZERO, 0),
+        0
+    );
+    assert_ne!(
+        mist_frame_index(&scene.mists[&42].frames, Duration::ZERO, 0),
+        mist_frame_index(&scene.mists[&42].frames, Duration::ZERO, 1)
+    );
+    scene.advance_mists(13);
+    assert_eq!(
+        mist_frame_index(&scene.mists[&42].frames, scene.mists[&42].elapsed, 0),
+        1
+    );
+    scene.remove_mist(42);
+    assert!(!scene.mists.contains_key(&42));
+    let extreme = openstory_protocol::MapMistSpawn {
+        left: i32::MIN,
+        right: i32::MAX,
+        top: i32::MIN,
+        bottom: i32::MAX,
+        ..spawn
+    };
+    assert_eq!(mist_tiles(&extreme).len(), 128);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes Poison Mist preview"]
+fn render_poison_mist_preview() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let skills = archive("Skill.nx");
+    let maps = archive("Map.nx");
+    let characters = archive("Character.nx");
+    let background = gameplay_backdrop(&maps, &characters, &load_system_font().unwrap()).unwrap();
+    let mut pixels = compose_scene(&background, CANVAS_WIDTH, CANVAS_HEIGHT);
+    let source = skills
+        .root()
+        .resolve("211.img/skill/2111003/tile")
+        .unwrap()
+        .unwrap();
+    let mut art = Vec::new();
+    let assets = append_animation_frames_from_node_at(
+        &mut art,
+        &source,
+        "mist-preview",
+        0.0,
+        0.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let draws = art
+        .iter()
+        .enumerate()
+        .map(|(i, sprite)| (i, sprite.rect))
+        .collect::<Vec<_>>();
+    let frames = projectile_frames_runtime(assets, &draws);
+    assert!(frames.len() > 1);
+    for (x, y, tile) in mist_tiles(&poison_mist_fixture()) {
+        let frame = &frames[mist_frame_index(&frames, Duration::from_millis(350), tile)];
+        for (index, rect) in &frame.sprites {
+            let source = &art[*index];
+            let mut rect = *rect;
+            rect.x += x as f32;
+            rect.y += y as f32;
+            composite_sprite(
+                &mut pixels,
+                CANVAS_WIDTH,
+                CANVAS_HEIGHT,
+                &DecodedSprite {
+                    texture_key: source.texture_key.clone(),
+                    rect,
+                    depth_order: source.depth_order,
+                    texture_width: source.texture_width,
+                    texture_height: source.texture_height,
+                    pixels: source.pixels.clone(),
+                },
+            );
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/poison-mist.png");
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, CANVAS_WIDTH, CANVAS_HEIGHT, &pixels).unwrap();
+}
+
+#[test]
+fn player_projectile_art_faces_its_direction_of_travel() {
+    let mut scene = scene_with_mob();
+    let frames = vec![ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    }];
+    for (target, flipped) in [(-300.0, false), (300.0, true)] {
+        scene.launch_projectile(frames.clone(), target, -26.0, 6, Duration::ZERO);
+        let projectile = scene.projectiles.last().unwrap();
+        assert_eq!(projectile.flip_x(), flipped);
+        assert_eq!(projectile.target_x, target);
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes Fire Arrow preview"]
+fn render_fire_arrow_directions_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let mut art = Vec::new();
+    let frames = append_skill_projectile_animation(
+        &mut art,
+        &skills,
+        2_101_004,
+        1,
+        &mut MapArtCache::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let frame = &frames[0];
+    let mut pixels = vec![32; 640 * 240 * 4];
+    for alpha in pixels.iter_mut().skip(3).step_by(4) {
+        *alpha = 255;
+    }
+    for (anchor, flip) in [(160.0, false), (480.0, true)] {
+        for sprite in &art[frame.sprites.clone()] {
+            let mut rect = sprite.rect;
+            rect.x = anchor + if flip { -rect.x - rect.width } else { rect.x };
+            rect.y += 120.0;
+            let mut bytes = sprite.pixels.to_vec();
+            if flip {
+                let stride = sprite.texture_width as usize * 4;
+                for row in bytes.chunks_exact_mut(stride) {
+                    for x in 0..sprite.texture_width as usize / 2 {
+                        for c in 0..4 {
+                            row.swap(x * 4 + c, stride - 4 - x * 4 + c);
+                        }
+                    }
+                }
+            }
+            composite_sprite(
+                &mut pixels,
+                640,
+                240,
+                &DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: Arc::from(bytes),
+                },
+            );
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/fire-arrow-directions.png");
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 640, 240, &pixels).unwrap();
+}
+
 #[test]
 fn magic_cast_speed_uses_spell_booster_and_v83_cast_durations() {
     let now = Instant::now();

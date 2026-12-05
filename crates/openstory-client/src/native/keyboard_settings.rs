@@ -203,6 +203,29 @@ pub(super) fn tray_action_at(
         .map(|(index, _)| index)
 }
 
+pub(super) fn skill_at(
+    x: f32,
+    y: f32,
+    first_row: usize,
+    actions: &[KeyConfigAction],
+    bindings: &[openstory_protocol::KeyBinding],
+    popup_open: bool,
+) -> Option<i32> {
+    let binding = if popup_open && QUICKSLOT_POPUP.contains(x, y) {
+        return None;
+    } else if let Some(key) = key_at(x, y) {
+        bindings.get(usize::from(key))
+    } else {
+        return tray_action_at(x, y, first_row, actions, bindings)
+            .and_then(|index| actions.get(index))
+            .filter(|action| action.kind == 1)
+            .map(|action| action.action);
+    };
+    binding
+        .filter(|binding| binding.kind == 1)
+        .map(|binding| binding.action)
+}
+
 pub(super) const QUICKSLOT_POPUP: UiRect = UiRect::new(184.0, 30.0, 266.0, 238.0);
 
 pub(super) fn quickslot_rect(slot: usize) -> UiRect {
@@ -1074,6 +1097,57 @@ mod tests {
         );
         assert_eq!(
             tray_action_at(TRAY.x + 33.0, TRAY.y, 0, &actions, &bindings),
+            None
+        );
+    }
+
+    #[test]
+    fn skill_hover_tracks_bindings_tray_scroll_and_popup() {
+        let actions = (0..40)
+            .map(|id| KeyConfigAction {
+                label: String::new(),
+                kind: 1,
+                action: 1000 + id,
+                assignable: true,
+            })
+            .collect::<Vec<_>>();
+        let mut bindings = vec![KeyBinding::default(); 90];
+        bindings[16] = KeyBinding {
+            kind: 1,
+            action: 1000,
+        };
+        bindings[17] = KeyBinding {
+            kind: 4,
+            action: 1001,
+        };
+        let key = key_rect(16).unwrap();
+        assert_eq!(
+            skill_at(key.x + 2.0, key.y + 2.0, 0, &actions, &bindings, false),
+            Some(1000)
+        );
+        let key = key_rect(17).unwrap();
+        assert_eq!(
+            skill_at(key.x + 2.0, key.y + 2.0, 0, &actions, &bindings, false),
+            None
+        );
+        let (index, cell) = tray_entries(&actions, &bindings)
+            .into_iter()
+            .find(|(_, cell)| *cell >= 18)
+            .unwrap();
+        let rect = TRAY.cell(cell - 18);
+        assert_eq!(
+            skill_at(rect.x + 1.0, rect.y + 1.0, 1, &actions, &bindings, false),
+            Some(actions[index].action)
+        );
+        assert_eq!(
+            skill_at(
+                QUICKSLOT_POPUP.x + 100.0,
+                QUICKSLOT_POPUP.y + 100.0,
+                0,
+                &actions,
+                &bindings,
+                true
+            ),
             None
         );
     }

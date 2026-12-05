@@ -1171,11 +1171,11 @@ impl ClientApp {
             parse_npc_selections(&formatted_text)
         } else if dialogue.message_type == 7 {
             (
-                formatted_text.clone(),
+                strip_npc_selection_markup(&formatted_text),
                 npc_style_selections(&dialogue.styles, &self.string_archive),
             )
         } else {
-            (formatted_text.clone(), Vec::new())
+            (strip_npc_selection_markup(&formatted_text), Vec::new())
         };
         let input = dialogue
             .number_bounds
@@ -1236,7 +1236,7 @@ impl ClientApp {
                     state: dialogue,
                     local_quest: None,
                     local_menu: Vec::new(),
-                    text: formatted_text,
+                    text,
                     visible_text_chars,
                     reveal_elapsed: Duration::ZERO,
                     text_scroll: 0,
@@ -2932,6 +2932,11 @@ impl ClientApp {
             mob.combat
                 .status_values
                 .insert((status.group, status.flag), status.value);
+            if status.group == openstory_protocol::MobStatusMaskGroup::Second
+                && status.flag == 0x200
+            {
+                mob.combat.poison_tick_remaining = Some(Duration::from_secs(1));
+            }
         }
         if spawn.is_new_spawn || spawn.spawn_effect == -3 {
             mob.start_regen();
@@ -4056,11 +4061,18 @@ impl ClientApp {
         let stance = if teleport {
             None
         } else {
-            character_skill_action_stance(&self.skill_archive, &self.character_archive, &look, skill_id, skill_level)
-                .ok()
-                .flatten()
+            character_skill_action_stance(
+                &self.skill_archive,
+                &self.character_archive,
+                &look,
+                skill_id,
+                skill_level,
+            )
+            .ok()
+            .flatten()
         };
-        let visual = character_skill_visual_stance(&self.skill_archive, &look, skill_id, skill_level);
+        let visual =
+            character_skill_visual_stance(&self.skill_archive, &look, skill_id, skill_level);
         let Some(scene) = self.map_scene.as_mut() else {
             return;
         };
@@ -4073,13 +4085,25 @@ impl ClientApp {
         if speed != 0 {
             player.attack_speed = speed;
         }
-        let visual = visual.filter(|value| player.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*value)));
+        let visual = visual.filter(|value| {
+            player
+                .avatar_frames
+                .iter()
+                .any(|frame| frame.motion == AvatarMotion::Attack(*value))
+        });
         if let Some(stance) = visual.or(stance) {
             let speed = if speed != 0 { speed } else { current_speed };
             let default_rate = projectile_speed_scale(speed);
             player.attack_animation_rate = if skill_id == SKILL_HEAL {
-                action_animation_rate(&player.avatar_frames, stance, Duration::from_millis(600), default_rate)
-            } else { default_rate };
+                action_animation_rate(
+                    &player.avatar_frames,
+                    stance,
+                    Duration::from_millis(600),
+                    default_rate,
+                )
+            } else {
+                default_rate
+            };
             player.attack_stance = Some(stance);
             player.desired_avatar_motion = AvatarMotion::Attack(stance);
             player.active_avatar_frame =

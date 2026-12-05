@@ -107,7 +107,7 @@ impl ClientApp {
         self.clear_boss_hp_gauge();
         self.weather_overlay.clear();
         self.weather_texture = None;
-        self.gameplay_input = GameplayInput::default();
+        self.gameplay_input.prepare_map_transition();
         if self.map_loading_texture.is_none()
             && let Some(renderer) = self.renderer.as_ref()
         {
@@ -144,6 +144,7 @@ impl ClientApp {
 
         let map_archive = self.map_archive.clone();
         let character_archive = self.character_archive.clone();
+        let skill_archive = self.skill_archive.clone();
         let character = self.active_character.clone();
         let font = self.font.clone();
         let view_width = self.logical_width();
@@ -152,14 +153,20 @@ impl ClientApp {
             .name(format!("map-load-{map_id}"))
             .spawn(move || {
                 let music_path = map_music_path(&map_archive, map_id);
-                let scene = load_map_scene(
-                    &map_archive,
-                    Some(&character_archive),
-                    map_id,
-                    portal,
-                    character.as_ref(),
-                    &font,
-                    view_width,
+                let scene = character.as_ref().map_or_else(
+                    || Err("map load started without an active character".to_owned()),
+                    |character| {
+                        load_map_scene_with_skills(
+                            &map_archive,
+                            &character_archive,
+                            &skill_archive,
+                            map_id,
+                            portal,
+                            character,
+                            &font,
+                            view_width,
+                        )
+                    },
                 );
                 let _ = sender.send((map_id, portal, music_path, scene));
             });
@@ -633,6 +640,7 @@ impl ClientApp {
 
         let map_archive = self.map_archive.clone();
         let character_archive = self.character_archive.clone();
+        let skill_archive = self.skill_archive.clone();
         let font = self.font.clone();
         let view_width = self.logical_width();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -648,12 +656,13 @@ impl ClientApp {
                     let portal_id =
                         map_portal_id_for_target(&map_archive, destination, &target_name);
                     let music_path = map_music_path(&map_archive, destination);
-                    let Ok(scene) = load_map_scene(
+                    let Ok(scene) = load_map_scene_with_skills(
                         &map_archive,
-                        Some(&character_archive),
+                        &character_archive,
+                        &skill_archive,
                         destination,
                         portal_id,
-                        Some(&character),
+                        &character,
                         &font,
                         view_width,
                     ) else {

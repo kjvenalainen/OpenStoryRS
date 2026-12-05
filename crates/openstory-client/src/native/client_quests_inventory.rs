@@ -1,5 +1,23 @@
 use super::*;
 
+fn skill_has_persistent_character_animation(archive: &NxArchive, skill_id: i32) -> bool {
+    let path = format!("{:03}.img/skill/{skill_id:07}/special", skill_id / 10_000);
+    archive
+        .root()
+        .resolve(&path)
+        .ok()
+        .flatten()
+        .and_then(|special| special.children().ok())
+        .is_some_and(|states| {
+            states.into_iter().any(|state| {
+                state
+                    .name()
+                    .ok()
+                    .is_some_and(|name| matches!(name.as_str(), "stand1" | "stand2"))
+            })
+        })
+}
+
 fn sync_quest_acquisition_order(
     log: &mut openstory_protocol::QuestLog,
     order: &mut Vec<i16>,
@@ -214,75 +232,6 @@ impl ClientApp {
             }
         }
         self.refresh_quest_log_texture();
-    }
-
-    fn teleport_to_selected_quest_npc(&mut self) {
-        if self.quest_log_tab != QuestLogTab::Active {
-            return;
-        }
-        let Some(quest_id) = quest_ids_for_tab(
-            &self.quest_log,
-            &self.available_quests,
-            self.quest_log_tab,
-            &self.quest_archive,
-            &self.font,
-        )
-        .get(self.quest_log_selected)
-        .copied() else {
-            return;
-        };
-        let Some(quest) = self
-            .quest_log
-            .started
-            .iter()
-            .find(|quest| quest.id == quest_id)
-        else {
-            return;
-        };
-        if !quest_is_completable(
-            quest,
-            &self.quest_archive,
-            self.inventory.as_ref(),
-            &self.quest_log,
-        ) {
-            return;
-        }
-        if !self.channel_connected {
-            self.push_chat_line(
-                "[Quest] Not connected to a game channel.".to_owned(),
-                [255, 105, 105],
-            );
-            return;
-        }
-        let Some(session) = self.session.as_ref() else {
-            self.push_chat_line(
-                "[Quest] Not connected to a game channel.".to_owned(),
-                [255, 105, 105],
-            );
-            return;
-        };
-        let command = format!("@teleportToNpcForQuestCompletion {quest_id}");
-        let packet = match openstory_protocol::general_chat_packet(&command, true) {
-            Ok(packet) => packet,
-            Err(error) => {
-                self.push_chat_line(
-                    format!("[Quest] Could not request NPC teleport: {error}"),
-                    [255, 105, 105],
-                );
-                return;
-            }
-        };
-        if let Err(error) = session.send_packet(packet) {
-            eprintln!("OpenStory: could not request quest NPC teleport: {error}");
-            self.channel_connected = false;
-            self.push_chat_line(
-                format!("[Quest] Could not request NPC teleport: {error}"),
-                [255, 105, 105],
-            );
-            return;
-        }
-
-        self.show_quest_log = false;
     }
 
     pub(super) fn change_selected_quest_reward(&mut self, direction: isize) {
@@ -522,8 +471,6 @@ impl ClientApp {
                 self.quest_helper_dismissed = false;
                 self.refresh_quest_helper_texture();
             }
-        } else if has_detail && ui_foundation::QUEST_TELEPORT_BUTTON.contains(x, y) {
-            self.teleport_to_selected_quest_npc();
         } else if self.quest_log_tab == QuestLogTab::Active {
             if ui_foundation::QUEST_FORFEIT_BUTTON.contains(x, y)
                 && let Some(quest_id) = quest_ids_for_tab(
@@ -663,8 +610,12 @@ impl ClientApp {
         if skill.level <= 0 || skill.passive {
             return;
         }
-        if !is_teleport_skill(skill.id) && skill.id != 4_111_006
-            && self.map_scene.as_ref().is_some_and(|scene| scene.attack_stance.is_some())
+        if !is_teleport_skill(skill.id)
+            && skill.id != 4_111_006
+            && self
+                .map_scene
+                .as_ref()
+                .is_some_and(|scene| scene.attack_stance.is_some())
         {
             return;
         }
@@ -770,6 +721,9 @@ impl ClientApp {
         {
             return;
         }
+        if skill_has_persistent_character_animation(&self.skill_archive, skill_id) {
+            return;
+        }
         let Some((look, character_level)) = self
             .active_character
             .as_ref()
@@ -842,7 +796,9 @@ impl ClientApp {
         if teleport && !moved {
             return;
         }
-        let animations = if teleport {
+        let animations = if skill_has_persistent_character_animation(&self.skill_archive, skill_id) {
+            Vec::new()
+        } else if teleport {
             match self.load_teleport_effect_frames() {
                 Ok(frames) if !frames.is_empty() => {
                     vec![CharacterSkillEffectAnimation {
@@ -873,19 +829,37 @@ impl ClientApp {
         };
         let stance = (!teleport)
             .then(|| {
-                character_skill_action_stance(&self.skill_archive, &self.character_archive, &look, skill_id, skill_level)
-                    .ok()
-                    .flatten()
+                character_skill_action_stance(
+                    &self.skill_archive,
+                    &self.character_archive,
+                    &look,
+                    skill_id,
+                    skill_level,
+                )
+                .ok()
+                .flatten()
             })
             .flatten();
-        let visual = character_skill_visual_stance(&self.skill_archive, &look, skill_id, skill_level);
+        let visual =
+            character_skill_visual_stance(&self.skill_archive, &look, skill_id, skill_level);
         let spell_speed = attack_speed_with_booster(6, &self.active_buffs, true, Instant::now());
         if let Some(scene) = self.map_scene.as_mut() {
-            let visual = visual.filter(|value| scene.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*value)));
+            let visual = visual.filter(|value| {
+                scene
+                    .avatar_frames
+                    .iter()
+                    .any(|frame| frame.motion == AvatarMotion::Attack(*value))
+            });
             let mut effect_rate = 1.1;
             if let Some(stance) = visual.or(stance) {
-                let duration = if skill_id == SKILL_HEAL { Some(Duration::from_millis(600)) } else { standard_spell_duration(skill_id, spell_speed) };
-                scene.attack_animation_rate = duration.map_or(1.1, |duration| action_animation_rate(&scene.avatar_frames, stance, duration, 1.1));
+                let duration = if skill_id == SKILL_HEAL {
+                    Some(Duration::from_millis(600))
+                } else {
+                    standard_spell_duration(skill_id, spell_speed)
+                };
+                scene.attack_animation_rate = duration.map_or(1.1, |duration| {
+                    action_animation_rate(&scene.avatar_frames, stance, duration, 1.1)
+                });
                 effect_rate = scene.attack_animation_rate as f32;
                 scene.start_attack(stance, &mut self.sprite_draws);
             }

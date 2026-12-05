@@ -2062,13 +2062,30 @@ impl ClientApp {
                         };
                         let hit_count = usize::from(attack.hit_count.max(1));
                         let visual_stance = attacker_look.as_ref().and_then(|look| {
-                            character_skill_visual_stance(&self.skill_archive, look, attack.skill_id, attack.skill_level)
+                            character_skill_visual_stance(
+                                &self.skill_archive,
+                                look,
+                                attack.skill_id,
+                                attack.skill_level,
+                            )
                         });
                         let animation_rate = self.map_scene.as_ref().and_then(|scene| {
                             let player = scene.remote_players.get(&attack.attacker_id)?;
-                            let stance = visual_stance.filter(|visual| player.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual))).unwrap_or(attack.stance);
+                            let stance = visual_stance
+                                .filter(|visual| {
+                                    player
+                                        .avatar_frames
+                                        .iter()
+                                        .any(|frame| frame.motion == AvatarMotion::Attack(*visual))
+                                })
+                                .unwrap_or(attack.stance);
                             let duration = standard_spell_duration(attack.skill_id, attack.speed)?;
-                            Some(action_animation_rate(&player.avatar_frames, stance, duration, projectile_speed_scale(attack.speed)))
+                            Some(action_animation_rate(
+                                &player.avatar_frames,
+                                stance,
+                                duration,
+                                projectile_speed_scale(attack.speed),
+                            ))
                         });
                         let hit_delays = attacker_look.as_ref().map_or_else(
                             || vec![Duration::ZERO; hit_count],
@@ -2211,7 +2228,9 @@ impl ClientApp {
                                 scene.show_character_skill_effect(
                                     Some(attack.attacker_id),
                                     skill_use_effects,
-                                    animation_rate.unwrap_or_else(|| projectile_speed_scale(attack.speed)) as f32,
+                                    animation_rate
+                                        .unwrap_or_else(|| projectile_speed_scale(attack.speed))
+                                        as f32,
                                 );
                             }
                             self.audio.play_skill_use(
@@ -2865,8 +2884,20 @@ impl ClientApp {
             openstory_protocol::OPCODE_SPAWN_MIST => {
                 match openstory_protocol::parse_mist_spawn(packet) {
                     Ok(mist) => {
+                        let frames = if mist.skill_id == 2_111_003 {
+                            self.load_mist_frames(mist.skill_id)
+                                .unwrap_or_else(|error| {
+                                    eprintln!(
+                                        "OpenStory: could not load mist {}: {error}",
+                                        mist.skill_id
+                                    );
+                                    Vec::new()
+                                })
+                        } else {
+                            Vec::new()
+                        };
                         if let Some(scene) = self.map_scene.as_mut() {
-                            scene.spawn_mist(mist);
+                            scene.spawn_mist(mist, frames);
                         }
                     }
                     Err(error) => eprintln!("OpenStory: invalid mist spawn: {error}"),

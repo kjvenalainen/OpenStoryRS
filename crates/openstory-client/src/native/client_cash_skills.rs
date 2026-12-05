@@ -198,6 +198,28 @@ fn skill_has_attack_damage(
         || (mad > 0 && (!stat_buff || has_hit_effect))
 }
 
+fn skill_has_targeted_status_effect(
+    stats: &openstory_assets::NxNode,
+    damage: i64,
+    mad: i64,
+    fixed: i64,
+    mob_count: u8,
+    has_attack_range: bool,
+) -> bool {
+    damage <= 0
+        && mad <= 0
+        && fixed <= 0
+        && integer_property(stats, "prop").is_some_and(|chance| chance > 0)
+        && integer_property(stats, "time").is_some_and(|duration| duration > 0)
+        && mob_count > 0
+        && has_attack_range
+}
+
+fn skill_has_money_attack_effect(stats: &openstory_assets::NxNode) -> bool {
+    integer_property(stats, "moneyCon").is_some_and(|cost| cost > 0)
+        && stats.child("hit").ok().flatten().is_some()
+}
+
 pub(super) fn skill_points_for_book(
     stats: &openstory_protocol::CharacterStats,
     tab: u8,
@@ -1268,20 +1290,13 @@ impl ClientApp {
                     mp_cost,
                     hp_cost,
                     bullet_cost,
+                    item_requirement,
                 ) = stats.map_or(
-                    (false, false, 1, 1, 1, 0.0, 1.0, None, None, 0, 0, 0),
+                    (false, false, 1, 1, 1, 0.0, 1.0, None, None, 0, 0, 0, None),
                     |stats| {
                         let damage = skill_damage_value(id, &stats);
                         let mad = integer_property(&stats, "mad").unwrap_or(0);
                         let fixed = integer_property(&stats, "fixdamage").unwrap_or(0);
-                        let attack = skill_has_attack_damage(
-                            id,
-                            damage,
-                            mad,
-                            fixed,
-                            stat_buff,
-                            has_hit_effect,
-                        );
                         let bounded_count = |key| {
                             integer_property(&stats, key)
                                 .and_then(|value| u8::try_from(value).ok())
@@ -1292,13 +1307,6 @@ impl ClientApp {
                         let attack_count = bounded_count("attackCount");
                         let bullet_count = bounded_count("bulletCount");
                         let mob_count = bounded_count("mobCount");
-                        let horizontal_range_multiplier = if attack {
-                            number_property(&stats, "range")
-                                .filter(|range| range.is_finite())
-                                .map_or(1.0, |range| (f64::from(range) / 100.0).clamp(0.0, 10.0))
-                        } else {
-                            1.0
-                        };
                         let read_point = |name: &str| {
                             let node = stats.child(name).ok().flatten()?;
                             match node.value().ok()? {
@@ -1316,15 +1324,54 @@ impl ClientApp {
                                     value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
                                 })
                             });
+                        let targeted_status = skill_has_targeted_status_effect(
+                            &stats,
+                            damage,
+                            mad,
+                            fixed,
+                            mob_count,
+                            attack_range.is_some(),
+                        );
+                        let money_attack = skill_has_money_attack_effect(&stats);
+                        let attack = skill_has_attack_damage(
+                            id,
+                            damage,
+                            mad,
+                            fixed,
+                            stat_buff,
+                            has_hit_effect,
+                        ) || targeted_status
+                            || money_attack;
+                        let horizontal_range_multiplier = if attack {
+                            number_property(&stats, "range")
+                                .filter(|range| range.is_finite())
+                                .map_or(1.0, |range| (f64::from(range) / 100.0).clamp(0.0, 10.0))
+                        } else {
+                            1.0
+                        };
                         let mp_cost = integer_property(&stats, "mpCon")
                             .map(|value| value.clamp(0, i64::from(u16::MAX)) as u16)
                             .unwrap_or(0);
                         let hp_cost = integer_property(&stats, "hpCon")
                             .map(|value| value.clamp(0, i64::from(u16::MAX)) as u16)
                             .unwrap_or(0);
-                        let bullet_cost = integer_property(&stats, "bulletConsume")
-                            .map(|value| value.clamp(0, i64::from(u16::MAX)) as u16)
-                            .unwrap_or_else(|| u16::from(bullet_count));
+                        let bullet_cost = if targeted_status || money_attack {
+                            0
+                        } else {
+                            integer_property(&stats, "bulletConsume")
+                                .map(|value| value.clamp(0, i64::from(u16::MAX)) as u16)
+                                .unwrap_or_else(|| u16::from(bullet_count))
+                        };
+                        let item_requirement = integer_property(&stats, "itemCon")
+                            .and_then(|item_id| i32::try_from(item_id).ok())
+                            .filter(|item_id| *item_id > 0)
+                            .map(|item_id| {
+                                let count = integer_property(&stats, "itemConNo")
+                                    .unwrap_or(1)
+                                    .clamp(1, i64::from(u16::MAX))
+                                    as u16;
+                                (item_id, count)
+                            });
                         (
                             attack || fixed > 0,
                             mad > 0,
@@ -1334,10 +1381,18 @@ impl ClientApp {
                             damage as f64 / 100.0,
                             horizontal_range_multiplier,
                             attack_range,
-                            (fixed > 0).then(|| i32::try_from(fixed).unwrap_or(i32::MAX)),
+                            if targeted_status {
+                                Some(0)
+                            } else if money_attack {
+                                integer_property(&stats, "moneyCon")
+                                    .and_then(|cost| i32::try_from(cost.saturating_mul(10)).ok())
+                            } else {
+                                (fixed > 0).then(|| i32::try_from(fixed).unwrap_or(i32::MAX))
+                            },
                             mp_cost,
                             hp_cost,
                             bullet_cost,
+                            item_requirement,
                         )
                     },
                 );
@@ -1381,6 +1436,7 @@ impl ClientApp {
                         mp_cost,
                         hp_cost,
                         bullet_cost,
+                        item_requirement,
                         requirements,
                     },
                 );
@@ -1416,6 +1472,7 @@ impl ClientApp {
                 mp_cost: 0,
                 hp_cost: 0,
                 bullet_cost: 0,
+                item_requirement: None,
                 requirements: Vec::new(),
             });
         }

@@ -376,6 +376,39 @@ fn clean_npc_markup(text: &str) -> String {
     output
 }
 
+fn strip_npc_selection_markup(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let remaining = &text[cursor..];
+        if remaining.starts_with("#l") {
+            // A plain text page does not render choices as separate rows. Preserve
+            // their boundary so the body reflow does not join adjacent entries.
+            if !output.ends_with('\n') {
+                output.push('\n');
+            }
+            cursor += 2;
+            continue;
+        }
+        if remaining.starts_with("#L") {
+            let digits_start = cursor + 2;
+            let digits_end = digits_start
+                + text[digits_start..]
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+            if digits_end > digits_start && text[digits_end..].starts_with('#') {
+                cursor = digits_end + 1;
+                continue;
+            }
+        }
+        let character = remaining.chars().next().expect("cursor is within text");
+        output.push(character);
+        cursor += character.len_utf8();
+    }
+    output
+}
+
 fn merchant_item_info(
     item_archive: &NxArchive,
     character_archive: &NxArchive,

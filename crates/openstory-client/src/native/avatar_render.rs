@@ -152,6 +152,7 @@ fn append_character_avatar(
     }
 
     let face_path = format!("Face/000{:05}.img/default/face", look.face_id);
+    let mut face_texture_key = None;
     if let Some(face) = archive
         .root()
         .resolve(&face_path)
@@ -174,6 +175,7 @@ fn append_character_avatar(
             cache,
         )?;
         set_sprite_depth(sprites, first_sprite, 19);
+        face_texture_key = sprites.get(first_sprite).map(|sprite| sprite.texture_key.clone());
     }
 
     if let Some(hair_frame) = hair_frame.as_ref()
@@ -202,10 +204,9 @@ fn append_character_avatar(
         sprites, archive, look, stance, frame, anchor_x, anchor_y, anchors, cap_type, cache,
     )?;
     sprites[avatar_start..].sort_by_key(|sprite| sprite.depth_order);
-    let face_texture_key = map_texture_key(&format!("character:{face_path}"), 255, false);
     let face_sprite = sprites[avatar_start..]
         .iter()
-        .position(|sprite| sprite.texture_key == face_texture_key)
+        .position(|sprite| face_texture_key.as_ref() == Some(&sprite.texture_key))
         .map(|offset| avatar_start + offset);
     Ok((delay_ms, face_sprite, face_offset))
 }
@@ -539,6 +540,19 @@ fn resolve_equipment_frame(
         if climbing_weapon && index >= 2 {
             break;
         }
+        if let Some(node) = archive
+            .root()
+            .resolve(&path)
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(Some((path, node)));
+        }
+    }
+
+    // Face accessories use expression nodes such as default/default rather
+    // than stance frames. The default node contains the drawable parts.
+    if prefix == 101 {
+        let path = format!("{image_path}/default");
         if let Some(node) = archive
             .root()
             .resolve(&path)

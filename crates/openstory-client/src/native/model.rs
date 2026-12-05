@@ -222,6 +222,7 @@ struct SkillUiEntry {
     mp_cost: u16,
     hp_cost: u16,
     bullet_cost: u16,
+    item_requirement: Option<(i32, u16)>,
     requirements: Vec<(i32, i32)>,
 }
 
@@ -282,6 +283,7 @@ struct MapSceneData {
     foreground_start_index: usize,
     map_art_animations: Vec<MapArtAnimationAsset>,
     avatar_frames: Vec<AvatarFrameAsset>,
+    shadow_partner_frames: HashMap<AvatarMotion, Vec<ProjectileFrameAsset>>,
     minimap: Option<minimap::MiniMapData>,
     portals: Vec<MapPortalAsset>,
     regular_portal_frames: Vec<SpriteFrameAsset>,
@@ -456,7 +458,7 @@ impl MapBackgroundFrame {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum AvatarMotion {
     Stand,
     Walk,
@@ -992,6 +994,7 @@ struct MapSceneRuntime {
     active_map_art_draw_indices: HashSet<usize>,
     inactive_environment_draw_indices: HashSet<usize>,
     avatar_frames: Vec<AvatarFrameRuntime>,
+    shadow_partner_frames: HashMap<AvatarMotion, Vec<ProjectileFrameRuntime>>,
     avatar_indices: HashSet<usize>,
     active_avatar_frame: Option<usize>,
     local_name_label_draw_index: Option<usize>,
@@ -1017,7 +1020,7 @@ struct MapSceneRuntime {
     drops: HashMap<i32, MapDropRuntime>,
     mobs: HashMap<i32, MapMobRuntime>,
     detached_mob_hit_effects: Vec<DetachedMobHitEffect>,
-    mists: HashMap<i32, openstory_protocol::MapMistSpawn>,
+    mists: HashMap<i32, MapMistRuntime>,
     summons: HashMap<i32, MapSummonRuntime>,
     dragons: HashMap<i32, MapDragonRuntime>,
     pets: HashMap<(i32, u8), MapPetRuntime>,
@@ -1232,6 +1235,57 @@ struct MapProjectileRuntime {
     target_x: f64,
     target_y: f64,
     facing_left: bool,
+    player_art: bool,
+}
+
+struct MapMistRuntime {
+    spawn: openstory_protocol::MapMistSpawn,
+    frames: Vec<ProjectileFrameRuntime>,
+    elapsed: Duration,
+}
+
+fn mist_tiles(mist: &openstory_protocol::MapMistSpawn) -> Vec<(f64, f64, usize)> {
+    let width = i64::from(mist.right) - i64::from(mist.left);
+    let height = i64::from(mist.bottom) - i64::from(mist.top);
+    if width <= 0 || height <= 0 {
+        return Vec::new();
+    }
+    let columns = ((width + 63) / 64).clamp(1, 16) as usize;
+    let rows = ((height + 63) / 64).clamp(1, 8) as usize;
+    let mut tiles = Vec::with_capacity(columns * rows);
+    for row in 0..rows {
+        for column in 0..columns {
+            let x = f64::from(mist.left) + (column as f64 + 0.5) * width as f64 / columns as f64;
+            let y = f64::from(mist.top) + (row as f64 + 0.5) * height as f64 / rows as f64;
+            tiles.push((x, y, row * columns + column));
+        }
+    }
+    tiles
+}
+
+fn mist_frame_index(frames: &[ProjectileFrameRuntime], elapsed: Duration, tile: usize) -> usize {
+    let cycle: u128 = frames
+        .iter()
+        .map(|frame| frame.delay.as_millis().max(1))
+        .sum();
+    if cycle == 0 {
+        return 0;
+    }
+    let mut time = (elapsed.as_millis() + tile as u128 * 137) % cycle;
+    for (index, frame) in frames.iter().enumerate() {
+        let delay = frame.delay.as_millis().max(1);
+        if time < delay {
+            return index;
+        }
+        time -= delay;
+    }
+    0
+}
+
+impl MapProjectileRuntime {
+    fn flip_x(&self) -> bool {
+        self.facing_left != self.player_art
+    }
 }
 
 fn projectile_horizontal_step(dx: f64) -> f64 {
@@ -4720,6 +4774,11 @@ impl MapSceneRuntime {
 
     fn new(scene: MapSceneData, draws: &mut [(usize, SpriteRect)]) -> Self {
         let avatar_frames = avatar_frames_runtime(scene.avatar_frames, draws);
+        let shadow_partner_frames = scene
+            .shadow_partner_frames
+            .into_iter()
+            .map(|(motion, frames)| (motion, projectile_frames_runtime(frames, draws)))
+            .collect();
         let portal_frame_indices = scene
             .regular_portal_frames
             .iter()
@@ -4825,6 +4884,7 @@ impl MapSceneRuntime {
             active_map_art_draw_indices,
             inactive_environment_draw_indices: HashSet::new(),
             avatar_frames,
+            shadow_partner_frames,
             avatar_indices,
             active_avatar_frame,
             local_name_label_draw_index: None,
@@ -5509,10 +5569,17 @@ impl MapSceneRuntime {
                         frames.clone(),
                         source_x,
                         source_y,
-                        source_x + if attack.to_left { -400.0 } else { 400.0 },
+                        source_x
+                            + if attack.to_left { -1.0 } else { 1.0 }
+                                * if attack.skill_id == 2_101_004 {
+                                    300.0
+                                } else {
+                                    400.0
+                                },
                         source_y - 26.0,
                         attack.speed,
                         hit_delays.get(hit_index).copied().unwrap_or_default(),
+                        true,
                     );
                 }
             } else {
@@ -5526,6 +5593,7 @@ impl MapSceneRuntime {
                             target_y,
                             attack.speed,
                             hit_delays.get(hit_index).copied().unwrap_or_default(),
+                            true,
                         );
                     }
                 }
@@ -6518,6 +6586,7 @@ impl MapSceneRuntime {
             target_y,
             attack_speed,
             launch_delay,
+            true,
         );
     }
 
@@ -6530,6 +6599,7 @@ impl MapSceneRuntime {
         target_y: f64,
         attack_speed: i8,
         launch_delay: Duration,
+        player_art: bool,
     ) {
         if frames.is_empty() {
             return;
@@ -6549,6 +6619,7 @@ impl MapSceneRuntime {
             target_x,
             target_y,
             facing_left,
+            player_art,
         });
     }
 
@@ -7143,11 +7214,25 @@ impl MapSceneRuntime {
         let player_position = (self.player.x, self.player.y);
         let footholds = self.footholds.as_ref();
         let mut packets = Vec::new();
+        let mut poison_ticks = Vec::new();
         self.mobs.retain(|object_id, mob| {
             if mob.combat.parent_object_id.is_some() { return true; }
             if mob.combat.self_destructing && mob.combat.pending_attack.is_none() {return false;}
             mob.combat.cooldown = mob.combat.cooldown.saturating_sub(elapsed);
             mob.hp_bar_remaining = mob.hp_bar_remaining.saturating_sub(elapsed);
+            if !mob.dying && let Some(remaining) = mob.combat.poison_tick_remaining.as_mut() {
+                *remaining = remaining.saturating_sub(elapsed);
+                if remaining.is_zero() {
+                    let key = (openstory_protocol::MobStatusMaskGroup::Second, 0x200);
+                    if let Some(&value) = mob.combat.status_values.get(&key) && value > 0 {
+                        poison_ticks.push(openstory_protocol::MobDamage {
+                            object_id: *object_id,
+                            damage: i32::from(value),
+                        });
+                    }
+                    *remaining = Duration::from_secs(1);
+                }
+            }
             mob.hit_effects.retain_mut(|effect| {
                 if effect.status.is_some_and(|status| !mob.statuses.contains(&status)) {
                     return false;
@@ -7322,6 +7407,9 @@ impl MapSceneRuntime {
             }
             true
         });
+        for damage in poison_ticks {
+            self.show_mob_damage_line(damage, false, 0.0);
+        }
         for impact in due_impacts {
             self.apply_mob_attack_impact(
                 impact.object_id,
@@ -7427,8 +7515,26 @@ impl MapSceneRuntime {
         ))
     }
 
-    fn spawn_mist(&mut self, mist: openstory_protocol::MapMistSpawn) {
-        self.mists.insert(mist.object_id, mist);
+    fn spawn_mist(
+        &mut self,
+        mist: openstory_protocol::MapMistSpawn,
+        frames: Vec<ProjectileFrameRuntime>,
+    ) {
+        self.mists.insert(
+            mist.object_id,
+            MapMistRuntime {
+                spawn: mist,
+                frames,
+                elapsed: Duration::ZERO,
+            },
+        );
+    }
+
+    fn advance_mists(&mut self, updates: u8) {
+        let elapsed = Duration::from_millis(8 * u64::from(updates));
+        for mist in self.mists.values_mut() {
+            mist.elapsed = mist.elapsed.saturating_add(elapsed);
+        }
     }
 
     fn remove_mist(&mut self, object_id: i32) {
@@ -7707,6 +7813,9 @@ impl MapSceneRuntime {
         for entry in update.entries {
             mob.statuses.insert((entry.group, entry.flag));
             mob.combat.status_values.insert((entry.group, entry.flag), entry.value);
+            if entry.group == openstory_protocol::MobStatusMaskGroup::Second && entry.flag == 0x200 {
+                mob.combat.poison_tick_remaining = Some(Duration::from_secs(1));
+            }
         }
         if mob.is_immobilized() {
             mob.combat.pending_attack = None;
@@ -7732,6 +7841,9 @@ impl MapSceneRuntime {
                 let flag = 1_u32 << mask.trailing_zeros();
                 mob.statuses.remove(&(group, flag));
                 mob.combat.status_values.remove(&(group, flag));
+                if group == openstory_protocol::MobStatusMaskGroup::Second && flag == 0x200 {
+                    mob.combat.poison_tick_remaining = None;
+                }
                 mask &= !flag;
             }
         }
@@ -7783,6 +7895,7 @@ impl MapSceneRuntime {
         if spawn.is_new_spawn {
             mob.statuses.clear();
             mob.combat.status_values.clear();
+            mob.combat.poison_tick_remaining = None;
             mob.combat.pending_attack = None;
             mob.combat.cooldown=Duration::ZERO;
             mob.combat.current_mp=None;
@@ -7798,6 +7911,9 @@ impl MapSceneRuntime {
         for status in &spawn.statuses {
             mob.statuses.insert((status.group, status.flag));
             mob.combat.status_values.insert((status.group, status.flag), status.value);
+            if status.group == openstory_protocol::MobStatusMaskGroup::Second && status.flag == 0x200 {
+                mob.combat.poison_tick_remaining = Some(Duration::from_secs(1));
+            }
         }
         if mob.control_mode <= 0 {
             mob.x = f64::from(spawn.x);

@@ -45,6 +45,85 @@ fn render_forest_background_preview() {
 }
 
 #[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews Perion edge screenshots"]
+fn render_perion_background_edges() {
+    render_map_background_edges(102_000_000, "perion");
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews background edge screenshots"]
+fn render_background_audit_edges() {
+    for (id, name) in [
+        (801_000_000, "showa"),
+        (211_041_100, "snowy"),
+        (980_031_000, "toy-dungeon"),
+    ] {
+        render_map_background_edges(id, name);
+    }
+}
+
+fn render_map_background_edges(map_id: i32, name: &str) {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let font = load_system_font().unwrap();
+    for (edge, right) in [("left", false), ("right", true)] {
+        let mut assets = load_map_scene(&archive, None, map_id, 0, None, &font, 1024.0).unwrap();
+        let mut draws = assets
+            .sprites
+            .iter()
+            .enumerate()
+            .map(|(i, sprite)| (i, sprite.rect))
+            .collect::<Vec<_>>();
+        let mut scene = MapSceneRuntime::new(assets.map_scene.take().unwrap(), &mut draws);
+        let bounds = scene.camera_bounds.unwrap();
+        let target_x = if right { bounds.right } else { bounds.left };
+        let target = bounds.offset_for(f64::from(target_x), scene.player.y, 1024.0);
+        let dx = target.0 - scene.camera_offset.0;
+        let dy = target.1 - scene.camera_offset.1;
+        scene.advance_background_positions(dx, dy, 0, &mut draws);
+        for &index in &scene.world_draw_indices {
+            draws[index].1.x += dx;
+            draws[index].1.y += dy;
+        }
+        let paths: &[&str] = match map_id {
+            102_000_000 => &["Back/dryRock.img/back/1:"],
+            801_000_000 => &["Back/shouwa_jp.img/back/0:", "Back/shouwa_jp.img/back/1:"],
+            211_041_100 => &[
+                "Back/snowyLightrock2.img/back/28:",
+                "Back/snowyLightrock2.img/back/33:",
+            ],
+            980_031_000 => &[
+                "Back/toyCastleDungeon.img/back/0:",
+                "Back/toyCastleDungeon.img/back/1:",
+            ],
+            _ => &[],
+        };
+        for path in paths {
+            let background = scene
+                .map_backgrounds
+                .iter()
+                .find(|background| {
+                    assets.sprites[background.sprites.start]
+                        .texture_key
+                        .starts_with(path)
+                })
+                .unwrap();
+            let tiles = &draws[background.frames[0].sprites.clone()];
+            assert!(tiles[0].1.x <= 0.0, "{path}");
+            assert!(
+                tiles.last().unwrap().1.x + tiles.last().unwrap().1.width >= 1024.0,
+                "{path}"
+            );
+        }
+        let sprites = map_preview_sprites(assets.sprites, draws, &scene)
+            .into_iter()
+            .map(|(_, sprite)| sprite)
+            .collect::<Vec<_>>();
+        write_map_preview(&sprites, 1024, &format!("{name}-background-{edge}.png"));
+    }
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews widescreen background screenshot"]
 fn render_orbis_background_preview() {
     render_moving_background_preview(200_000_000, 1365, "orbis-background-widescreen.png");

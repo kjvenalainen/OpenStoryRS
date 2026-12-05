@@ -334,6 +334,7 @@ pub(super) fn run(
                 | "panel-npc-chat-multiline-options"
                 | "panel-npc-chat-quiz"
                 | "panel-npc-chat-feedback"
+                | "panel-npc-chat-linked-text"
                 | "panel-npc-chat-navigation"
                 | "panel-npc-chat-text-input"
                 | "panel-npc-chat-number-input"
@@ -375,6 +376,16 @@ pub(super) fn run(
                         quest_dialogue_pages(quests, "Say.img/1036/1")[2].clone()),
                     "panel-npc-chat-feedback" => (12101, 0, None,
                         nx_string_value(quests, "Say.img/1009/1/stop/0/1").unwrap()),
+                    "panel-npc-chat-linked-text" => (2004, 0, None,
+                        r##"-
+#L0# @help - Show available commands.#l
+#L1# @commands - Show available commands.#l
+#L2# @droplimit - Check drop limit of current map.#l
+#L3# @time - Show current server time.#l
+#L4# @town - List visited towns or teleport to one by name or map ID.#l
+#L5# @towns - List visited towns or teleport to one by name or map ID.#l
+#L6# @credits - Show credits. These people made the server possible.#l
+#L7#"##.to_owned()),
                     "panel-npc-chat-player-name" => (2_012_006, 0, Some((false, true)),
                         "Ok #h #, I will send you to the platform for #bStation Tunnel <To Ariant>#k.".to_owned()),
                     "panel-npc-chat-icarus" => (1_052_106, 0, None,
@@ -411,9 +422,12 @@ pub(super) fn run(
                 let (plain, selections) = if message_type == 4 {
                     parse_npc_selections(&text)
                 } else if message_type == 7 {
-                    (text, npc_style_selections(styles, strings))
+                    (
+                        strip_npc_selection_markup(&text),
+                        npc_style_selections(styles, strings),
+                    )
                 } else {
-                    (text, Vec::new())
+                    (strip_npc_selection_markup(&text), Vec::new())
                 };
                 let npc_id = if *name == "panel-npc-chat-number-input" {
                     fixture_named_id(strings, "Npc.img", "Mr. Thunder", 2004)
@@ -449,7 +463,14 @@ pub(super) fn run(
                     },
                 );
                 if message_type == 7 {
-                    render_npc_style_preview(&mut pixels, &mut buttons, legacy_ui, characters, Some(&fixture_look()), styles.first().copied());
+                    render_npc_style_preview(
+                        &mut pixels,
+                        &mut buttons,
+                        legacy_ui,
+                        characters,
+                        Some(&fixture_look()),
+                        styles.first().copied(),
+                    );
                 }
                 (pixels, (panel.x, panel.y, panel.width, panel.height))
             } else {
@@ -1265,7 +1286,6 @@ pub(super) fn run(
                     bounds.extend([
                         ui_foundation::QUEST_DETAIL_CLOSE_BUTTON,
                         ui_foundation::QUEST_HELPER_BUTTON,
-                        ui_foundation::QUEST_TELEPORT_BUTTON,
                     ]);
                     if *name == "panel-quests" {
                         bounds.push(ui_foundation::QUEST_FORFEIT_BUTTON);
@@ -2347,6 +2367,7 @@ fn build_scene(
             Ok(scene)
         }
         "panel-keyboard-settings"
+        | "panel-keyboard-settings-skill-tooltip"
         | "panel-keyboard-settings-empty"
         | "panel-keyboard-settings-capture"
         | "panel-keyboard-settings-scroll"
@@ -5239,6 +5260,7 @@ fn build_native_window_scene(
     // share the same anchor; their NX origins provide the authored offsets.
     let layers: &[(&str, f32, f32)] = match name {
         "panel-keyboard-settings"
+        | "panel-keyboard-settings-skill-tooltip"
         | "panel-keyboard-settings-empty"
         | "panel-keyboard-settings-capture"
         | "panel-keyboard-settings-scroll"
@@ -6115,10 +6137,14 @@ fn build_native_window_scene(
 
     if name.starts_with("panel-keyboard-settings") {
         let mut fixture = keyboard_preview_fixture(name);
-        if name == "panel-keyboard-settings" {
+        if name == "panel-keyboard-settings" || name == "panel-keyboard-settings-skill-tooltip" {
             fixture.bindings[20] = openstory_protocol::KeyBinding {
                 kind: 1,
-                action: 4_101_004,
+                action: if name.ends_with("-skill-tooltip") {
+                    1_001_004
+                } else {
+                    4_101_004
+                },
             };
         }
         let pixels = render_key_config_panel(
@@ -6155,6 +6181,45 @@ fn build_native_window_scene(
             texture_height: KEY_CONFIG_PANEL_HEIGHT,
             pixels: Arc::from(pixels),
         });
+        if name.ends_with("-skill-tooltip") {
+            let key = keyboard_settings::key_rect(20).unwrap();
+            let local = Point {
+                x: key.x + 16.0,
+                y: key.y + 16.0,
+            };
+            let skill_id = keyboard_settings::skill_at(
+                local.x,
+                local.y,
+                fixture.first_row,
+                &fixture.actions,
+                &fixture.bindings,
+                false,
+            )
+            .unwrap();
+            let skill = preview_skill_entry();
+            assert_eq!(skill_id, skill.id);
+            let cursor = Point {
+                x: KEY_CONFIG_PANEL_X + local.x,
+                y: KEY_CONFIG_PANEL_Y + local.y,
+            };
+            let (height, pixels) =
+                skill_tooltip::render(font, &skill, skill_archive, string_archive);
+            let position = skill_tooltip::position(cursor, height, CANVAS_WIDTH as f32);
+            sprites.push(DecodedSprite {
+                texture_key: "skill-tooltip:keyboard-preview".to_owned(),
+                rect: SpriteRect {
+                    x: position.x,
+                    y: position.y,
+                    width: skill_tooltip::WIDTH as f32,
+                    height: height as f32,
+                    blend_mode: BlendMode::Alpha,
+                },
+                depth_order: 0,
+                texture_width: skill_tooltip::WIDTH,
+                texture_height: height,
+                pixels: Arc::from(pixels),
+            });
+        }
     }
 
     if name.starts_with("panel-skill-macros") {
@@ -6519,6 +6584,7 @@ fn preview_skill_entry() -> SkillUiEntry {
         mp_cost: 8,
         hp_cost: 0,
         bullet_cost: 0,
+        item_requirement: None,
         requirements: Vec::new(),
     }
 }
@@ -6712,6 +6778,7 @@ fn geometry_report(name: &str, scene: &LoginSceneAssets, width: u32, height: u32
             name,
             "panel-game-menu"
                 | "panel-keyboard-settings"
+                | "panel-keyboard-settings-skill-tooltip"
                 | "panel-keyboard-settings-empty"
                 | "panel-keyboard-settings-capture"
                 | "panel-keyboard-settings-scroll"
@@ -7155,6 +7222,94 @@ fn cash_weapon_climbing_frames_preview() {
         &compose_scene(&sprites, 600, 600),
     )
     .unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews expression screenshot"]
+fn facial_expression_avatar_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").expect("set OPENSTORY_DATA_DIR");
+    let archive = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+    let mut cache = MapArtCache::default();
+    let mut sprites = Vec::new();
+    let (_, face_index, face_offset) = append_character_avatar(
+        &mut sprites,
+        &archive,
+        &fixture_look(),
+        "stand1",
+        0,
+        100.0,
+        100.0,
+        &mut cache,
+    )
+    .unwrap();
+    let face_index = face_index.expect("avatar must identify its face after sorting");
+    assert_eq!(face_expression_index(100), Some(2));
+    assert_eq!(face_expression_index(101), Some(3));
+    let face = archive
+        .root()
+        .resolve("Face/00020000.img/smile/0/face")
+        .unwrap()
+        .unwrap();
+    let brow = vector_path(&face, "map/brow").unwrap();
+    let mut expression = Vec::new();
+    append_map_art_sprite(
+        &mut expression,
+        &face,
+        "expression-preview",
+        100.0 + face_offset.0 - brow.0,
+        100.0 + face_offset.1 - brow.1,
+        255,
+        false,
+        &mut cache,
+    )
+    .unwrap();
+    sprites[face_index] = expression.pop().unwrap();
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
+    fs::create_dir_all(&output).unwrap();
+    write_png(
+        &output.join("facial-expression-avatar.png"),
+        200,
+        150,
+        &compose_scene(&sprites, 200, 150),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn face_accessories_render_on_avatar() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").expect("set OPENSTORY_DATA_DIR");
+    let archive = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+    let mut cache = MapArtCache::default();
+    for item_id in [1_012_000, 1_012_001] {
+        let mut look = fixture_look();
+        look.equips.push((2, item_id));
+        let mut sprites = Vec::new();
+        let (_, _, face_offset) = append_character_avatar(
+            &mut sprites,
+            &archive,
+            &look,
+            "stand1",
+            0,
+            100.0,
+            100.0,
+            &mut cache,
+        )
+        .unwrap();
+        let path = format!("Accessory/0{item_id}.img/default/default");
+        let part = archive.root().resolve(&path).unwrap().unwrap();
+        let bitmap = part.bitmap().unwrap().unwrap();
+        let key = map_bitmap_texture_key(&path, bitmap.cache_key(), 255, false);
+        let sprite = sprites
+            .iter()
+            .find(|sprite| sprite.texture_key == key)
+            .unwrap();
+        let brow = vector_path(&part, "map/brow").unwrap();
+        let origin = vector_path(&part, "origin").unwrap();
+        assert_eq!(sprite.rect.x, 100.0 + face_offset.0 - brow.0 - origin.0);
+        assert_eq!(sprite.rect.y, 100.0 + face_offset.1 - brow.1 - origin.1);
+        assert_eq!(sprite.depth_order, 20);
+    }
 }
 
 #[test]

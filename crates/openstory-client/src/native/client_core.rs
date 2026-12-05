@@ -930,6 +930,7 @@ impl ClientApp {
         scene.advance_drops(frame.updates, local_character_id);
         scene.advance_reactors(frame.updates);
         scene.advance_projectiles(frame.updates);
+        scene.advance_mists(frame.updates);
         scene.advance_summons(frame.updates);
         scene.advance_dragons(frame.updates);
         let player_level = self
@@ -1549,9 +1550,7 @@ impl ClientApp {
                     * u64::from(frame.updates),
             ),
             AvatarMotion::Attack(_) => Duration::from_secs_f64(
-                0.008
-                    * f64::from(frame.updates)
-                    * scene.attack_animation_rate,
+                0.008 * f64::from(frame.updates) * scene.attack_animation_rate,
             ),
             _ => Duration::from_millis(8 * u64::from(frame.updates)),
         };
@@ -1673,6 +1672,7 @@ impl ClientApp {
 
     pub(super) fn try_local_attack(&mut self, skill: Option<&SkillUiEntry>) {
         let skill_id = skill.map_or(0, |skill| skill.id);
+        let status_only_skill = skill.is_some_and(|skill| skill.fixed_damage == Some(0));
         if self
             .map_scene
             .as_ref()
@@ -1723,15 +1723,24 @@ impl ClientApp {
                 return;
             }
         };
-        attack_stats.attack_type = player_skill_attack_type(
-            attack_stats.attack_type,
-            attack_stats.weapon_type,
-            skill.map(|skill| skill.magic_damage),
-        );
-        if skill.is_some() && attack_stats.attack_type == openstory_protocol::AttackType::Magic
+        let ranged_weapon = matches!(attack_stats.weapon_type, 145 | 146 | 147 | 149);
+        attack_stats.attack_type = if skill.is_some_and(|skill| skill.bullet_cost == 0)
+            && ranged_weapon
+        {
+            openstory_protocol::AttackType::Ranged
+        } else {
+            player_skill_attack_type(
+                attack_stats.attack_type,
+                attack_stats.weapon_type,
+                skill.map(|skill| skill.magic_damage),
+            )
+        };
+        if skill.is_some()
+            && attack_stats.attack_type == openstory_protocol::AttackType::Magic
             && skill_id != 2_111_002
         {
-            attack_stats.speed = attack_speed_with_booster(attack_stats.speed, &self.active_buffs, true, now);
+            attack_stats.speed =
+                attack_speed_with_booster(attack_stats.speed, &self.active_buffs, true, now);
         }
         if let Some(skill) = skill {
             apply_special_skill_damage_range(&mut attack_stats, skill.id);
@@ -1749,10 +1758,34 @@ impl ClientApp {
                 .and_then(|node| string_property(&node, "elemAttr"))
                 .and_then(|value| value.bytes().next());
             attack_stats.fixed_damage = skill.fixed_damage;
-            if skill.magic_damage && skill.fixed_damage.is_none() {
-                if let Some(level) =
-                    learned_skill_level(&self.skill_archive, &self.skills, skill.id)
-                {
+            let current_level_stats = learned_skill_level(
+                &self.skill_archive,
+                &self.skills,
+                skill.id,
+            );
+            let money_attack_stats = current_level_stats.as_ref().filter(|level| {
+                integer_property(level, "moneyCon").is_some_and(|cost| cost > 0)
+                    && level.child("hit").ok().flatten().is_some()
+            });
+            if let Some(level) = money_attack_stats {
+                let meso_damage = integer_property(&level, "moneyCon")
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .clamp(0, i64::from(i32::MAX)) as i32;
+                attack_stats.fixed_damage = Some(meso_damage);
+                attack_stats.critical = integer_property(&level, "prop")
+                    .unwrap_or(0)
+                    .clamp(0, 100) as f64
+                    / 100.0;
+                let critical_bonus = integer_property(&level, "x")
+                    .unwrap_or(0)
+                    .max(0) as f64
+                    / 100.0;
+                // Fixed-damage coin attacks use the WZ value as their
+                // critical multiplier, read from the learned level on cast.
+                attack_stats.skill_damage_multiplier = 1.0 + critical_bonus;
+            } else if skill.magic_damage && attack_stats.fixed_damage.is_none() {
+                if let Some(level) = current_level_stats {
                     let power = integer_property(&level, "mad").unwrap_or(0);
                     let mastery = integer_property(&level, "mastery").unwrap_or(0);
                     if power > 0 {
@@ -1765,7 +1798,7 @@ impl ClientApp {
                             );
                     }
                 }
-            } else if skill.fixed_damage.is_none() {
+            } else if attack_stats.fixed_damage.is_none() {
                 attack_stats.skill_damage_multiplier = skill.damage_multiplier;
             }
         }
@@ -1779,13 +1812,23 @@ impl ClientApp {
             attack_stats.minimum_damage /= 10.0;
             attack_stats.maximum_damage /= 10.0;
         }
-        let hit_count = skill.map_or(1, |skill| {
+        let base_hit_count = skill.map_or(1, |skill| {
             if attack_stats.attack_type == openstory_protocol::AttackType::Ranged {
                 skill.bullet_count
             } else {
                 skill.attack_count
             }
         });
+        let shadow_partner_active = attack_stats.attack_type
+            != openstory_protocol::AttackType::Magic
+            && self.active_buffs.values().any(|buff| {
+                is_shadow_partner_skill(buff.skill_id) && buff.is_active_at(Instant::now())
+            });
+        let hit_count = if shadow_partner_active {
+            base_hit_count.saturating_mul(2).min(15)
+        } else {
+            base_hit_count
+        };
         let target_count = skill.map_or(1, |skill| usize::from(skill.mob_count));
         let horizontal_range_multiplier =
             skill.map_or(1.0, |skill| skill.horizontal_range_multiplier);
@@ -1889,12 +1932,25 @@ impl ClientApp {
             return;
         };
         let visual_stance = character_skill_visual_stance(
-            &self.skill_archive, &character.look, skill_id, skill_level,
-        ).filter(|visual| scene.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual)))
-            .unwrap_or(stance);
+            &self.skill_archive,
+            &character.look,
+            skill_id,
+            skill_level,
+        )
+        .filter(|visual| {
+            scene
+                .avatar_frames
+                .iter()
+                .any(|frame| frame.motion == AvatarMotion::Attack(*visual))
+        })
+        .unwrap_or(stance);
         let default_rate = (1.7 - f64::from(attack_stats.speed) / 10.0).clamp(0.2, 3.0);
-        let animation_rate = standard_spell_duration(skill_id, attack_stats.speed)
-            .map_or(default_rate, |duration| action_animation_rate(&scene.avatar_frames, visual_stance, duration, default_rate));
+        let animation_rate = standard_spell_duration(skill_id, attack_stats.speed).map_or(
+            default_rate,
+            |duration| {
+                action_animation_rate(&scene.avatar_frames, visual_stance, duration, default_rate)
+            },
+        );
         let skill_effect_speed_factor = animation_rate as f32;
         let attack_range = skill
             .and_then(|skill| skill.attack_range)
@@ -1934,24 +1990,26 @@ impl ClientApp {
             Some(animation_rate),
             usize::from(hit_count.clamp(1, 15)),
         );
+        let target_reach = stepped_target_reach(
+            attack_stats.attack_type,
+            attack_stats.weapon_type,
+            skill_id,
+            target_count,
+            skill.is_some_and(|skill| skill.attack_range.is_some()),
+            horizontal_range_multiplier,
+            horizontal_range_bonus,
+        );
         let target_positions = scene.nearest_attack_targets(
             target_count,
             attack_range,
             horizontal_range_multiplier,
             horizontal_range_bonus,
-            stepped_target_reach(
-                attack_stats.attack_type,
-                attack_stats.weapon_type,
-                skill_id,
-                target_count,
-                skill.is_some_and(|skill| skill.attack_range.is_some()),
-                horizontal_range_multiplier,
-                horizontal_range_bonus,
-            ),
+            target_reach,
         );
         let shows_projectile = projectile_frames
             .as_ref()
             .is_some_and(|frames| !frames.is_empty())
+            && !skill.is_some_and(|skill| skill.fixed_damage == Some(0))
             && (attack_stats.attack_type == openstory_protocol::AttackType::Ranged || skill_id > 0);
         let mut mob_hit_sound_events = Vec::new();
         let mut skill_hit_sound_events = Vec::new();
@@ -2003,9 +2061,13 @@ impl ClientApp {
                     Duration::ZERO
                 };
                 let mut stack_offset = 0.0;
-                let damage_lines: Vec<i32> = (0..hit_count.clamp(1, 15))
-                    .map(|hit_index| {
-                        let (damage, critical) = basic_attack_damage(scene, attack_stats, mob);
+                let mut damage_lines = Vec::with_capacity(usize::from(hit_count.clamp(1, 15)));
+                for hit_index in 0..base_hit_count.clamp(1, 15) {
+                    if damage_lines.len() >= usize::from(hit_count) {
+                        break;
+                    }
+                    let (damage, critical) = basic_attack_damage(scene, attack_stats, mob);
+                    if !status_only_skill {
                         impacts.push((
                             openstory_protocol::MobDamage { object_id, damage },
                             critical,
@@ -2013,10 +2075,25 @@ impl ClientApp {
                             skill_hit_delays[usize::from(hit_index)]
                                 .saturating_add(projectile_travel),
                         ));
+                    }
+                    stack_offset += if critical { 36.0 } else { 30.0 };
+                    damage_lines.push(damage);
+                    if shadow_partner_active && damage_lines.len() < usize::from(hit_count) {
+                        let partner_damage = damage.saturating_mul(50) / 100;
+                        impacts.push((
+                            openstory_protocol::MobDamage {
+                                object_id,
+                                damage: partner_damage,
+                            },
+                            critical,
+                            stack_offset,
+                            skill_hit_delays[usize::from(hit_index)]
+                                .saturating_add(projectile_travel),
+                        ));
                         stack_offset += if critical { 36.0 } else { 30.0 };
-                        damage
-                    })
-                    .collect();
+                        damage_lines.push(partner_damage);
+                    }
+                }
                 if damage_lines.iter().any(|damage| *damage > 0) {
                     scene.mark_mob_attacked(object_id);
                 }
@@ -2076,12 +2153,14 @@ impl ClientApp {
                 (rounded_i16(scene.player.x), rounded_i16(scene.player.y)),
             );
         }
-        if let Some(frames) = projectile_frames {
+        if !status_only_skill && let Some(frames) = projectile_frames {
             if attack_stats.attack_type == openstory_protocol::AttackType::Ranged || skill_id > 0 {
                 if projectile_targets.is_empty() {
                     let (target_x, target_y) = reactor_target_position.unwrap_or_else(|| {
                         (
-                            scene.player.x + if scene.facing_right { 400.0 } else { -400.0 },
+                            scene.player.x
+                                + if scene.facing_right { 1.0 } else { -1.0 }
+                                    * target_reach.unwrap_or(400.0),
                             scene.player.y - 26.0,
                         )
                     });
@@ -2093,6 +2172,27 @@ impl ClientApp {
                             attack_stats.speed,
                             skill_hit_delays[usize::from(hit_index)],
                         );
+                    }
+                } else if attack_stats.attack_type == openstory_protocol::AttackType::Ranged
+                    && target_count > 1
+                {
+                    let target = projectile_targets.iter().copied().max_by(|left, right| {
+                        if scene.facing_right {
+                            left.0.total_cmp(&right.0)
+                        } else {
+                            right.0.total_cmp(&left.0)
+                        }
+                    });
+                    if let Some((target_x, target_y)) = target {
+                        for hit_index in 0..hit_count.clamp(1, 15) {
+                            scene.launch_projectile(
+                                frames.clone(),
+                                target_x,
+                                target_y,
+                                attack_stats.speed,
+                                skill_hit_delays[usize::from(hit_index)],
+                            );
+                        }
                     }
                 } else {
                     for (target_x, target_y) in projectile_targets {
@@ -3764,7 +3864,7 @@ impl ClientApp {
                 _ => {}
             },
             6 if pressed && !repeat => {
-                self.send_face_expression(binding.action.saturating_sub(99));
+                self.send_face_expression(binding.action);
             }
             _ => {}
         }
@@ -4230,6 +4330,9 @@ impl ClientApp {
         } = scene;
         let mut map_scene = map_scene.map(|scene| MapSceneRuntime::new(scene, &mut draws));
         if let Some(scene) = map_scene.as_mut() {
+            if let Some(previous) = self.map_scene.as_ref() {
+                scene.set_facing(previous.facing_right, &mut draws);
+            }
             scene.minimap_presentation = self.minimap_presentation;
             scene.local_name_label_draw_index = local_name_label_index;
             scene.local_name_label =
