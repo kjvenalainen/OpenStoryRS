@@ -666,6 +666,11 @@ impl ClientApp {
         if skill.level <= 0 || skill.passive {
             return;
         }
+        if !is_teleport_skill(skill.id) && skill.id != 4_111_006
+            && self.map_scene.as_ref().is_some_and(|scene| scene.attack_stance.is_some())
+        {
+            return;
+        }
         if teleport_cast_blocked(skill.id, self.map_scene.as_ref()) {
             return;
         }
@@ -877,13 +882,17 @@ impl ClientApp {
             })
             .flatten();
         let visual = character_skill_visual_stance(&self.skill_archive, &look, skill_id, skill_level);
+        let spell_speed = attack_speed_with_booster(6, &self.active_buffs, true, Instant::now());
         if let Some(scene) = self.map_scene.as_mut() {
             let visual = visual.filter(|value| scene.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*value)));
+            let mut effect_rate = 1.1;
             if let Some(stance) = visual.or(stance) {
-                scene.attack_animation_speed = 6;
+                let duration = if skill_id == SKILL_HEAL { Some(Duration::from_millis(600)) } else { standard_spell_duration(skill_id, spell_speed) };
+                scene.attack_animation_rate = duration.map_or(1.1, |duration| action_animation_rate(&scene.avatar_frames, stance, duration, 1.1));
+                effect_rate = scene.attack_animation_rate as f32;
                 scene.start_attack(stance, &mut self.sprite_draws);
             }
-            scene.show_character_skill_effect(None, animations, 1.1);
+            scene.show_character_skill_effect(None, animations, effect_rate);
         }
     }
 

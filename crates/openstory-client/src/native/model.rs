@@ -304,7 +304,7 @@ impl MapCameraBounds {
         let width = view_width;
         let height = GAMEPLAY_VIEW_HEIGHT;
         if self.right - self.left < width {
-            x = -self.left;
+            x = (width - (self.right - self.left)) * 0.5 - self.left;
         } else {
             x = x.clamp(width - self.right, -self.left);
         }
@@ -314,6 +314,40 @@ impl MapCameraBounds {
             y = y.clamp(height - self.bottom, -self.top);
         }
         (x, y)
+    }
+}
+
+#[cfg(test)]
+mod map_camera_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn narrow_maps_are_centered_independently_of_player_position() {
+        let bounds = MapCameraBounds {
+            left: -300.0,
+            right: 500.0,
+            top: -1000.0,
+            bottom: 1000.0,
+        };
+        for view_width in [1024.0, 1365.0] {
+            for player_x in [-300.0, 0.0, 500.0] {
+                let (x, _) = bounds.offset_for(player_x, 0.0, view_width);
+                assert_eq!(bounds.left + x, view_width - (bounds.right + x));
+            }
+        }
+    }
+
+    #[test]
+    fn wide_maps_follow_player_and_clamp_to_edges() {
+        let bounds = MapCameraBounds {
+            left: -1000.0,
+            right: 1000.0,
+            top: -1000.0,
+            bottom: 1000.0,
+        };
+        assert_eq!(bounds.offset_for(0.0, 0.0, 1024.0).0, 512.0);
+        assert_eq!(bounds.offset_for(-1000.0, 0.0, 1024.0).0, 1000.0);
+        assert_eq!(bounds.offset_for(1000.0, 0.0, 1024.0).0, 24.0);
     }
 }
 
@@ -966,7 +1000,7 @@ struct MapSceneRuntime {
     local_mount: Option<MountLookRuntime>,
     desired_avatar_motion: AvatarMotion,
     attack_stance: Option<u8>,
-    attack_animation_speed: i8,
+    attack_animation_rate: f64,
     attack_count: u32,
     attack_random_state: u32,
     avatar_elapsed: Duration,
@@ -982,6 +1016,7 @@ struct MapSceneRuntime {
     scriptable_npc_ids: HashSet<i32>,
     drops: HashMap<i32, MapDropRuntime>,
     mobs: HashMap<i32, MapMobRuntime>,
+    detached_mob_hit_effects: Vec<DetachedMobHitEffect>,
     mists: HashMap<i32, openstory_protocol::MapMistSpawn>,
     summons: HashMap<i32, MapSummonRuntime>,
     dragons: HashMap<i32, MapDragonRuntime>,
@@ -1131,6 +1166,42 @@ struct MapMobHitEffect {
     elapsed: Duration,
     status: Option<(openstory_protocol::MobStatusMaskGroup, u32)>,
     remaining: Duration,
+}
+
+struct DetachedMobHitEffect {
+    x: f64,
+    y: f64,
+    foothold_id: u16,
+    object_id: i32,
+    effect: MapMobHitEffect,
+}
+
+fn advance_mob_hit_effect(effect: &mut MapMobHitEffect, elapsed: Duration) -> bool {
+    let active_elapsed = elapsed.saturating_sub(effect.remaining);
+    effect.remaining = effect.remaining.saturating_sub(elapsed);
+    if !effect.remaining.is_zero() {
+        return true;
+    }
+    effect.elapsed = effect.elapsed.saturating_add(active_elapsed);
+    loop {
+        let Some(frame) = effect.frames.get(effect.frame_index) else {
+            return false;
+        };
+        let delay = frame.delay.max(Duration::from_millis(1));
+        if effect.elapsed < delay {
+            return true;
+        }
+        effect.elapsed -= delay;
+        if effect.frame_index + 1 >= effect.frames.len() {
+            if effect.status.is_some() {
+                effect.frame_index = 0;
+            } else {
+                return false;
+            }
+        } else {
+            effect.frame_index += 1;
+        }
+    }
 }
 
 struct PendingMobAttackImpact {
@@ -4585,6 +4656,7 @@ struct RemotePlayerState {
     hidden: bool,
     mount: Option<MountLookRuntime>,
     attack_speed: i8,
+    attack_animation_rate: f64,
     attack_stance: Option<u8>,
     speech_bubble_remaining: Option<Duration>,
     chalkboard: Option<String>,
@@ -4760,7 +4832,7 @@ impl MapSceneRuntime {
             local_mount: None,
             desired_avatar_motion: AvatarMotion::Stand,
             attack_stance: None,
-            attack_animation_speed: 6,
+            attack_animation_rate: 1.1,
             attack_count: 0,
             attack_random_state: ((scene.spawn.0 as i64 as u32).rotate_left(13)
                 ^ scene.spawn.1 as i64 as u32
@@ -4779,6 +4851,7 @@ impl MapSceneRuntime {
             scriptable_npc_ids: HashSet::new(),
             drops: HashMap::new(),
             mobs: HashMap::new(),
+            detached_mob_hit_effects: Vec::new(),
             mists: HashMap::new(),
             summons: HashMap::new(),
             dragons: HashMap::new(),
@@ -5403,6 +5476,9 @@ impl MapSceneRuntime {
             player.facing_left = attack.to_left;
             player.attack_speed = attack.speed;
             let stance = visual_stance.filter(|visual| player.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual))).unwrap_or(attack.stance);
+            let default_rate = projectile_speed_scale(attack.speed);
+            player.attack_animation_rate = standard_spell_duration(attack.skill_id, attack.speed)
+                .map_or(default_rate, |duration| action_animation_rate(&player.avatar_frames, stance, duration, default_rate));
             player.attack_stance = Some(stance);
             player.desired_avatar_motion = AvatarMotion::Attack(stance);
             player.active_avatar_frame =
@@ -5621,13 +5697,8 @@ impl MapSceneRuntime {
                 player.avatar_elapsed = Duration::ZERO;
                 continue;
             }
-            let speed_factor = if player.attack_stance.is_some() {
-                (1.7 - f32::from(player.attack_speed) / 10.0).clamp(0.2, 3.0)
-            } else {
-                1.0
-            };
             let stance_elapsed = if player.attack_stance.is_some() {
-                Duration::from_millis(u64::from((8.0 * speed_factor) as u8) * u64::from(updates))
+                Duration::from_secs_f64(0.008 * player.attack_animation_rate * f64::from(updates))
             } else {
                 match desired {
                     AvatarMotion::Walk => horizontal_animation_elapsed,
@@ -7032,6 +7103,8 @@ impl MapSceneRuntime {
     fn advance_mobs(&mut self, updates: u8) -> Vec<Vec<u8>> {
         self.screen_shake.advance(updates);
         let elapsed = Duration::from_millis(8 * u64::from(updates));
+        self.detached_mob_hit_effects
+            .retain_mut(|effect| advance_mob_hit_effect(&mut effect.effect, elapsed));
         self.damage_numbers.retain_mut(|number| {
             number.elapsed = number.elapsed.saturating_add(elapsed);
             number.elapsed < number.lifetime
@@ -7078,32 +7151,7 @@ impl MapSceneRuntime {
                 if effect.status.is_some_and(|status| !mob.statuses.contains(&status)) {
                     return false;
                 }
-                let active_elapsed = elapsed.saturating_sub(effect.remaining);
-                effect.remaining = effect.remaining.saturating_sub(elapsed);
-                if !effect.remaining.is_zero() {
-                    return true;
-                }
-                effect.elapsed = effect.elapsed.saturating_add(active_elapsed);
-                loop {
-                    let Some(frame) = effect.frames.get(effect.frame_index) else {
-                        return false;
-                    };
-                    let delay = frame.delay.max(Duration::from_millis(1));
-                    if effect.elapsed < delay {
-                        break;
-                    }
-                    effect.elapsed -= delay;
-                    if effect.frame_index + 1 >= effect.frames.len() {
-                        if effect.status.is_some() {
-                            effect.frame_index = 0;
-                        } else {
-                            return false;
-                        }
-                    } else {
-                        effect.frame_index += 1;
-                    }
-                }
-                true
+                advance_mob_hit_effect(effect, elapsed)
             });
             if let Some(remaining) = mob.fade_remaining.as_mut() {
                 *remaining = remaining.saturating_sub(elapsed);
@@ -7823,6 +7871,20 @@ impl MapSceneRuntime {
     }
 
     fn apply_mob_kill_animation(&mut self, object_id: i32, animation: i8) {
+        if let Some(mob) = self.mobs.get_mut(&object_id) {
+            self.detached_mob_hit_effects.extend(
+                mob.hit_effects
+                    .drain(..)
+                    .filter(|effect| effect.status.is_none())
+                    .map(|effect| DetachedMobHitEffect {
+                        x: mob.x,
+                        y: mob.y,
+                        foothold_id: mob.body.foothold_id,
+                        object_id,
+                        effect,
+                    }),
+            );
+        }
         if animation == 0 {
             self.mobs.remove(&object_id);
             return;
@@ -7832,7 +7894,6 @@ impl MapSceneRuntime {
         };
         mob.combat.pending_attack = None;
         mob.combat.attack_visuals_pending = false;
-        mob.hit_effects.clear();
         match animation {
             3 if mob.traits.self_destruct_action==Some(3) => {
                 if let Some(index)=mob.combat.attacks.keys().copied().next() {

@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews narrow map screenshot"]
+fn render_sharp_cliff_ii_centering_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let font = load_system_font().unwrap();
+    let assets = load_map_scene(&archive, None, 211_040_400, 0, None, &font, 1024.0).unwrap();
+    let scene = assets.map_scene.as_ref().unwrap();
+    let bounds = scene.camera_bounds.unwrap();
+    assert!(bounds.right - bounds.left < 1024.0);
+    assert_eq!(
+        bounds.left + scene.camera_offset.0,
+        1024.0 - bounds.right - scene.camera_offset.0
+    );
+    write_map_preview(&assets.sprites, 1024, "sharp-cliff-ii-centered.png");
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR"]
 fn orbis_ground_teleport_ignores_walls_on_other_layers() {
     let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();

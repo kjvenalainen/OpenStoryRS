@@ -4027,6 +4027,11 @@ impl ClientApp {
         }
         let visual = visual.filter(|value| player.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*value)));
         if let Some(stance) = visual.or(stance) {
+            let speed = if speed != 0 { speed } else { current_speed };
+            let default_rate = projectile_speed_scale(speed);
+            player.attack_animation_rate = if skill_id == SKILL_HEAL {
+                action_animation_rate(&player.avatar_frames, stance, Duration::from_millis(600), default_rate)
+            } else { default_rate };
             player.attack_stance = Some(stance);
             player.desired_avatar_motion = AvatarMotion::Attack(stance);
             player.active_avatar_frame =

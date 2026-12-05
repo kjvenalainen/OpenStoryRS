@@ -2061,6 +2061,15 @@ impl ClientApp {
                             Vec::new()
                         };
                         let hit_count = usize::from(attack.hit_count.max(1));
+                        let visual_stance = attacker_look.as_ref().and_then(|look| {
+                            character_skill_visual_stance(&self.skill_archive, look, attack.skill_id, attack.skill_level)
+                        });
+                        let animation_rate = self.map_scene.as_ref().and_then(|scene| {
+                            let player = scene.remote_players.get(&attack.attacker_id)?;
+                            let stance = visual_stance.filter(|visual| player.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual))).unwrap_or(attack.stance);
+                            let duration = standard_spell_duration(attack.skill_id, attack.speed)?;
+                            Some(action_animation_rate(&player.avatar_frames, stance, duration, projectile_speed_scale(attack.speed)))
+                        });
                         let hit_delays = attacker_look.as_ref().map_or_else(
                             || vec![Duration::ZERO; hit_count],
                             |look| {
@@ -2072,6 +2081,7 @@ impl ClientApp {
                                     attack.skill_level,
                                     attack.stance,
                                     attack.speed,
+                                    animation_rate,
                                     hit_count,
                                 )
                             },
@@ -2201,7 +2211,7 @@ impl ClientApp {
                                 scene.show_character_skill_effect(
                                     Some(attack.attacker_id),
                                     skill_use_effects,
-                                    (1.7_f32 - f32::from(attack.speed) / 10.0).clamp(0.2, 3.0),
+                                    animation_rate.unwrap_or_else(|| projectile_speed_scale(attack.speed)) as f32,
                                 );
                             }
                             self.audio.play_skill_use(
@@ -2211,9 +2221,6 @@ impl ClientApp {
                             );
                         }
                         if Some(attack.attacker_id) != local_id {
-                            let visual_stance = attacker_look.as_ref().and_then(|look| {
-                                character_skill_visual_stance(&self.skill_archive, look, attack.skill_id, attack.skill_level)
-                            });
                             if let Some(scene) = self.map_scene.as_mut() {
                                 scene.apply_remote_attack(
                                     attack,

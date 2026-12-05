@@ -14,6 +14,87 @@ const SEARCH_RESULT_TOP: f32 = 54.0;
 const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(500);
 const TOWN_QUERY_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 const TOWN_QUERY_LATE_REPLY_WINDOW: Duration = Duration::from_secs(10);
+const ZIPANGU_WORLD_MAP: &str = "WorldMapZipangu";
+
+// The portal-connected fields in the installed v83 Japan data. Coordinates are
+// relative to the center of the 640x470 illustrated panel.
+const ZIPANGU_MAPS: &[(i32, i32, i32)] = &[
+    (800_000_000, -160, -105),
+    (800_010_000, -126, -60),
+    (800_010_001, -193, -51),
+    (800_010_100, -75, -96),
+    (800_020_000, -43, 2),
+    (800_020_100, -26, 41),
+    (800_020_101, -127, -9),
+    (800_020_110, -90, 10),
+    (800_020_120, -128, 47),
+    (800_020_130, -170, 77),
+    (800_020_200, -36, 80),
+    (800_020_300, -64, 111),
+    (800_020_400, -104, 133),
+    (800_030_000, 0, 18),
+    (801_030_000, 43, 43),
+    (801_020_000, 88, 58),
+    (801_010_000, 137, 39),
+    (801_000_000, 190, -8),
+    (801_000_001, 205, -51),
+    (801_000_002, 240, -29),
+    (801_000_300, 218, 56),
+];
+
+// Undirected portal connections between the displayed fields.
+const ZIPANGU_ROUTES: &[(i32, i32)] = &[
+    (800_000_000, 800_010_000),
+    (800_000_000, 800_010_001),
+    (800_010_000, 800_010_100),
+    (800_010_000, 800_020_000),
+    (800_010_001, 800_020_101),
+    (800_020_000, 800_020_101),
+    (800_020_101, 800_020_110),
+    (800_020_110, 800_020_120),
+    (800_020_120, 800_020_130),
+    (800_020_000, 800_020_100),
+    (800_020_100, 800_020_200),
+    (800_020_200, 800_020_300),
+    (800_020_300, 800_020_400),
+    (800_020_000, 800_030_000),
+    (800_030_000, 801_030_000),
+    (801_030_000, 801_020_000),
+    (801_020_000, 801_010_000),
+    (801_010_000, 801_000_000),
+    (801_000_000, 801_000_001),
+    (801_000_000, 801_000_002),
+    (801_000_000, 801_000_300),
+];
+
+// Waypoints follow the hand-painted roads where they are visible; coordinates
+// use the same map-centered space as the destination markers.
+fn zipangu_route_waypoints(from: i32, to: i32) -> &'static [(i32, i32)] {
+    match (from, to) {
+        (800_000_000, 800_010_000) => &[(-153, -83), (-141, -69)],
+        (800_000_000, 800_010_001) => &[(-174, -81), (-185, -66)],
+        (800_010_000, 800_010_100) => &[(-108, -70), (-88, -83)],
+        (800_010_000, 800_020_000) => &[(-108, -42), (-86, -28), (-69, -12)],
+        (800_010_001, 800_020_101) => &[(-177, -37), (-152, -20)],
+        (800_020_000, 800_020_101) => &[(-70, -10), (-101, -15)],
+        (800_020_101, 800_020_110) => &[(-110, -4)],
+        (800_020_110, 800_020_120) => &[(-103, 25), (-115, 37)],
+        (800_020_120, 800_020_130) => &[(-147, 60)],
+        (800_020_000, 800_020_100) => &[(-32, 18), (-28, 29)],
+        (800_020_100, 800_020_200) => &[(-25, 58), (-29, 70)],
+        (800_020_200, 800_020_300) => &[(-45, 94), (-56, 102)],
+        (800_020_300, 800_020_400) => &[(-79, 120), (-92, 128)],
+        (800_020_000, 800_030_000) => &[(-26, 7), (-12, 13)],
+        (800_030_000, 801_030_000) => &[(15, 26), (29, 36)],
+        (801_030_000, 801_020_000) => &[(59, 50), (75, 57)],
+        (801_020_000, 801_010_000) => &[(104, 56), (121, 49)],
+        (801_010_000, 801_000_000) => &[(148, 28), (158, 15), (173, 6)],
+        (801_000_000, 801_000_001) => &[(195, -29)],
+        (801_000_000, 801_000_002) => &[(215, -12)],
+        (801_000_000, 801_000_300) => &[(208, 17), (215, 38)],
+        _ => &[],
+    }
+}
 
 pub(super) struct SearchEntry {
     pub map_id: i32,
@@ -46,6 +127,15 @@ impl SearchEntry {
 #[derive(Default)]
 pub(super) struct SearchCatalog {
     entries: Vec<SearchEntry>,
+}
+
+impl SearchCatalog {
+    fn region_for_map(&self, map_id: i32) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.map_id == map_id)
+            .map(|entry| entry.world_map.as_str())
+    }
 }
 
 #[derive(Clone)]
@@ -106,6 +196,8 @@ pub(super) struct MarkerHit {
 pub(super) struct Panel {
     pub width: u32,
     pub height: u32,
+    pub texture_width: u32,
+    pub texture_height: u32,
     pub x: f32,
     pub y: f32,
     pub pixels: Vec<u8>,
@@ -147,7 +239,6 @@ pub(super) struct State {
     pub search_scroll: usize,
     pub search_focused: bool,
     pub selected_route_map_id: Option<i32>,
-    selected_route_map_path: Option<String>,
     pub links: Vec<LinkHit>,
     pub markers: Vec<MarkerHit>,
     pub hovered_link: Option<usize>,
@@ -192,7 +283,6 @@ impl Default for State {
             search_scroll: 0,
             search_focused: false,
             selected_route_map_id: None,
-            selected_route_map_path: None,
             links: Vec::new(),
             markers: Vec::new(),
             hovered_link: None,
@@ -215,9 +305,8 @@ impl Default for State {
 }
 
 impl State {
-    pub fn select_route(&mut self, map_id: i32, map_path: Option<String>) {
+    pub fn select_route(&mut self, map_id: i32) {
         self.selected_route_map_id = Some(map_id);
-        self.selected_route_map_path = map_path;
     }
 
     pub fn toggle_route(&mut self, marker: &MarkerHit) {
@@ -226,14 +315,9 @@ impl State {
             .is_some_and(|selected| marker.map_ids.contains(&selected))
         {
             self.selected_route_map_id = None;
-            self.selected_route_map_path = None;
         } else {
-            self.select_route(marker.map_id, self.map_path.clone());
+            self.select_route(marker.map_id);
         }
-    }
-
-    pub fn restore_selected_route_view(&mut self) {
-        self.map_path = self.selected_route_map_path.clone();
     }
 
     pub fn escape(&mut self) -> bool {
@@ -410,6 +494,34 @@ pub(super) fn load_search_catalog(
             }
         }
     }
+    for &(map_id, _, _) in ZIPANGU_MAPS {
+        let path = format!("Map/Map8/{map_id:09}.img");
+        if optional_resolve(&map_archive.root(), &path)?.is_none() {
+            continue;
+        }
+        let title = super::map_string_name(strings, map_id).unwrap_or_else(|| "Unknown map".into());
+        let category = super::map_string_category(map_id);
+        let description =
+            super::nx_string_value(strings, &format!("Map.img/{category}/{map_id}/mapDesc"))
+                .unwrap_or_default();
+        entries.insert(
+            map_id,
+            SearchEntry {
+                map_id,
+                title_key: title.to_lowercase(),
+                description_key: format!(
+                    "{} {} zipangu",
+                    description,
+                    super::map_string_street_name(strings, map_id).unwrap_or_default()
+                )
+                .to_lowercase(),
+                title,
+                world_map: ZIPANGU_WORLD_MAP.into(),
+                map_id_key: map_id.to_string(),
+                marker_map_count: 1,
+            },
+        );
+    }
     let mut entries = entries.into_values().collect::<Vec<_>>();
     entries.sort_by(|left, right| {
         left.title
@@ -487,14 +599,39 @@ pub(super) fn render(
     let map_folder = resolve(&map_root, "WorldMap")?;
     let selected_path = requested_map
         .map(str::to_owned)
+        .or_else(|| {
+            search_catalog
+                .and_then(|catalog| catalog.region_for_map(map_id))
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| format!("WorldMap0{}", map_id / 10_000_000));
-    let (map_path, map_data) = resolve_world_map(&map_folder, &selected_path)?;
-    let parent_map = string_child(&map_data, "info/parentMap");
-    let zoom_out_target = world_map_root_path(&map_folder, &map_path, &map_data);
-    let base_node = optional_resolve(&map_data, "BaseImg/0")?
-        .or(optional_resolve(&map_data, "BaseImg")?)
-        .ok_or_else(|| format!("world map {map_path:?} has no BaseImg"))?;
-    let base_sprite = sprite(&base_node)?;
+    let zipangu = selected_path == ZIPANGU_WORLD_MAP;
+    let (map_path, map_data) = if zipangu {
+        (
+            ZIPANGU_WORLD_MAP.to_owned(),
+            resolve(&map_folder, "WorldMap.img")?,
+        )
+    } else {
+        resolve_world_map(&map_folder, &selected_path)?
+    };
+    let parent_map = if zipangu {
+        Some("WorldMap".into())
+    } else {
+        string_child(&map_data, "info/parentMap")
+    };
+    let zoom_out_target = if zipangu {
+        Some("WorldMap".into())
+    } else {
+        world_map_root_path(&map_folder, &map_path, &map_data)
+    };
+    let base_sprite = if zipangu {
+        zipangu_background()?
+    } else {
+        let base_node = optional_resolve(&map_data, "BaseImg/0")?
+            .or(optional_resolve(&map_data, "BaseImg")?)
+            .ok_or_else(|| format!("world map {map_path:?} has no BaseImg"))?;
+        sprite(&base_node)?
+    };
     let border_width = base_sprite.width.saturating_add(14);
     let border_height = base_sprite.height.saturating_add(66);
     let search_width = if search_panel_in_side {
@@ -573,9 +710,25 @@ pub(super) fn render(
         content_anchor_y,
         map_scale,
     );
+    // Retain the unadorned background so the high-resolution artwork can be
+    // restored behind logical-resolution controls, routes, and marker overlays.
+    let zipangu_base = zipangu.then(|| pixels.clone());
+    if zipangu {
+        draw_zipangu_border(&mut pixels, width, height);
+        draw_zipangu_routes(
+            &mut pixels,
+            width,
+            height,
+            content_anchor_x,
+            content_anchor_y,
+            map_scale,
+            search_catalog,
+            search_applied_query,
+        );
+    }
 
     let mut links = Vec::new();
-    if let Some(map_links) = optional_resolve(&map_data, "MapLink")? {
+    if !zipangu && let Some(map_links) = optional_resolve(&map_data, "MapLink")? {
         for entry in children(&map_links)? {
             let Some(link) = optional_child(&entry, "link")? else {
                 continue;
@@ -617,6 +770,42 @@ pub(super) fn render(
         }
     }
 
+    if map_path == "WorldMap" {
+        let (left, top, link_width, link_height) = (16.0, 38.0, 88.0, 24.0);
+        fill_rect(
+            &mut pixels,
+            width,
+            height,
+            left as usize,
+            top as usize,
+            link_width as usize,
+            link_height as usize,
+            [45, 69, 85, 255],
+        );
+        draw_shadowed_text_color(
+            &mut pixels,
+            width,
+            height,
+            font,
+            "Zipangu",
+            left + 9.0,
+            top + 4.0,
+            [255, 255, 255],
+        );
+        links.push(LinkHit {
+            bounds: HitRect {
+                x: x + left,
+                y: y + top,
+                width: link_width,
+                height: link_height,
+            },
+            target: ZIPANGU_WORLD_MAP.into(),
+            alpha: vec![255; link_width as usize * link_height as usize],
+            width: link_width as usize,
+            height: link_height as usize,
+        });
+    }
+
     let normalized_query = search_applied_query.trim().to_lowercase();
     let mut search_result_buckets = [0; 5];
     if !normalized_query.is_empty()
@@ -634,7 +823,7 @@ pub(super) fn render(
     let mut search_hits = Vec::new();
     let mut markers = Vec::new();
     let mut marker_visuals = Vec::new();
-    if let Some(map_list) = optional_resolve(&map_data, "MapList")? {
+    if !zipangu && let Some(map_list) = optional_resolve(&map_data, "MapList")? {
         let map_image = optional_child(&map_helper, "mapImage")?;
         for entry in children(&map_list)? {
             let Some((spot_x, spot_y)) = vector_child(&entry, "spot") else {
@@ -720,6 +909,58 @@ pub(super) fn render(
                 map_ids
                     .iter()
                     .any(|town_id| visited_towns.contains(town_id)),
+                is_town,
+            ));
+        }
+    }
+
+    if zipangu {
+        let map_image = optional_child(&map_helper, "mapImage")?;
+        for &(id, spot_x, spot_y) in ZIPANGU_MAPS {
+            let Some(entry) = search_catalog
+                .and_then(|catalog| catalog.entries.iter().find(|entry| entry.map_id == id))
+            else {
+                continue;
+            };
+            if !normalized_query.is_empty() && entry.match_rank(&normalized_query).is_none() {
+                continue;
+            }
+            let is_town = is_town_map(map_archive, id);
+            let spot_type = if is_town { 0 } else { 1 };
+            let marker = map_image
+                .as_ref()
+                .and_then(|node| optional_child(node, &spot_type.to_string()).ok().flatten())
+                .and_then(|node| sprite(&node).ok());
+            let (ox, oy, mw, mh) = marker.as_ref().map_or((6.0, 6.0, 12.0, 12.0), |image| {
+                (
+                    image.origin_x,
+                    image.origin_y,
+                    image.width as f32,
+                    image.height as f32,
+                )
+            });
+            markers.push(MarkerHit {
+                bounds: HitRect {
+                    x: x + content_anchor_x + (spot_x as f32 - ox) * map_scale,
+                    y: y + content_anchor_y + (spot_y as f32 - oy) * map_scale,
+                    width: mw * map_scale,
+                    height: mh * map_scale,
+                },
+                map_id: id,
+                map_ids: vec![id],
+                title: entry.title.clone(),
+                description: super::map_string_street_name(strings, id).unwrap_or_default(),
+                is_town,
+                path: None,
+            });
+            marker_visuals.push((
+                marker,
+                spot_x,
+                spot_y,
+                spot_type,
+                id == map_id,
+                selected_route_map_id == Some(id),
+                visited_towns.contains(&id),
                 is_town,
             ));
         }
@@ -1261,9 +1502,21 @@ pub(super) fn render(
         None
     };
 
+    let (pixels, texture_width, texture_height) = if let Some(base) = zipangu_base {
+        let artwork = zipangu_background_high_resolution()?;
+        (
+            compose_high_resolution_zipangu(&pixels, &base, width, height, &artwork),
+            width * 2,
+            height * 2,
+        )
+    } else {
+        (pixels, width, height)
+    };
     Ok(Panel {
         width: width as u32,
         height: height as u32,
+        texture_width: texture_width as u32,
+        texture_height: texture_height as u32,
         x,
         y,
         pixels,
@@ -1455,6 +1708,210 @@ fn first_frame(node: &NxNode) -> Option<NxNode> {
     frames
         .into_iter()
         .find(|frame| frame.bitmap().ok().flatten().is_some())
+}
+
+fn draw_zipangu_routes(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    anchor_x: f32,
+    anchor_y: f32,
+    scale: f32,
+    catalog: Option<&SearchCatalog>,
+    query: &str,
+) {
+    let query = query.trim().to_lowercase();
+    let Some(catalog) = catalog else {
+        return;
+    };
+    for &(from, to) in ZIPANGU_ROUTES {
+        let visible = |id| {
+            catalog.entries.iter().any(|entry| {
+                entry.map_id == id && (query.is_empty() || entry.match_rank(&query).is_some())
+            })
+        };
+        if !visible(from) || !visible(to) {
+            continue;
+        }
+        let Some(&(_, ax, ay)) = ZIPANGU_MAPS.iter().find(|&&(id, _, _)| id == from) else {
+            continue;
+        };
+        let Some(&(_, bx, by)) = ZIPANGU_MAPS.iter().find(|&&(id, _, _)| id == to) else {
+            continue;
+        };
+        let points = std::iter::once((ax, ay))
+            .chain(zipangu_route_waypoints(from, to).iter().copied())
+            .chain(std::iter::once((bx, by)))
+            .collect::<Vec<_>>();
+        for segment in points.windows(2) {
+            let (x1, y1) = (
+                anchor_x + segment[0].0 as f32 * scale,
+                anchor_y + segment[0].1 as f32 * scale,
+            );
+            let (x2, y2) = (
+                anchor_x + segment[1].0 as f32 * scale,
+                anchor_y + segment[1].1 as f32 * scale,
+            );
+            let distance = (x2 - x1).hypot(y2 - y1);
+            let steps = (distance / 7.0).ceil().max(1.0) as usize;
+            for step in 0..steps {
+                let t = step as f32 / steps as f32;
+                let cx = (x1 + (x2 - x1) * t).round() as i32;
+                let cy = (y1 + (y2 - y1) * t).round() as i32;
+                for dy in -3i32..=3 {
+                    for dx in -3i32..=3 {
+                        if dx * dx + dy * dy > 9 {
+                            continue;
+                        }
+                        let (x, y) = (cx + dx, cy + dy);
+                        if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
+                            continue;
+                        }
+                        let index = (y as usize * width + x as usize) * 4;
+                        let color = if dx * dx + dy * dy <= 4 {
+                            [120, 218, 255, 255]
+                        } else {
+                            [31, 56, 79, 255]
+                        };
+                        pixels[index..index + 4].copy_from_slice(&color);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_zipangu_border(pixels: &mut [u8], width: usize, height: usize) {
+    let (left, top, map_width, map_height) = (7, 33, 640, 470);
+    let dark = [38, 52, 77, 255];
+    let gold = [86, 154, 201, 255];
+    for (offset, thickness, color) in [(0, 4, dark), (4, 2, gold), (6, 1, dark)] {
+        let x = left + offset;
+        let y = top + offset;
+        let w = map_width - offset * 2;
+        let h = map_height - offset * 2;
+        fill_rect(pixels, width, height, x, y, w, thickness, color);
+        fill_rect(
+            pixels,
+            width,
+            height,
+            x,
+            y + h - thickness,
+            w,
+            thickness,
+            color,
+        );
+        fill_rect(pixels, width, height, x, y, thickness, h, color);
+        fill_rect(
+            pixels,
+            width,
+            height,
+            x + w - thickness,
+            y,
+            thickness,
+            h,
+            color,
+        );
+    }
+}
+
+fn zipangu_background() -> Result<Sprite, String> {
+    static BACKGROUND: std::sync::OnceLock<Result<Sprite, String>> = std::sync::OnceLock::new();
+    BACKGROUND
+        .get_or_init(|| decode_zipangu_background(640, 470))
+        .clone()
+}
+
+fn zipangu_background_high_resolution() -> Result<&'static Sprite, String> {
+    static BACKGROUND: std::sync::OnceLock<Result<Sprite, String>> = std::sync::OnceLock::new();
+    BACKGROUND
+        .get_or_init(|| decode_zipangu_background(1280, 940))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn decode_zipangu_background(width: usize, height: usize) -> Result<Sprite, String> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
+        "../../assets/world-map-zipangu.png"
+    )));
+    let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
+    let mut source = vec![0; reader.output_buffer_size()];
+    let info = reader
+        .next_frame(&mut source)
+        .map_err(|error| error.to_string())?;
+    let channels = match info.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        _ => return Err("unsupported Zipangu image format".into()),
+    };
+    let mut pixels = vec![0; width * height * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let sx = ((x as f32 + 0.5) * info.width as f32 / width as f32 - 0.5)
+                .clamp(0.0, info.width.saturating_sub(1) as f32);
+            let sy = ((y as f32 + 0.5) * info.height as f32 / height as f32 - 0.5)
+                .clamp(0.0, info.height.saturating_sub(1) as f32);
+            let (x0, y0) = (sx as usize, sy as usize);
+            let (x1, y1) = (
+                (x0 + 1).min(info.width as usize - 1),
+                (y0 + 1).min(info.height as usize - 1),
+            );
+            let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+            let dst = (y * width + x) * 4;
+            for channel in 0..4 {
+                if channel == 3 && channels == 3 {
+                    pixels[dst + channel] = 255;
+                    continue;
+                }
+                let source_channel = if channel < 3 { 2 - channel } else { 3 };
+                let get = |px: usize, py: usize| {
+                    source[(py * info.width as usize + px) * channels + source_channel] as f32
+                };
+                let top = get(x0, y0) * (1.0 - fx) + get(x1, y0) * fx;
+                let bottom = get(x0, y1) * (1.0 - fx) + get(x1, y1) * fx;
+                pixels[dst + channel] = (top * (1.0 - fy) + bottom * fy).round() as u8;
+            }
+        }
+    }
+    Ok(Sprite {
+        pixels,
+        width,
+        height,
+        origin_x: 320.0,
+        origin_y: 235.0,
+    })
+}
+
+fn compose_high_resolution_zipangu(
+    panel: &[u8],
+    background: &[u8],
+    width: usize,
+    height: usize,
+    artwork: &Sprite,
+) -> Vec<u8> {
+    const SCALE: usize = 2;
+    let mut result = vec![0; width * height * SCALE * SCALE * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let source = (y * width + x) * 4;
+            let original_background = (7..647).contains(&x)
+                && (33..503).contains(&y)
+                && panel[source..source + 4] == background[source..source + 4];
+            for dy in 0..SCALE {
+                for dx in 0..SCALE {
+                    let target = ((y * SCALE + dy) * width * SCALE + x * SCALE + dx) * 4;
+                    if original_background {
+                        let art =
+                            (((y - 33) * SCALE + dy) * artwork.width + (x - 7) * SCALE + dx) * 4;
+                        result[target..target + 4].copy_from_slice(&artwork.pixels[art..art + 4]);
+                    } else {
+                        result[target..target + 4].copy_from_slice(&panel[source..source + 4]);
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 fn sprite(node: &NxNode) -> Result<Sprite, String> {
@@ -1724,6 +2181,12 @@ mod tests {
         let map = NxArchive::open(root.join("Map.nx")).unwrap();
         let strings = NxArchive::open(root.join("String.nx")).unwrap();
         let catalog = load_search_catalog(&map, &strings).unwrap();
+        assert_eq!(catalog.region_for_map(100_000_000), Some("WorldMap010"));
+        assert_eq!(catalog.region_for_map(105_040_100), Some("WorldMap012"));
+        assert_eq!(catalog.region_for_map(801_000_000), Some(ZIPANGU_WORLD_MAP));
+        for &(id, _, _) in ZIPANGU_MAPS {
+            assert_eq!(catalog.region_for_map(id), Some(ZIPANGU_WORLD_MAP));
+        }
         for id in [105_040_100, 105_040_200] {
             let entry = catalog
                 .entries
@@ -1735,6 +2198,145 @@ mod tests {
             assert!(entry.match_rank(&entry.title.to_lowercase()).is_some());
             assert_eq!(entry.world_map, "WorldMap012");
         }
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn zipangu_markers_cover_connected_portal_destinations() {
+        let root = std::path::PathBuf::from(std::env::var("OPENSTORY_DATA_DIR").unwrap());
+        let map = NxArchive::open(root.join("Map.nx")).unwrap();
+        let expected: HashSet<i32> = ZIPANGU_MAPS.iter().map(|&(id, _, _)| id).collect();
+        let expected_routes: HashSet<(i32, i32)> = ZIPANGU_ROUTES
+            .iter()
+            .map(|&(a, b)| (a.min(b), a.max(b)))
+            .collect();
+        let mut actual_routes = HashSet::new();
+        let mut visited = HashSet::from([800_000_000, 801_000_000]);
+        let mut pending = vec![800_000_000, 801_000_000];
+        while let Some(id) = pending.pop() {
+            let path = format!("Map/Map8/{id:09}.img/portal");
+            let Some(portals) = optional_resolve(&map.root(), &path).unwrap() else {
+                continue;
+            };
+            for portal in children(&portals).unwrap() {
+                let Some(target) = integer_child(&portal, "tm") else {
+                    continue;
+                };
+                if target != id && expected.contains(&target) {
+                    actual_routes.insert((id.min(target), id.max(target)));
+                }
+                if (800_000_000..810_000_000).contains(&target)
+                    && optional_resolve(&map.root(), &format!("Map/Map8/{target:09}.img"))
+                        .unwrap()
+                        .is_some()
+                    && visited.insert(target)
+                {
+                    pending.push(target);
+                }
+            }
+        }
+        assert_eq!(visited, expected);
+        assert_eq!(actual_routes, expected_routes);
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn zipangu_panel_has_clickable_markers_and_overview_link() {
+        let root = std::path::PathBuf::from(std::env::var("OPENSTORY_DATA_DIR").unwrap());
+        let map = NxArchive::open(root.join("Map.nx")).unwrap();
+        let ui = NxArchive::open(root.join("UI.nx")).unwrap();
+        let strings = NxArchive::open(root.join("String.nx")).unwrap();
+        let catalog = load_search_catalog(&map, &strings).unwrap();
+        let font = Font::from_bytes(
+            include_bytes!("../../assets/fonts/Roboto-Regular.ttf").as_slice(),
+            fontdue::FontSettings::default(),
+        )
+        .unwrap();
+        let panel = render(
+            &map,
+            &ui,
+            801_000_000,
+            None,
+            true,
+            "",
+            "",
+            false,
+            false,
+            Some(&catalog),
+            0,
+            None,
+            None,
+            None,
+            &HashSet::new(),
+            &strings,
+            &font,
+        )
+        .unwrap();
+        assert_eq!(panel.map_path, ZIPANGU_WORLD_MAP);
+        assert_eq!(panel.texture_width, panel.width * 2);
+        assert_eq!(panel.texture_height, panel.height * 2);
+        assert_eq!(
+            panel.pixels.len(),
+            (panel.texture_width * panel.texture_height * 4) as usize
+        );
+        // An unadorned section of the map retains detail within one logical pixel.
+        let stride = panel.texture_width as usize * 4;
+        assert!((100..300).any(|y| (30..300).any(|x| {
+            let i = (y * 2) * stride + (x * 2) * 4;
+            panel.pixels[i..i + 4] != panel.pixels[i + 4..i + 8]
+        })));
+        assert_eq!(panel.markers.len(), ZIPANGU_MAPS.len());
+        assert!(
+            panel
+                .markers
+                .iter()
+                .any(|marker| marker.map_id == 801_000_000
+                    && marker.is_town
+                    && marker.bounds.width > 0.0)
+        );
+        let overview = render(
+            &map,
+            &ui,
+            801_000_000,
+            Some("WorldMap"),
+            true,
+            "",
+            "",
+            false,
+            false,
+            Some(&catalog),
+            0,
+            None,
+            None,
+            None,
+            &HashSet::new(),
+            &strings,
+            &font,
+        )
+        .unwrap();
+        assert_eq!(overview.texture_width, overview.width);
+        assert_eq!(overview.texture_height, overview.height);
+        let link = overview
+            .links
+            .iter()
+            .find(|link| link.target == ZIPANGU_WORLD_MAP)
+            .unwrap();
+        assert!(link.contains(
+            link.bounds.x + link.bounds.width / 2.0,
+            link.bounds.y + link.bounds.height / 2.0
+        ));
+        assert_eq!(
+            overview
+                .links
+                .iter()
+                .find(|other| other.contains(
+                    link.bounds.x + link.bounds.width / 2.0,
+                    link.bounds.y + link.bounds.height / 2.0
+                ))
+                .unwrap()
+                .target,
+            ZIPANGU_WORLD_MAP
+        );
     }
 
     #[test]
@@ -1824,13 +2426,9 @@ mod tests {
         state.toggle_route(&marker);
         state.map_path = Some("WorldMap".into());
         assert!(!state.escape());
-        state.restore_selected_route_view();
         assert_eq!(state.selected_route_map_id, Some(200_000_000));
-        assert_eq!(state.map_path.as_deref(), Some("WorldMap020"));
         state.toggle_route(&marker);
-        state.restore_selected_route_view();
         assert_eq!(state.selected_route_map_id, None);
-        assert!(state.map_path.is_none());
     }
 
     #[test]

@@ -12,30 +12,40 @@ fn append_mob_hit_effect_draws<'a>(
         .iter()
         .filter(|effect| effect.remaining.is_zero() && (effect.z >= 0) == above_mob)
     {
-        let Some(frame) = effect.frames.get(effect.frame_index) else {
+        append_single_mob_hit_effect_draws(effect, offset_x, offset_y, textures, draws);
+    }
+}
+
+fn append_single_mob_hit_effect_draws<'a>(
+    effect: &MapMobHitEffect,
+    offset_x: f32,
+    offset_y: f32,
+    textures: &'a [GpuTexture],
+    draws: &mut Vec<SpriteDraw<'a>>,
+) {
+    let Some(frame) = effect.frames.get(effect.frame_index) else {
+        return;
+    };
+    for (texture_index, rect) in &frame.sprites {
+        let Some(texture) = textures.get(*texture_index) else {
             continue;
         };
-        for (texture_index, rect) in &frame.sprites {
-            let Some(texture) = textures.get(*texture_index) else {
-                continue;
-            };
-            draws.push(SpriteDraw {
-                texture,
-                x: if effect.flip_x {
-                    1024.0 - (rect.x + rect.width) + offset_x - effect.anchor_x
-                } else {
-                    rect.x + offset_x + effect.anchor_x
-                },
-                y: rect.y + offset_y + effect.anchor_y,
-                width: rect.width,
-                height: rect.height,
-                uv: [0.0, 0.0, 1.0, 1.0],
-                tint: [1.0, 1.0, 1.0],
-                blend_mode: rect.blend_mode,
-                flip_x: effect.flip_x,
-                opacity: 1.0,
-            });
-        }
+        draws.push(SpriteDraw {
+            texture,
+            x: if effect.flip_x {
+                1024.0 - (rect.x + rect.width) + offset_x - effect.anchor_x
+            } else {
+                rect.x + offset_x + effect.anchor_x
+            },
+            y: rect.y + offset_y + effect.anchor_y,
+            width: rect.width,
+            height: rect.height,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            tint: [1.0, 1.0, 1.0],
+            blend_mode: rect.blend_mode,
+            flip_x: effect.flip_x,
+            opacity: 1.0,
+        });
     }
 }
 

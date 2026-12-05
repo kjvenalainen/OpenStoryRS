@@ -1092,11 +1092,14 @@ fn character_skill_visual_stance(
     skill_id: i32,
     skill_level: u8,
 ) -> Option<u8> {
-    if !character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149)) {
-        return None;
-    }
     let action = character_skill_action_name(archive, look, skill_id, skill_level).ok()??;
-    pirate_action_visual_stance(&action)
+    if character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149)) {
+        pirate_action_visual_stance(&action)
+    } else if matches!(skill_id / 10_000, 200..=232 | 1200..=1212) {
+        magic_action_visual_stance(&action)
+    } else {
+        None
+    }
 }
 
 fn character_skill_action_stance(
@@ -1145,6 +1148,7 @@ fn attack_hit_delays(
     skill_level: u8,
     stance: u8,
     attack_speed: i8,
+    speed_override: Option<f64>,
     hit_count: usize,
 ) -> Vec<Duration> {
     let action = character_skill_action_name(skill_archive, look, skill_id, skill_level)
@@ -1183,11 +1187,11 @@ fn attack_hit_delays(
             }
         }
     }
-    let real_speed = (1.7_f32 - f32::from(attack_speed) / 10.0).max(0.01);
+    let real_speed = speed_override.unwrap_or_else(|| (1.7 - f64::from(attack_speed) / 10.0).max(0.01));
     (0..hit_count)
         .map(|index| {
             let delay_ms = hit_delays_ms.get(index).copied().unwrap_or(0);
-            Duration::from_millis((delay_ms as f32 / real_speed).max(0.0) as u64)
+            Duration::from_millis((f64::from(delay_ms) / real_speed).max(0.0) as u64)
         })
         .collect()
 }

@@ -1,5 +1,134 @@
 use super::*;
 
+#[test]
+fn magic_cast_speed_uses_spell_booster_and_v83_cast_durations() {
+    let now = Instant::now();
+    let mut buffs = CharacterBuffs::default();
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::Second,
+        0x0000_0800_0000_0000,
+    );
+    for weapon_speed in [3, 5, 8] {
+        assert_eq!(
+            attack_speed_with_booster(weapon_speed, &buffs, true, now),
+            6
+        );
+    }
+    buffs.apply(key, -2, 1_101_004, 1_000, now);
+    assert_eq!(attack_speed_with_booster(8, &buffs, true, now), 6);
+    assert_eq!(attack_speed_with_booster(8, &buffs, false, now), 6);
+    buffs.cancel_skill(1_101_004);
+    buffs.apply(key, -1, 2_211_005, 1_000, now);
+    assert_eq!(attack_speed_with_booster(8, &buffs, true, now), 5);
+    buffs.apply(key, -2, 2_211_005, 1_000, now);
+    assert_eq!(attack_speed_with_booster(8, &buffs, true, now), 4);
+    assert_eq!(
+        attack_speed_with_booster(8, &buffs, true, now + Duration::from_secs(2)),
+        6
+    );
+    for id in [
+        2_001_004, 2_001_005, 2_101_004, 2_201_004, 2_201_005, 2_301_005,
+    ] {
+        for (speed, millis) in [(6, 810), (5, 750), (4, 720)] {
+            assert_eq!(
+                standard_spell_duration(id, speed),
+                Some(Duration::from_millis(millis))
+            );
+        }
+    }
+}
+
+#[test]
+fn magic_cast_action_blocks_until_its_timed_animation_finishes() {
+    for (skill, speed, expected_ms) in [
+        (2_201_005, 6, 810),
+        (2_201_005, 5, 750),
+        (2_201_005, 4, 720),
+    ] {
+        let mut scene = scene_with_mob();
+        let stance = 23;
+        scene.avatar_frames = [300, 150, 350]
+            .into_iter()
+            .map(|millis| AvatarFrameRuntime {
+                motion: AvatarMotion::Attack(stance),
+                delay: Duration::from_millis(millis),
+                face_offset: (0.0, 0.0),
+                sprites: Vec::new(),
+            })
+            .collect();
+        let duration = standard_spell_duration(skill, speed).unwrap();
+        let rate = action_animation_rate(&scene.avatar_frames, stance, duration, 1.0);
+        scene.start_attack(stance, &mut []);
+        let mut elapsed_ms = 0;
+        while scene.attack_stance.is_some() && elapsed_ms < 1_000 {
+            scene.advance_avatar_animation(
+                Duration::from_secs_f64(0.008 * rate),
+                AvatarMotion::Attack(stance),
+                AvatarMotion::Stand,
+                &mut [],
+            );
+            elapsed_ms += 8;
+        }
+        assert!((expected_ms..expected_ms + 8).contains(&elapsed_ms));
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; verifies v83 mage action animations"]
+fn mage_actions_and_cast_timing_follow_v83_assets() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_382_000;
+    look.equips.push((-11, look.weapon_id));
+    let assets = append_character_animations(
+        &mut Vec::new(),
+        &characters,
+        &look,
+        128.0,
+        160.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    for (skill, action) in [
+        (2_101_004, "shoot1"),
+        (2_301_002, "alert2"),
+        (2_211_002, "magic2"),
+        (2_221_006, "chainlightning"),
+    ] {
+        let stance = character_skill_visual_stance(&skills, &look, skill, 1).unwrap();
+        assert_eq!(Some(stance), magic_action_visual_stance(action));
+        assert!(
+            assets
+                .iter()
+                .any(|frame| frame.motion == AvatarMotion::Attack(stance)),
+            "missing {action}"
+        );
+    }
+    let frames: Vec<_> = assets
+        .iter()
+        .map(|frame| AvatarFrameRuntime {
+            motion: frame.motion,
+            delay: Duration::from_millis(u64::from(frame.delay_ms)),
+            face_offset: frame.face_offset,
+            sprites: Vec::new(),
+        })
+        .collect();
+    let stance = magic_action_visual_stance("shoot1").unwrap();
+    for (speed, target) in [(6, 810), (5, 750), (4, 720)] {
+        let duration = standard_spell_duration(2_101_004, speed).unwrap();
+        let rate = action_animation_rate(&frames, stance, duration, 1.0);
+        let raw: Duration = frames
+            .iter()
+            .filter(|frame| frame.motion == AvatarMotion::Attack(stance))
+            .map(|frame| frame.delay)
+            .sum();
+        assert!((raw.as_secs_f64() / rate * 1000.0 - f64::from(target)).abs() < 0.01);
+    }
+}
+
 pub(super) fn scene_with_mob() -> MapSceneRuntime {
     let mut scene = MapSceneRuntime::new(
         MapSceneData {
@@ -575,7 +704,11 @@ fn v83_skill_data_preserves_thunder_bolt_and_lucky_seven_levels() {
     let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
     let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
     let strings = NxArchive::open(Path::new(&data_dir).join("String.nx")).unwrap();
-    let energy = strings.root().resolve("Skill.img/2001004").unwrap().unwrap();
+    let energy = strings
+        .root()
+        .resolve("Skill.img/2001004")
+        .unwrap()
+        .unwrap();
     assert!(string_property(&energy, "h1").unwrap().contains("15%"));
     assert!(string_property(&energy, "h20").unwrap().contains("60%"));
     let level = |skill: i32, level: u8| {
@@ -627,13 +760,13 @@ fn audit_v83_skill_assets() {
     let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
     let strings = NxArchive::open(Path::new(&data_dir).join("String.nx")).unwrap();
     let jobs = [
-        0, 100, 110, 111, 112, 120, 121, 122, 130, 131, 132,
-        200, 210, 211, 212, 220, 221, 222, 230, 231, 232,
-        300, 310, 311, 312, 320, 321, 322, 400, 410, 411, 412, 420, 421, 422,
-        500, 510, 511, 512, 520, 521, 522,
-        1500, 1510, 1511,
+        0, 100, 110, 111, 112, 120, 121, 122, 130, 131, 132, 200, 210, 211, 212, 220, 221, 222,
+        230, 231, 232, 300, 310, 311, 312, 320, 321, 322, 400, 410, 411, 412, 420, 421, 422, 500,
+        510, 511, 512, 520, 521, 522, 1500, 1510, 1511,
     ];
-    let mut csv = String::from("skill_id,name,level,damage,mad,fixed,targets,hits,bullets,range,lt_x,lt_y,rb_x,rb_y,action,effect,hit,ball,position_rule_ground,position_rule_air,position_rule_climbing\n");
+    let mut csv = String::from(
+        "skill_id,name,level,damage,mad,fixed,targets,hits,bullets,range,lt_x,lt_y,rb_x,rb_y,action,effect,hit,ball,position_rule_ground,position_rule_air,position_rule_climbing\n",
+    );
     let mut count = 0;
     for job in jobs {
         let Some(tree) = skills
@@ -903,6 +1036,71 @@ fn server_kill_waits_for_pending_hit_before_death_or_removal() {
     let mut scene = scene_with_mob();
     scene.kill_mob(1, 0);
     assert!(!scene.mobs.contains_key(&1));
+}
+
+#[test]
+fn killing_hit_effect_finishes_after_monster_death_or_removal() {
+    let hit = SkillHitEffectAnimation {
+        pos: 1,
+        z: 1,
+        frames: vec![
+            ProjectileFrameRuntime {
+                delay: Duration::from_millis(80),
+                sprites: Vec::new(),
+            };
+            2
+        ],
+    };
+    for animation in [0, 1, 2] {
+        let mut scene = scene_with_mob();
+        scene.schedule_mob_attack_impact(
+            1,
+            Arc::new(vec![hit.clone()]),
+            true,
+            None,
+            None,
+            false,
+            Duration::from_millis(80),
+        );
+        scene.kill_mob(1, animation);
+        scene.advance_mobs(10);
+        assert_eq!(scene.detached_mob_hit_effects.len(), 1);
+        let effect = &scene.detached_mob_hit_effects[0];
+        assert_eq!((effect.x, effect.y), (100.0, 0.0));
+        assert!(effect.effect.flip_x);
+        assert_eq!(effect.effect.frame_index, 0);
+        let frame = MapEntityDrawFrame::new(&scene, 100);
+        assert!(
+            frame
+                .actors(MapEntityDrawPass::Layer(0))
+                .iter()
+                .any(|actor| matches!(actor.3, MapActor::DetachedMobHitEffect(_)))
+        );
+        if animation == 0 {
+            assert!(!scene.mobs.contains_key(&1));
+        } else {
+            assert!(scene.mobs[&1].dying);
+        }
+        scene.advance_mobs(10);
+        assert_eq!(scene.detached_mob_hit_effects[0].effect.frame_index, 1);
+        scene.advance_mobs(10);
+        assert!(scene.detached_mob_hit_effects.is_empty());
+    }
+
+    let mut scene = scene_with_mob();
+    scene.show_mob_hit_effects(1, &[hit], false);
+    scene.show_mob_skill_visual(
+        1,
+        vec![ProjectileFrameRuntime {
+            delay: Duration::from_millis(80),
+            sprites: Vec::new(),
+        }],
+        1,
+        Some((openstory_protocol::MobStatusMaskGroup::Second, 0x1000)),
+    );
+    scene.kill_mob(1, 0);
+    assert_eq!(scene.detached_mob_hit_effects.len(), 1);
+    assert!(scene.detached_mob_hit_effects[0].effect.status.is_none());
 }
 
 #[test]
@@ -1185,9 +1383,11 @@ fn weapon_masteries_follow_each_class_and_advancement() {
             Some(expected)
         );
     }
-    assert!(weapon_mastery_skills(145)
-        .iter()
-        .all(|id| !character_can_use_skill(321, *id)));
+    assert!(
+        weapon_mastery_skills(145)
+            .iter()
+            .all(|id| !character_can_use_skill(321, *id))
+    );
 }
 
 #[test]
@@ -1232,11 +1432,18 @@ fn v83_archives_expose_spell_and_monster_elements() {
     let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
     let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
     let mobs = NxArchive::open(Path::new(&data_dir).join("Mob.nx")).unwrap();
-    let fire_arrow = skills.root().resolve("210.img/skill/2101004").unwrap().unwrap();
+    let fire_arrow = skills
+        .root()
+        .resolve("210.img/skill/2101004")
+        .unwrap()
+        .unwrap();
     let mob = mobs.root().resolve("4230100.img/info").unwrap().unwrap();
     let spell = string_property(&fire_arrow, "elemAttr").unwrap();
     let resistances = parse_mob_elemental_resistances(&string_property(&mob, "elemAttr").unwrap());
-    assert_eq!(elemental_effectiveness(spell.bytes().next(), resistances), 1.5);
+    assert_eq!(
+        elemental_effectiveness(spell.bytes().next(), resistances),
+        1.5
+    );
     assert_eq!(elemental_effectiveness(Some(b'I'), resistances), 0.5);
 }
 

@@ -225,9 +225,13 @@ impl NpcSearch {
             .and_then(|selection| selection.object_id)
     }
 
-    pub fn scene_replaced(&mut self) {
+    pub fn scene_replaced(&mut self, map_changed: bool) {
         self.blur();
         self.layout = None;
+        if map_changed {
+            self.clear();
+            return;
+        }
         if let Some(selection) = self.selected.as_mut() {
             selection.object_id = None;
         }
@@ -1856,7 +1860,7 @@ mod tests {
         search.update_selected_position(100, 12, 15.0, 25.0);
         assert_eq!(search.selected_position(100, &[]), Some((15.0, 25.0, now)));
         assert_eq!(search.selected_position(200, &[]), None);
-        search.scene_replaced();
+        search.scene_replaced(false);
         let reused_id = Marker {
             kind: MarkerKind::Npc,
             x: 999.0,
@@ -1872,6 +1876,27 @@ mod tests {
         );
         search.clear();
         assert_eq!(search.selected_position(100, &[]), None);
+    }
+
+    #[test]
+    fn npc_search_clears_when_map_changes() {
+        let mut search = NpcSearch::default();
+        search.edit("guide");
+        search.select(100, 12, 10.0, 20.0, Instant::now());
+        search.focused = true;
+        search.key_text_for_ime_dedup = Some("guide".into());
+        search.first_result = 2;
+        search.active_result = 3;
+
+        search.scene_replaced(true);
+
+        assert!(search.query.is_empty());
+        assert!(search.selected.is_none());
+        assert!(!search.focused);
+        assert!(search.layout.is_none());
+        assert!(search.key_text_for_ime_dedup.is_none());
+        assert_eq!(search.first_result, 0);
+        assert_eq!(search.active_result, 0);
     }
 
     #[test]

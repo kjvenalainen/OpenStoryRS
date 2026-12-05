@@ -2058,6 +2058,8 @@ fn build_scene(
             Ok(scene)
         }
         "page-world-map"
+        | "page-world-map-current"
+        | "page-world-map-zipangu"
         | "page-world-map-overview"
         | "page-world-map-link"
         | "page-world-map-marker"
@@ -2088,7 +2090,13 @@ fn build_scene(
             let panel = world_map::render(
                 map,
                 ui,
-                100_000_000,
+                if name == "page-world-map-zipangu" {
+                    801_000_000
+                } else if name == "page-world-map-current" {
+                    105_040_100
+                } else {
+                    100_000_000
+                },
                 if name == "page-world-map-overview" {
                     Some("WorldMap")
                 } else {
@@ -2131,8 +2139,8 @@ fn build_scene(
                     blend_mode: BlendMode::Alpha,
                 },
                 depth_order: 0,
-                texture_width: panel.width,
-                texture_height: panel.height,
+                texture_width: panel.texture_width,
+                texture_height: panel.texture_height,
                 pixels: Arc::from(panel.pixels),
             };
             let mut sprites = vec![sprite];

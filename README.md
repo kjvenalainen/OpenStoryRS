@@ -170,13 +170,17 @@ and reappears on its original map. Click **×** in the search field to clear the
 Town maps open expanded, and the max-size button is disabled at its limit. It can also open
 the World Map. Messenger handles
 server invitations, three v83 room slots, chat, invite/decline, and dragging the window.
-The server-requested World Map opens its NX-backed regional panel, shows the current-map
-marker, and lets you navigate regional links. The search field filters regional markers
-by full or partial map name, description, or ID as you type. It also searches the localized
+The server-requested World Map opens the NX-backed regional panel containing the current map, when available, shows the current-map
+marker, and lets you navigate regional links. The overview also links to a custom Zipangu
+panel for Mushroom Shrine, Showa Town, and the fields connected to them by portals in the
+installed v83 map data. The Zipangu artwork retains extra detail when the window is enlarged.
+Dotted routes connect the pins for directly linked fields. Its pins support search, current-position highlighting, and
+visited-town travel. The search field filters regional markers by full or partial map
+name, description, or ID as you type. It also searches the localized
 map catalog across regions, ranks exact and prefix name matches first, and shows a scrollable
 list with long names wrapped. Selecting a result opens its regional map and highlights the matching marker;
 this is map browsing, not character travel. A marked location stays selected across map
-navigation and closing the World Map; reopening it shows the marked region. Click the
+navigation and closing the World Map. Click the
 selected marker again to clear it. Hovered markers show their map details and
 optional NX route image. Automatic travel remains open work.
 The client sends v83 movement snapshots when position, prior position, foothold, or

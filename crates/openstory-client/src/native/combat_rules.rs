@@ -2,6 +2,85 @@ fn teleport_cast_blocked(skill_id: i32, scene: Option<&MapSceneRuntime>) -> bool
     is_teleport_skill(skill_id) && scene.is_some_and(|scene| scene.teleport_cooldown > 0)
 }
 
+fn is_spell_booster(skill_id: i32) -> bool {
+    matches!(skill_id, 2_111_005 | 2_211_005 | 12_101_004)
+}
+
+fn attack_speed_with_booster(
+    weapon_speed: i8,
+    buffs: &CharacterBuffs,
+    spell: bool,
+    now: Instant,
+) -> i8 {
+    if !spell {
+        let value = buffs.value(
+            &character_buff_key(
+                openstory_protocol::BuffMaskGroup::Second,
+                0x0000_0800_0000_0000,
+            ),
+            now,
+        );
+        return weapon_speed.saturating_add(value as i8);
+    }
+    let booster = buffs
+        .get_active(
+            &character_buff_key(
+                openstory_protocol::BuffMaskGroup::Second,
+                0x0000_0800_0000_0000,
+            ),
+            now,
+        )
+        .filter(|buff| is_spell_booster(buff.skill_id))
+        .map_or(0, |buff| {
+            buff.value.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8
+        });
+    6_i8.saturating_add(booster)
+}
+
+// Measured v83 cast durations by spell and Spell Booster tier.
+fn standard_spell_duration(skill_id: i32, speed: i8) -> Option<Duration> {
+    let times = match skill_id {
+        2_001_004 | 2_001_005 | 2_101_004 | 2_101_005 | 2_201_004 | 2_201_005 | 2_301_005
+        | 2_121_003 | 2_121_006 | 2_221_003 | 2_321_007 => [810, 750, 720],
+        2_221_006 => [780, 750, 690],
+        2_211_002 | 2_311_004 => [1050, 990, 930],
+        2_111_006 | 2_211_006 => [900, 870, 810],
+        2_121_007 | 2_221_007 => [3480, 3270, 3060],
+        2_211_003 => [1320, 1230, 1140],
+        2_111_003 => [1500, 1410, 1320],
+        2_321_008 => [2700, 2700, 2700],
+        12_111_005 => [1440, 1350, 1260],
+        12_111_006 => [870, 810, 750],
+        _ => return None,
+    };
+    Some(Duration::from_millis(
+        times[match speed {
+            ..=4 => 2,
+            5 => 1,
+            _ => 0,
+        }],
+    ))
+}
+
+fn action_animation_rate(
+    frames: &[AvatarFrameRuntime],
+    stance: u8,
+    duration: Duration,
+    fallback: f64,
+) -> f64 {
+    let authored = frames
+        .iter()
+        .filter(|frame| frame.motion == AvatarMotion::Attack(stance))
+        .fold(Duration::ZERO, |total, frame| {
+            total.saturating_add(frame.delay)
+        });
+    if authored.is_zero() || duration.is_zero() {
+        fallback
+    } else {
+        authored.as_secs_f64() / duration.as_secs_f64()
+    }
+}
+
 fn player_skill_attack_type(
     basic_type: openstory_protocol::AttackType,
     weapon_type: i32,
@@ -509,12 +588,7 @@ fn basic_attack_stats(
         .and_then(|value| i8::try_from(value).ok())
         .filter(|value| *value != 0)
         .unwrap_or(6);
-    let booster = character_buff_value(
-        active_buffs,
-        openstory_protocol::BuffMaskGroup::Second,
-        0x0000_0800_0000_0000,
-    ) as i8;
-    let attack_speed = weapon_attack_speed.saturating_add(booster);
+    let attack_speed = attack_speed_with_booster(weapon_attack_speed, active_buffs, false, Instant::now());
     let projectile_prefix = weapon_projectile_prefix(weapon_type);
     let projectile = inventory.and_then(|inventory| {
         let prefix = projectile_prefix?;

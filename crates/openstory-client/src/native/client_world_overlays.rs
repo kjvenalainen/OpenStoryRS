@@ -19,7 +19,7 @@ impl ClientApp {
         self.world_map.hovered_link = None;
         self.world_map.hovered_marker = None;
         self.world_map.map_id = Some(map_id);
-        self.world_map.restore_selected_route_view();
+        self.world_map.map_path = None;
         self.world_map.last_marker_click = None;
         if !self.world_map.town_cache_ready
             || self.world_map.town_cache_character != self.active_character.as_ref().map(|c| c.id)
@@ -1081,7 +1081,7 @@ impl ClientApp {
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
-        match renderer.upload_bgra(panel.width, panel.height, &panel.pixels) {
+        match renderer.upload_bgra(panel.texture_width, panel.texture_height, &panel.pixels) {
             Ok(texture) => {
                 self.world_map.texture = Some(texture);
                 self.world_map.set_layout(panel);
@@ -1175,8 +1175,7 @@ impl ClientApp {
                 .find(|hit| hit.bounds.contains(cursor.x, cursor.y))
                 .cloned()
         {
-            self.world_map
-                .select_route(hit.map_id, Some(hit.world_map.clone()));
+            self.world_map.select_route(hit.map_id);
             self.world_map.map_path = Some(hit.world_map);
             self.world_map.search_focused = false;
             self.world_map.hovered_link = None;

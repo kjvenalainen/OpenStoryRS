@@ -224,6 +224,8 @@ pub(super) const CASES: &[&str] = &[
     "panel-family-leave",
     "panel-family-tree",
     "page-world-map",
+    "page-world-map-current",
+    "page-world-map-zipangu",
     "page-world-map-overview",
     "page-world-map-link",
     "page-world-map-marker",

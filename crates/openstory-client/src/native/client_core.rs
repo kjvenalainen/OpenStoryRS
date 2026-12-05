@@ -1549,8 +1549,9 @@ impl ClientApp {
                     * u64::from(frame.updates),
             ),
             AvatarMotion::Attack(_) => Duration::from_secs_f64(
-                0.008 * f64::from(frame.updates)
-                    * (1.7 - f64::from(scene.attack_animation_speed) / 10.0).clamp(0.2, 3.0),
+                0.008
+                    * f64::from(frame.updates)
+                    * scene.attack_animation_rate,
             ),
             _ => Duration::from_millis(8 * u64::from(frame.updates)),
         };
@@ -1645,7 +1646,11 @@ impl ClientApp {
                 1 => {
                     // The key-down handler already toggled buffs. Holding the key
                     // must not repeatedly flip their auto-recast state.
-                    if super::client_cash_skills::held_skill_is_toggleable_buff(&self.skill_archive, &self.skills, binding.action) {
+                    if super::client_cash_skills::held_skill_is_toggleable_buff(
+                        &self.skill_archive,
+                        &self.skills,
+                        binding.action,
+                    ) {
                         continue;
                     }
                     if teleport_cast_blocked(binding.action, self.map_scene.as_ref()) {
@@ -1723,12 +1728,25 @@ impl ClientApp {
             attack_stats.weapon_type,
             skill.map(|skill| skill.magic_damage),
         );
+        if skill.is_some() && attack_stats.attack_type == openstory_protocol::AttackType::Magic
+            && skill_id != 2_111_002
+        {
+            attack_stats.speed = attack_speed_with_booster(attack_stats.speed, &self.active_buffs, true, now);
+        }
         if let Some(skill) = skill {
             apply_special_skill_damage_range(&mut attack_stats, skill.id);
             attack_stats.magic_damage = skill.magic_damage;
-            attack_stats.element = self.skill_archive.root()
-                .resolve(&format!("{:03}.img/skill/{:07}", skill.id / 10_000, skill.id))
-                .ok().flatten().and_then(|node| string_property(&node, "elemAttr"))
+            attack_stats.element = self
+                .skill_archive
+                .root()
+                .resolve(&format!(
+                    "{:03}.img/skill/{:07}",
+                    skill.id / 10_000,
+                    skill.id
+                ))
+                .ok()
+                .flatten()
+                .and_then(|node| string_property(&node, "elemAttr"))
                 .and_then(|value| value.bytes().next());
             attack_stats.fixed_damage = skill.fixed_damage;
             if skill.magic_damage && skill.fixed_damage.is_none() {
@@ -1856,8 +1874,6 @@ impl ClientApp {
             Vec::new()
         };
         let skill_hit_effects = Arc::new(skill_hit_effects);
-        let skill_effect_speed_factor =
-            (1.7 - f32::from(attack_stats.speed) / 10.0).clamp(0.2, 3.0);
         let Some(scene) = self.map_scene.as_mut() else {
             return;
         };
@@ -1872,6 +1888,14 @@ impl ClientApp {
         }) else {
             return;
         };
+        let visual_stance = character_skill_visual_stance(
+            &self.skill_archive, &character.look, skill_id, skill_level,
+        ).filter(|visual| scene.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual)))
+            .unwrap_or(stance);
+        let default_rate = (1.7 - f64::from(attack_stats.speed) / 10.0).clamp(0.2, 3.0);
+        let animation_rate = standard_spell_duration(skill_id, attack_stats.speed)
+            .map_or(default_rate, |duration| action_animation_rate(&scene.avatar_frames, visual_stance, duration, default_rate));
+        let skill_effect_speed_factor = animation_rate as f32;
         let attack_range = skill
             .and_then(|skill| skill.attack_range)
             .or_else(|| {
@@ -1907,6 +1931,7 @@ impl ClientApp {
             skill_level,
             stance,
             attack_stats.speed,
+            Some(animation_rate),
             usize::from(hit_count.clamp(1, 15)),
         );
         let target_positions = scene.nearest_attack_targets(
@@ -2028,11 +2053,7 @@ impl ClientApp {
                 (rounded_i16(scene.player.x), rounded_i16(scene.player.y)),
             );
         }
-        let visual_stance = character_skill_visual_stance(
-            &self.skill_archive, &character.look, skill_id, skill_level,
-        ).filter(|visual| scene.avatar_frames.iter().any(|frame| frame.motion == AvatarMotion::Attack(*visual)))
-            .unwrap_or(stance);
-        scene.attack_animation_speed = attack_stats.speed;
+        scene.attack_animation_rate = animation_rate;
         scene.start_attack(visual_stance, &mut self.sprite_draws);
         let regular_action = skill_id == 0
             || character_skill_action_name(
@@ -4264,8 +4285,10 @@ impl ClientApp {
         self.pending_mob_hit_sounds.clear();
         self.sprite_draws = draws;
         self.login_actions = actions;
+        let map_changed = self.map_scene.as_ref().map(|scene| scene.map_id)
+            != map_scene.as_ref().map(|scene| scene.map_id);
         self.map_scene = map_scene;
-        self.minimap_search.scene_replaced();
+        self.minimap_search.scene_replaced(map_changed);
         self.event_list_open = false;
         self.event_list_texture = None;
         self.event_list.clear();

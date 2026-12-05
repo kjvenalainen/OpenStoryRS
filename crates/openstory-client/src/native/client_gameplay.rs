@@ -492,6 +492,7 @@ impl ClientApp {
             || self.map_loading_started_at.is_some()
             || !self.channel_connected
             || self.session.is_none()
+            || self.map_scene.as_ref().is_some_and(|scene| scene.attack_stance.is_some())
         {
             return;
         }
@@ -579,6 +580,9 @@ impl ClientApp {
             self.auto_buff_retry_at
                 .insert(skill_id, now + Duration::from_secs(2));
             self.use_skill(&skill);
+            if self.map_scene.as_ref().is_some_and(|scene| scene.attack_stance.is_some()) {
+                break;
+            }
         }
         if indicators_changed {
             self.refresh_auto_buff_indicators();

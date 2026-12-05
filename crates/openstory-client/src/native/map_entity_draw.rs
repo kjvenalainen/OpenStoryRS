@@ -91,6 +91,7 @@ enum MapActor<'a> {
     Dragon(&'a MapDragonRuntime),
     Pet(&'a MapPetRuntime),
     Mob(&'a MapMobRuntime),
+    DetachedMobHitEffect(&'a DetachedMobHitEffect),
     Mist(&'a openstory_protocol::MapMistSpawn),
     Npc(&'a MapNpcRuntime),
     HiredMerchant(&'a MapHiredMerchantRuntime),
@@ -211,6 +212,22 @@ impl<'a> MapEntityDrawFrame<'a> {
                 let layer =
                     map_entity_foothold_layer(scene, mob.body.foothold_id, mob.x, mob.y);
                 frame.push_layer(layer, (mob.y, 3, object_id, MapActor::Mob(mob)));
+            }
+        }
+        for effect in &scene.detached_mob_hit_effects {
+            if effect.effect.remaining.is_zero() {
+                let layer =
+                    map_entity_foothold_layer(scene, effect.foothold_id, effect.x, effect.y);
+                let priority = if effect.effect.z < 0 { 2 } else { 4 };
+                frame.push_layer(
+                    layer,
+                    (
+                        effect.y,
+                        priority,
+                        effect.object_id,
+                        MapActor::DetachedMobHitEffect(effect),
+                    ),
+                );
             }
         }
         for (&object_id, npc) in &scene.npcs {
@@ -589,6 +606,15 @@ fn append_map_entity_draws<'a>(
                         opacity: 1.0,
                     });
                 }
+            }
+            MapActor::DetachedMobHitEffect(effect) => {
+                append_single_mob_hit_effect_draws(
+                    &effect.effect,
+                    (effect.x - scene.player.x) as f32,
+                    (effect.y - scene.player.y) as f32,
+                    textures,
+                    draws,
+                );
             }
             MapActor::Mob(mob) => {
                 if mob.combat.parent_object_id.is_some() { continue; }

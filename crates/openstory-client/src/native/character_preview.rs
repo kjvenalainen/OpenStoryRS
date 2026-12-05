@@ -15,6 +15,34 @@ fn pirate_action_visual_stance(action: &str) -> Option<u8> {
         .map(|index| 64 + index)
 }
 
+const MAGIC_ACTIONS: &[&str] = &[
+    "shoot1",
+    "swingO3",
+    "alert2",
+    "alert3",
+    "alert4",
+    "magic1",
+    "magic2",
+    "magic3",
+    "shoot6",
+    "paralyze",
+    "meteor",
+    "blizzard",
+    "chainlightning",
+    "genesis",
+    "magic5",
+    "flamegear",
+    "firestrike",
+];
+
+fn magic_action_visual_stance(action: &str) -> Option<u8> {
+    MAGIC_ACTIONS
+        .iter()
+        .position(|name| *name == action)
+        .and_then(|index| u8::try_from(index).ok())
+        .map(|index| 100 + index)
+}
+
 fn transform_action_sprites(
     sprites: &mut [DecodedSprite],
     pivot: (f32, f32),
@@ -130,9 +158,11 @@ fn append_character_animations(
             }
         }
     }
-    if character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149)) {
-        for &action in PIRATE_ACTIONS {
-            let Some(visual_stance) = pirate_action_visual_stance(action) else {
+    {
+        let pirate = character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149));
+        let actions = if pirate { PIRATE_ACTIONS } else { MAGIC_ACTIONS };
+        for &action in actions {
+            let Some(visual_stance) = (if pirate { pirate_action_visual_stance(action) } else { magic_action_visual_stance(action) }) else {
                 continue;
             };
             let path = format!("000020{:02}.img/{action}", look.skin);
@@ -144,11 +174,10 @@ fn append_character_animations(
                 continue;
             };
             for frame in numeric_children(&sequence)? {
-                let Some(body_action) = string_property(&frame, "action") else {
-                    continue;
-                };
-                let Some(body_frame) =
-                    integer_property(&frame, "frame").and_then(|v| u8::try_from(v).ok())
+                let body_action = string_property(&frame, "action").unwrap_or_else(|| action.to_owned());
+                let Some(body_frame) = integer_property(&frame, "frame")
+                    .and_then(|v| u8::try_from(v).ok())
+                    .or_else(|| frame.name().ok()?.parse::<u8>().ok())
                 else {
                     continue;
                 };

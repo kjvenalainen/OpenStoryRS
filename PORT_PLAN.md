@@ -350,7 +350,9 @@ and sends the matching selection index.
   clears that preview. World-map links show their NX overlay on
   hover and open the linked region when clicked. The legacy `UIWorldMap.cpp` creates
   `BtAutoFly_1` and `BtNaviRegister` controls, but `button_pressed` has no actions for either
-  ID, and the matching Cosmic source has no world-map travel/register packet. Rust adds a
+  ID, and the matching Cosmic source has no world-map travel/register packet. Opening the
+  map selects the regional panel containing the current field when the NX catalog includes it.
+  Rust adds a
   `World View` button that follows `parentMap` to the overview. Entering a map sends a hidden
   `@towns` request and caches visited towns for the active character, so the world map can use
   them immediately; the

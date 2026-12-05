@@ -105,6 +105,7 @@ impl ClientApp {
             hidden: false,
             mount,
             attack_speed: 6,
+            attack_animation_rate: 1.1,
             attack_stance: None,
             speech_bubble_remaining: None,
             chalkboard: None,
