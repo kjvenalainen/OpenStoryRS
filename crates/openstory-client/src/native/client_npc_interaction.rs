@@ -61,6 +61,7 @@ impl ClientApp {
             speaker: 0,
             text,
             number_bounds: None,
+            styles: Vec::new(),
             navigation: None,
         });
         if let Some(ui) = self.npc_dialogue.as_mut() {
@@ -125,6 +126,7 @@ impl ClientApp {
                             speaker: 0,
                             text,
                             number_bounds: None,
+                            styles: Vec::new(),
                             navigation: None,
                         });
                         if let Some(ui) = self.npc_dialogue.as_mut() {
@@ -329,6 +331,7 @@ impl ClientApp {
             speaker: 0,
             text,
             number_bounds: None,
+            styles: Vec::new(),
             navigation: None,
         });
         if let Some(ui) = self.npc_dialogue.as_mut() {

@@ -53,27 +53,24 @@ impl ClientApp {
 
     pub(super) fn reset_quest_helper_tracking(&mut self) {
         self.quest_helper_order = self
-            .quest_log
-            .started
-            .iter()
-            .map(|quest| quest.id)
-            .collect();
-        self.quest_helper_progress = self
-            .quest_log
-            .started
-            .iter()
-            .map(|quest| {
-                (
-                    quest.id,
-                    quest_helper_progress_snapshot(
-                        quest,
-                        &self.quest_archive,
-                        self.inventory.as_ref(),
-                    ),
-                )
-            })
-            .collect();
-        self.quest_helper_tracking_initialized = true;
+            .quest_order_character_id
+            .map(settings::load_quest_helper_order)
+            .unwrap_or_default();
+        self.quest_helper_tracking_initialized = false;
+        sync_quest_helper_order(
+            &self.quest_log,
+            &self.quest_archive,
+            self.inventory.as_ref(),
+            &mut self.quest_helper_order,
+            &mut self.quest_helper_progress,
+            &mut self.quest_helper_tracking_initialized,
+        );
+        if let Some(character_id) = self.quest_order_character_id
+            && let Err(error) =
+                settings::save_quest_helper_order(character_id, &self.quest_helper_order)
+        {
+            eprintln!("OpenStoryRS: could not save quest helper order: {error}");
+        }
     }
 
     fn register_inventory_item_click(
@@ -2373,5 +2370,39 @@ mod quest_acquisition_order_tests {
                 .collect::<Vec<_>>(),
             [3615, 3617]
         );
+    }
+
+    #[test]
+    fn helper_moves_recent_progress_to_the_front_and_removes_finished_quests() {
+        let quest = |id, data: &str| QuestEntry {
+            id,
+            data: data.into(),
+        };
+        let log = QuestLog {
+            started: vec![quest(1, "000"), quest(2, "001"), quest(3, "000")],
+            completed: vec![],
+        };
+        let snapshot = |data: &str, count| QuestHelperProgressSnapshot {
+            data: data.into(),
+            item_counts: vec![(100, count)],
+        };
+        let previous = HashMap::from([
+            (1, snapshot("000", 0)),
+            (2, snapshot("000", 0)),
+            (3, snapshot("000", 1)),
+            (4, snapshot("000", 0)),
+        ]);
+        let current = HashMap::from([
+            (1, snapshot("000", 0)),
+            (2, snapshot("001", 0)),
+            (3, snapshot("000", 1)),
+        ]);
+        let mut order = vec![3, 1, 4, 2];
+        update_quest_helper_order(&log, &mut order, &previous, &current);
+        assert_eq!(order, [2, 3, 1]);
+        let mut next = current.clone();
+        next.insert(1, snapshot("000", 1));
+        update_quest_helper_order(&log, &mut order, &current, &next);
+        assert_eq!(order, [1, 2, 3]);
     }
 }

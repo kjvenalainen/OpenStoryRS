@@ -729,6 +729,19 @@ mod npc_dialogue_reference_tests {
 
     #[test]
     #[ignore = "requires existing local NX assets"]
+    fn style_names_keep_server_order_and_fall_back_for_unknown_ids() {
+        let directory = AssetDirectory::resolve_and_validate(None).unwrap();
+        let strings = NxArchive::open(directory.root().join("String.nx")).unwrap();
+        assert_eq!(npc_style_selections(&[30030, 20000, 49999, 0], &strings), vec![
+            (0, "Black Buzz".to_owned()),
+            (1, "Male 1 (Black)".to_owned()),
+            (2, "Style 3".to_owned()),
+            (3, "Style 4".to_owned()),
+        ]);
+    }
+
+    #[test]
+    #[ignore = "requires existing local NX assets"]
     fn character_name_macros_expand_without_consuming_other_text() {
         let directory = AssetDirectory::resolve_and_validate(None).unwrap();
         let strings = NxArchive::open(directory.root().join("String.nx")).unwrap();
@@ -777,6 +790,16 @@ mod npc_dialogue_viewport_tests {
     use super::*;
 
     #[test]
+    fn dialogue_body_reflows_single_breaks_and_keeps_paragraphs() {
+        assert_eq!(
+            reflow_npc_dialogue_body("Hello\nthere.\n\nNext\nline."),
+            "Hello there.\n\nNext line."
+        );
+        assert_eq!(reflow_npc_dialogue_body("Hello\n  world"), "Hello world");
+        assert_eq!(reflow_npc_dialogue_body("Hello\n"), "Hello");
+    }
+
+    #[test]
     fn long_dialogue_and_scrolled_text_stay_above_the_footer() {
         let font = fontdue::Font::from_bytes(include_bytes!("../../assets/fonts/Roboto-Regular.ttf").as_slice(), fontdue::FontSettings::default()).unwrap();
         let text = "A long line of dialogue that must remain inside the text viewport. ".repeat(30);
@@ -792,6 +815,28 @@ mod npc_dialogue_viewport_tests {
             assert!(pixels[NpcDialogueLayout::BOTTOM_Y * NpcDialogueLayout::WIDTH * 4..].iter().all(|&pixel| pixel == 0));
         }
     }
+}
+
+fn reflow_npc_dialogue_body(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut pending_breaks = 0;
+    for line in text.split('\n') {
+        let line = line.trim();
+        if line.is_empty() {
+            pending_breaks += 1;
+            continue;
+        }
+        if !output.is_empty() {
+            if pending_breaks > 0 {
+                output.push_str("\n\n");
+            } else {
+                output.push(' ');
+            }
+        }
+        output.push_str(line);
+        pending_breaks = 0;
+    }
+    output
 }
 
 fn dialogue_text_content_height(
@@ -955,6 +1000,8 @@ fn render_npc_dialogue(
             Some([255, 255, 255]),
         );
     }
+    let text = reflow_npc_dialogue_body(text);
+    let text = text.as_str();
     let body_style = ui_foundation::UiTextRole::Body.style();
     let text_content_height = if text.trim().is_empty() {
         0
@@ -967,15 +1014,16 @@ fn render_npc_dialogue(
             inline_icons,
         )
     };
-    let text_view_height = if message_type == 4 {
-        npc_dialogue_selection_text_view_height(
+    let text_view_height = if matches!(message_type, 4 | 7) {
+        let height = npc_dialogue_selection_text_view_height(
             text_content_height,
             selections,
             first_visible_selection,
             font,
             body_style.size,
             inline_icons,
-        )
+        );
+        if message_type == 7 { height.min(60) } else { height }
     } else {
         npc_dialogue_text_view_height(message_type)
     };
@@ -1010,7 +1058,7 @@ fn render_npc_dialogue(
     }
 
     let mut buttons = Vec::new();
-    if message_type == 4 {
+    if matches!(message_type, 4 | 7) {
         let visible_rows = npc_dialogue_selection_visible_rows(
             text_view_height,
             selections,
@@ -1396,6 +1444,114 @@ fn render_npc_dialogue(
         text_max_scroll,
         text_view_height,
     )
+}
+
+fn npc_style_selections(styles: &[i32], strings: &NxArchive) -> Vec<(i32, String)> {
+    styles
+        .iter()
+        .enumerate()
+        .map(|(index, &style)| {
+            let category = match style {
+                20_000..=29_999 => Some("Face"),
+                30_000..=49_999 => Some("Hair"),
+                _ => None,
+            };
+            let name = category
+                .and_then(|category| {
+                    nx_string_value(strings, &format!("Eqp.img/Eqp/{category}/{style}/name"))
+                })
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| format!("Style {}", index + 1));
+            (index as i32, name)
+        })
+        .collect()
+}
+
+fn render_npc_style_preview(
+    pixels: &mut [u8],
+    buttons: &mut Vec<NpcDialogueButton>,
+    ui_archive: &NxArchive,
+    character_archive: &NxArchive,
+    look: Option<&openstory_protocol::CharacterLook>,
+    style: Option<i32>,
+) {
+    let width = NpcDialogueLayout::WIDTH + NpcDialogueLayout::PORTRAIT_LEFT_PADDING;
+    let height = NpcDialogueLayout::HEIGHT + NpcDialogueLayout::PORTRAIT_TOP_PADDING;
+    let left = NpcDialogueLayout::PORTRAIT_LEFT_PADDING;
+    let top = NpcDialogueLayout::PORTRAIT_TOP_PADDING;
+    let mut portrait = vec![0; 80 * 90 * 4];
+    fill_dialogue_rect(&mut portrait, 80, 90, 0, 0, 80, 90, [245, 245, 245, 255]);
+    if let (Some(look), Some(style)) = (look, style) {
+        let mut look = look.clone();
+        match style {
+            0..=9 => look.skin = style as u8,
+            20_000..=29_999 => look.face_id = style,
+            30_000..=49_999 => look.hair_id = style,
+            _ => {}
+        }
+        // Headwear would hide the very appearance the player is choosing.
+        look.equips.retain(|(slot, _)| slot.unsigned_abs() != 1);
+        look.masked_equips
+            .retain(|(slot, _)| slot.unsigned_abs() != 1);
+        let mut sprites = Vec::new();
+        if append_character_preview(
+            &mut sprites,
+            character_archive,
+            &look,
+            40.0,
+            78.0,
+            1.0,
+            false,
+            &mut MapArtCache::default(),
+        )
+        .is_ok()
+        {
+            for sprite in sprites {
+                composite_bgra_pixels(
+                    &mut portrait,
+                    80,
+                    90,
+                    &sprite.pixels,
+                    sprite.texture_width as usize,
+                    sprite.texture_height as usize,
+                    sprite.rect.x.round() as i32,
+                    sprite.rect.y.round() as i32,
+                );
+            }
+        }
+    }
+    composite_bgra_pixels(
+        pixels,
+        width,
+        height,
+        &portrait,
+        80,
+        90,
+        (left + 400) as i32,
+        (top + 112) as i32,
+    );
+    let mut overlay = vec![0; NpcDialogueLayout::WIDTH * NpcDialogueLayout::HEIGHT * 4];
+    push_nx_dialogue_button(
+        &mut overlay,
+        buttons,
+        ui_archive,
+        NpcDialogueLayout::WIDTH,
+        NpcDialogueLayout::HEIGHT,
+        "UIWindow.img/UtilDlgEx/BtOK/normal/0",
+        NpcDialogueLayout::OK_X,
+        NpcDialogueLayout::BUTTON_Y,
+        NpcDialogueAction::SubmitStyle,
+    );
+    composite_bgra_pixels(
+        pixels,
+        width,
+        height,
+        &overlay,
+        NpcDialogueLayout::WIDTH,
+        NpcDialogueLayout::HEIGHT,
+        left as i32,
+        top as i32,
+    );
 }
 
 fn push_nx_yes_no_buttons(

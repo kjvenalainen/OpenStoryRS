@@ -2206,7 +2206,7 @@ impl ApplicationHandler for ClientApp {
                                         self.rebuild_npc_dialogue();
                                     }
                                     PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::ArrowDown)
-                                        if message_type == 4 && !event.repeat =>
+                                        if matches!(message_type, 4 | 7) && !event.repeat =>
                                     {
                                         let direction = match event.physical_key {
                                             PhysicalKey::Code(KeyCode::ArrowUp) => -1,

@@ -161,7 +161,7 @@ pub use gameplay::{
     give_fame_packet, heal_over_time_packet, invite_to_party_packet, join_party_packet,
     leave_party_packet, mob_attack_damage_packet, move_mob, move_mob_action, move_pet, move_player,
     multi_chat_packet, npc_shop_item_action, npc_shop_leave, npc_shop_recharge, npc_talk_more,
-    npc_talk_number, npc_talk_selection, npc_talk_text, parse_add_cooldown, parse_auto_hp_pot,
+    npc_talk_number, npc_talk_selection, npc_talk_style, npc_talk_text, parse_add_cooldown, parse_auto_hp_pot,
     parse_auto_mp_pot, parse_blow_weather, parse_buddy_list, parse_chair_cancel, parse_chair_show,
     parse_character_buff_cancel, parse_character_buff_update, parse_character_info,
     parse_character_stat_update, parse_chat_received, parse_clear_avatar_megaphone, parse_clock,

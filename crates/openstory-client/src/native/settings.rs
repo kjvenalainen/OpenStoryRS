@@ -734,7 +734,14 @@ pub(super) fn save_dialog_window_offset(name: &str, x: f32, y: f32) -> Result<Pa
 }
 
 pub(super) fn load_quest_order(character_id: i32) -> Vec<i16> {
-    let key = format!("QuestOrder{character_id}");
+    load_quest_ids(&format!("QuestOrder{character_id}"))
+}
+
+pub(super) fn load_quest_helper_order(character_id: i32) -> Vec<i16> {
+    load_quest_ids(&format!("QuestHelperOrder{character_id}"))
+}
+
+fn load_quest_ids(key: &str) -> Vec<i16> {
     let contents = settings_path()
         .and_then(|path| fs::read_to_string(path).ok())
         .unwrap_or_default();
@@ -754,13 +761,20 @@ pub(super) fn load_quest_order(character_id: i32) -> Vec<i16> {
 }
 
 pub(super) fn save_quest_order(character_id: i32, order: &[i16]) -> Result<PathBuf, String> {
-    let key = format!("QuestOrder{character_id}");
+    save_quest_ids(&format!("QuestOrder{character_id}"), order)
+}
+
+pub(super) fn save_quest_helper_order(character_id: i32, order: &[i16]) -> Result<PathBuf, String> {
+    save_quest_ids(&format!("QuestHelperOrder{character_id}"), order)
+}
+
+fn save_quest_ids(key: &str, order: &[i16]) -> Result<PathBuf, String> {
     let value = order
         .iter()
         .map(i16::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    update_settings_file(&[(&key, value)], &[])
+    update_settings_file(&[(key, value)], &[])
 }
 
 fn update_settings_file(

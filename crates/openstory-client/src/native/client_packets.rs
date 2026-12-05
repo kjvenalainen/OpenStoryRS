@@ -3166,6 +3166,7 @@ impl ClientApp {
                     speaker: 0,
                     text: message.clone(),
                     number_bounds: None,
+                    styles: Vec::new(),
                     navigation: None,
                 });
                 self.push_chat_line(message, [255, 222, 112]);

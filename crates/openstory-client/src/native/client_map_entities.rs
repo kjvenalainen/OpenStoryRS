@@ -1169,6 +1169,11 @@ impl ClientApp {
         );
         let (text, selections) = if dialogue.message_type == 4 {
             parse_npc_selections(&formatted_text)
+        } else if dialogue.message_type == 7 {
+            (
+                formatted_text.clone(),
+                npc_style_selections(&dialogue.styles, &self.string_archive),
+            )
         } else {
             (formatted_text.clone(), Vec::new())
         };
@@ -1176,30 +1181,41 @@ impl ClientApp {
             .number_bounds
             .map(|(default, _, _)| default.to_string())
             .unwrap_or_default();
-        let visible_text = if dialogue.message_type == 4 {
+        let visible_text = if matches!(dialogue.message_type, 4 | 7) {
             text.as_str()
         } else {
             ""
         };
-        let (pixels, panel, buttons, text_max_scroll, text_view_height) = render_npc_dialogue(
-            &self.font,
-            &self.legacy_ui_archive,
-            &self.npc_archive,
-            &self.string_archive,
-            dialogue.npc_id,
-            dialogue.speaker,
-            dialogue.message_type,
-            dialogue.navigation,
-            dialogue.number_bounds,
-            visible_text,
-            0,
-            &inline_icons,
-            &selections,
-            0,
-            0,
-            None,
-            &input,
-        );
+        let (mut pixels, panel, mut buttons, text_max_scroll, text_view_height) =
+            render_npc_dialogue(
+                &self.font,
+                &self.legacy_ui_archive,
+                &self.npc_archive,
+                &self.string_archive,
+                dialogue.npc_id,
+                dialogue.speaker,
+                dialogue.message_type,
+                dialogue.navigation,
+                dialogue.number_bounds,
+                visible_text,
+                0,
+                &inline_icons,
+                &selections,
+                0,
+                0,
+                None,
+                &input,
+            );
+        if dialogue.message_type == 7 {
+            render_npc_style_preview(
+                &mut pixels,
+                &mut buttons,
+                &self.legacy_ui_archive,
+                &self.character_archive,
+                self.active_character.as_ref().map(|c| &c.look),
+                dialogue.styles.first().copied(),
+            );
+        }
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
@@ -1210,7 +1226,7 @@ impl ClientApp {
         ) {
             Ok(texture) => {
                 let opening_dialogue = self.npc_dialogue.is_none();
-                let visible_text_chars = if dialogue.message_type == 4 {
+                let visible_text_chars = if matches!(dialogue.message_type, 4 | 7) {
                     text.chars().count()
                 } else {
                     0
@@ -2209,28 +2225,42 @@ impl ClientApp {
         let text_scroll = ui.text_scroll;
         let text = if state.message_type == 4 {
             parse_npc_selections(&dialogue_text).0
+        } else if state.message_type == 7 {
+            dialogue_text.clone()
         } else {
             dialogue_text.chars().take(ui.visible_text_chars).collect()
         };
-        let (pixels, panel, buttons, text_max_scroll, text_view_height) = render_npc_dialogue(
-            &self.font,
-            &self.legacy_ui_archive,
-            &self.npc_archive,
-            &self.string_archive,
-            state.npc_id,
-            state.speaker,
-            state.message_type,
-            state.navigation,
-            state.number_bounds,
-            &text,
-            text_scroll,
-            &inline_icons,
-            &selections,
-            selected_selection,
-            first_visible_selection,
-            hovered_selection,
-            &input,
-        );
+        let (mut pixels, panel, mut buttons, text_max_scroll, text_view_height) =
+            render_npc_dialogue(
+                &self.font,
+                &self.legacy_ui_archive,
+                &self.npc_archive,
+                &self.string_archive,
+                state.npc_id,
+                state.speaker,
+                state.message_type,
+                state.navigation,
+                state.number_bounds,
+                &text,
+                text_scroll,
+                &inline_icons,
+                &selections,
+                selected_selection,
+                first_visible_selection,
+                hovered_selection,
+                &input,
+            );
+        if state.message_type == 7 {
+            let index = hovered_selection.unwrap_or(selected_selection);
+            render_npc_style_preview(
+                &mut pixels,
+                &mut buttons,
+                &self.legacy_ui_archive,
+                &self.character_archive,
+                self.active_character.as_ref().map(|c| &c.look),
+                state.styles.get(index).copied(),
+            );
+        }
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
@@ -2307,7 +2337,22 @@ impl ClientApp {
                 response,
             )),
             NpcDialogueAction::Select(selection) => {
+                if ui.state.message_type == 7 {
+                    if let Some(ui) = self.npc_dialogue.as_mut() {
+                        ui.selected_selection = selection as usize;
+                    }
+                    self.rebuild_npc_dialogue();
+                    return;
+                }
                 Ok(openstory_protocol::npc_talk_selection(selection))
+            }
+            NpcDialogueAction::SubmitStyle => {
+                if ui.state.styles.get(ui.selected_selection).is_none() {
+                    return;
+                }
+                Ok(openstory_protocol::npc_talk_style(
+                    ui.selected_selection as u8,
+                ))
             }
             NpcDialogueAction::SubmitText => openstory_protocol::npc_talk_text(&ui.input),
             NpcDialogueAction::SubmitNumber => {
@@ -2586,7 +2631,9 @@ impl ClientApp {
             return false;
         };
         let total_chars = dialogue.text.chars().count();
-        if dialogue.state.message_type == 4 || dialogue.visible_text_chars >= total_chars {
+        if matches!(dialogue.state.message_type, 4 | 7)
+            || dialogue.visible_text_chars >= total_chars
+        {
             return false;
         }
         dialogue.visible_text_chars = total_chars;
@@ -2640,6 +2687,7 @@ impl ClientApp {
                 0 | 1 | 5 | 6 | 12 => Some(NpcDialogueAction::More(1)),
                 2 => Some(NpcDialogueAction::SubmitText),
                 3 => Some(NpcDialogueAction::SubmitNumber),
+                7 => Some(NpcDialogueAction::SubmitStyle),
                 4 => ui
                     .selections
                     .get(ui.selected_selection)
@@ -2655,7 +2703,7 @@ impl ClientApp {
         let Some(dialogue) = self.npc_dialogue.as_mut() else {
             return;
         };
-        if dialogue.state.message_type != 4 || dialogue.selections.is_empty() {
+        if !matches!(dialogue.state.message_type, 4 | 7) || dialogue.selections.is_empty() {
             return;
         }
         let visible_selection_count = dialogue

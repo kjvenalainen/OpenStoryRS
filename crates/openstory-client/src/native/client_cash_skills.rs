@@ -1591,6 +1591,7 @@ impl ClientApp {
     }
 
     pub(super) fn refresh_quest_helper_texture(&mut self) {
+        let previous_order = self.quest_helper_order.clone();
         sync_quest_helper_order(
             &self.quest_log,
             &self.quest_archive,
@@ -1599,6 +1600,13 @@ impl ClientApp {
             &mut self.quest_helper_progress,
             &mut self.quest_helper_tracking_initialized,
         );
+        if self.quest_helper_order != previous_order
+            && let Some(character_id) = self.quest_order_character_id
+            && let Err(error) =
+                settings::save_quest_helper_order(character_id, &self.quest_helper_order)
+        {
+            eprintln!("OpenStoryRS: could not save quest helper order: {error}");
+        }
         let entries = quest_helper_entries(
             &self.quest_log,
             &self.quest_helper_order,

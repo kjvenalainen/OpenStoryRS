@@ -128,7 +128,9 @@ pub struct CharacterLook {
     pub skin: u8,
     pub face_id: i32,
     pub hair_id: i32,
+    /// Visible equipment in avatar look packets.
     pub equips: Vec<(i8, i32)>,
+    /// Equipment covered by visible cash items in avatar look packets.
     pub masked_equips: Vec<(i8, i32)>,
     /// Equipped weapon recorded from inventory snapshots and local appearance updates.
     pub weapon_id: i32,

@@ -2932,6 +2932,7 @@ enum NpcDialogueAction {
     More(i8),
     Select(i32),
     SubmitText,
+    SubmitStyle,
     SubmitNumber,
     AdjustNumber(i32),
 }

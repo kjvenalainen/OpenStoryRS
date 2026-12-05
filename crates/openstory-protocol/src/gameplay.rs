@@ -1338,6 +1338,7 @@ pub struct NpcDialogue {
     pub speaker: i8,
     pub text: String,
     pub number_bounds: Option<(i32, i32, i32)>,
+    pub styles: Vec<i32>,
     /// Previous/next buttons on a normal v83 dialogue page.
     pub navigation: Option<(bool, bool)>,
 }
@@ -3085,6 +3086,14 @@ pub fn parse_npc_dialogue(bytes: &[u8]) -> Result<NpcDialogue, PacketError> {
     } else {
         None
     };
+    let styles = if message_type == 7 {
+        let count = packet.read_u8()? as usize;
+        (0..count)
+            .map(|_| packet.read_i32())
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
     let navigation = if message_type == 0 {
         Some((packet.read_u8()? != 0, packet.read_u8()? != 0))
     } else {
@@ -3096,6 +3105,7 @@ pub fn parse_npc_dialogue(bytes: &[u8]) -> Result<NpcDialogue, PacketError> {
         speaker,
         text,
         number_bounds,
+        styles,
         navigation,
     })
 }
@@ -3466,6 +3476,14 @@ pub fn npc_talk_selection(selection: i32) -> Vec<u8> {
     packet.write_i8(4);
     packet.write_i8(1);
     packet.write_i32(selection);
+    packet.into_bytes()
+}
+
+pub fn npc_talk_style(selection: u8) -> Vec<u8> {
+    let mut packet = PacketWriter::new(OPCODE_NPC_TALK_MORE);
+    packet.write_i8(7);
+    packet.write_i8(1);
+    packet.write_u8(selection);
     packet.into_bytes()
 }
 
@@ -4713,6 +4731,31 @@ mod npc_dialogue_packet_tests {
         packet.write_u8(previous);
         packet.write_u8(next);
         packet.into_bytes()
+    }
+
+    #[test]
+    fn style_dialogue_reads_options_and_sends_the_selected_index() {
+        let mut packet = PacketWriter::new(OPCODE_NPC_DIALOGUE);
+        packet.write_u8(4);
+        packet.write_i32(1012100);
+        packet.write_i8(7);
+        packet.write_i8(0);
+        packet.write_string("Choose a style").unwrap();
+        packet.write_u8(2);
+        packet.write_i32(30030);
+        packet.write_i32(30040);
+        let bytes = packet.into_bytes();
+        assert_eq!(
+            parse_npc_dialogue(&bytes).unwrap().styles,
+            vec![30030, 30040]
+        );
+        for length in 0..bytes.len() {
+            assert!(parse_npc_dialogue(&bytes[..length]).is_err());
+        }
+        assert_eq!(
+            npc_talk_style(1),
+            vec![OPCODE_NPC_TALK_MORE as u8, 0, 7, 1, 1]
+        );
     }
 
     #[test]

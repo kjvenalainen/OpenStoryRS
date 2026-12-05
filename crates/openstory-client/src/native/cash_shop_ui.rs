@@ -1713,9 +1713,11 @@ fn try_on_cash_shop_item(look: &mut openstory_protocol::CharacterLook, item_id: 
         if slot == 11 {
             look.weapon_sticker_id = 0;
         }
-        look.masked_equips
-            .retain(|(equipped_slot, _)| *equipped_slot != slot);
-        look.masked_equips.push((slot, item_id));
+        let visual_slot = super::character_equip_visual_slot(item_id);
+        look.equips.retain(|(_, equipped_id)| {
+            super::character_equip_visual_slot(*equipped_id) != visual_slot
+        });
+        look.equips.push((slot, item_id));
     }
 }
 
@@ -2442,6 +2444,27 @@ impl Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cash_appearance_and_try_on_hide_covered_equipment() {
+        let mut look = openstory_protocol::CharacterLook {
+            equips: vec![(1, 1_002_235), (11, 1_302_000)],
+            masked_equips: vec![(1, 1_000_000)],
+            weapon_sticker_id: 1_702_000,
+            ..Default::default()
+        };
+        let visible = super::super::character_visual_equips(&look);
+        assert!(visible.iter().any(|(_, id)| *id == 1_002_235));
+        assert!(!visible.iter().any(|(_, id)| *id == 1_000_000));
+        assert!(visible.iter().any(|(_, id)| *id == 1_702_000));
+        assert!(!visible.iter().any(|(_, id)| *id == 1_302_000));
+
+        try_on_cash_shop_item(&mut look, 1_002_236);
+        let visible = super::super::character_visual_equips(&look);
+        assert!(visible.iter().any(|(_, id)| *id == 1_002_236));
+        assert!(!visible.iter().any(|(_, id)| *id == 1_002_235));
+        assert!(!visible.iter().any(|(_, id)| *id == 1_000_000));
+    }
 
     #[test]
     fn centered_shop_inputs_match_hit_and_scroll_regions() {

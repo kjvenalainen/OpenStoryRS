@@ -166,6 +166,8 @@ pub(super) const CASES: &[&str] = &[
     "panel-npc-chat-navigation",
     "panel-npc-chat-text-input",
     "panel-npc-chat-number-input",
+    "panel-npc-chat-style",
+    "panel-npc-chat-face-style",
     "panel-revive-character",
     "hud-clock",
     "panel-wedding",

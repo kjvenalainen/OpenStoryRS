@@ -451,13 +451,12 @@ fn append_character_equipment(
 
 /// Returns the visible item for each visual equipment slot. OpenStory's
 /// `CharEquips::add_equip` stores clothing by the item's equip category, so a
-/// later cap/top/weapon replaces what was already in that category. Server
-/// masked equips, cash shop try-ons, and the weapon sticker are applied after
-/// regular equips and therefore take precedence even when their signed
-/// inventory slot differs.
+/// later cap/top/weapon replaces what was already in that category. The
+/// server's masked equips are covered items, not visible overlays. Inventory
+/// snapshots place cash equipment after regular equipment in the visible list.
 fn character_visual_equips(look: &openstory_protocol::CharacterLook) -> Vec<(i8, i32)> {
     let mut equips = Vec::new();
-    for &(slot, item_id) in look.equips.iter().chain(&look.masked_equips) {
+    for &(slot, item_id) in &look.equips {
         let Some(visual_slot) = character_equip_visual_slot(item_id) else {
             continue;
         };

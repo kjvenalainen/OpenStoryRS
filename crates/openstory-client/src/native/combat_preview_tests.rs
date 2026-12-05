@@ -627,7 +627,7 @@ fn skill_ground_checks_distinguish_casts_jumps_and_climbing() {
     use openstory_core::combat::skill_position_allows_cast;
     for skill in [
         2_001_004, 2_001_005, 2_101_003, 2_101_004, 2_101_005, 2_201_003, 2_201_004, 2_201_005,
-        2_111_006, 2_211_006,
+        2_111_006, 2_211_002, 2_211_006,
     ] {
         assert!(skill_position_allows_cast(skill, true, false));
         assert!(!skill_position_allows_cast(skill, false, false));

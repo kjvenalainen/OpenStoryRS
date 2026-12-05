@@ -337,6 +337,8 @@ pub(super) fn run(
                 | "panel-npc-chat-navigation"
                 | "panel-npc-chat-text-input"
                 | "panel-npc-chat-number-input"
+                | "panel-npc-chat-style"
+                | "panel-npc-chat-face-style"
         ) {
             let backdrop = if *name == "panel-npc-chat-icarus" {
                 "page-kerning-city"
@@ -349,7 +351,7 @@ pub(super) fn run(
             let (pixels, (x, y, width, height)) = if *name != "panel-npc-chat" {
                 let (npc_id, message_type, navigation, raw_text) = match *name {
                     "panel-npc-chat-long" | "panel-npc-chat-long-scrolled" => (2004, 0, None,
-                        (1..=18).map(|index| format!("Line {index}: A longer dialogue should remain inside the window.\n")).collect()),
+                        (1..=18).map(|index| format!("Line {index}: A longer dialogue\nshould remain inside the window.\n")).collect()),
                     "panel-npc-chat-holy-stone" => (2_030_006, 0, None,
                         "Bring me a Dark Crystal to proceed with the trial.".to_owned()),
                     "panel-npc-chat-menu" => {
@@ -378,6 +380,8 @@ pub(super) fn run(
                     "panel-npc-chat-icarus" => (1_052_106, 0, None,
                         nx_string_value(quests, "Say.img/28272/0/yes/0")
                             .ok_or("missing Icarus's Octopus quest dialogue")?),
+                    "panel-npc-chat-style" | "panel-npc-chat-face-style" => (1012100, 7, None,
+                        "I can totally change up your hairstyle and make it look so good. With your coupon, I will take care of the rest. Choose the style of your liking!".to_owned()),
                     "panel-npc-chat-text-input" => (2004, 2, None,
                         "What would you like to say?".to_owned()),
                     "panel-npc-chat-number-input" => (2004, 3, None,
@@ -399,8 +403,15 @@ pub(super) fn run(
                     ui,
                     &mut HashMap::new(),
                 );
+                let styles: &[i32] = if *name == "panel-npc-chat-face-style" {
+                    &[20000, 20001, 20002, 20003, 20004]
+                } else {
+                    &[30030, 30040, 30050, 30060, 30070]
+                };
                 let (plain, selections) = if message_type == 4 {
                     parse_npc_selections(&text)
+                } else if message_type == 7 {
+                    (text, npc_style_selections(styles, strings))
                 } else {
                     (text, Vec::new())
                 };
@@ -410,7 +421,7 @@ pub(super) fn run(
                     npc_id
                 };
                 let number_bounds = (*name == "panel-npc-chat-number-input").then_some((1, 1, 7));
-                let (pixels, panel, _, _, _) = render_npc_dialogue(
+                let (mut pixels, panel, mut buttons, _, _) = render_npc_dialogue(
                     font,
                     legacy_ui,
                     npcs,
@@ -437,6 +448,9 @@ pub(super) fn run(
                         _ => "",
                     },
                 );
+                if message_type == 7 {
+                    render_npc_style_preview(&mut pixels, &mut buttons, legacy_ui, characters, Some(&fixture_look()), styles.first().copied());
+                }
                 (pixels, (panel.x, panel.y, panel.width, panel.height))
             } else {
                 super::render_npc_dialogue_preview(font, legacy_ui, npcs, strings)
@@ -2217,7 +2231,8 @@ fn build_scene(
                 }
             } else {
                 let mut look = fixture_look();
-                look.masked_equips.push((1, 1_002_235));
+                look.equips.push((1, 1_002_235));
+                look.masked_equips.push((1, 1_000_000));
                 look.weapon_sticker_id = 1_702_000;
                 look.pet_ids[0] = 5_000_000;
                 // One selected character plus five open slots shows the native

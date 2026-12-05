@@ -6,9 +6,9 @@ fn quest_ids_for_tab(
     font: &fontdue::Font,
 ) -> Vec<i16> {
     let ids: Vec<i16> = match tab {
-        QuestLogTab::Active => log.started.iter().map(|quest| quest.id).collect(),
+        QuestLogTab::Active => log.started.iter().rev().map(|quest| quest.id).collect(),
         QuestLogTab::Available => available.iter().map(|(id, _)| *id).collect(),
-        QuestLogTab::Completed => log.completed.iter().map(|quest| quest.id).collect(),
+        QuestLogTab::Completed => log.completed.iter().rev().map(|quest| quest.id).collect(),
     };
     ids.into_iter()
         .filter(|id| quest_is_displayable(archive, *id, font))
@@ -885,12 +885,27 @@ fn sync_quest_helper_order(
         .collect();
 
     if !*initialized {
-        *order = log.started.iter().map(|quest| quest.id).collect();
+        let current_ids: HashSet<i16> = current_progress.keys().copied().collect();
+        let mut seen = HashSet::new();
+        order.retain(|id| current_ids.contains(id) && seen.insert(*id));
+        order.extend(log.started.iter().rev().filter_map(|quest| {
+            seen.insert(quest.id).then_some(quest.id)
+        }));
         *previous_progress = current_progress;
         *initialized = true;
         return;
     }
 
+    update_quest_helper_order(log, order, previous_progress, &current_progress);
+    *previous_progress = current_progress;
+}
+
+fn update_quest_helper_order(
+    log: &openstory_protocol::QuestLog,
+    order: &mut Vec<i16>,
+    previous_progress: &HashMap<i16, QuestHelperProgressSnapshot>,
+    current_progress: &HashMap<i16, QuestHelperProgressSnapshot>,
+) {
     let current_ids: HashSet<i16> = current_progress.keys().copied().collect();
     let newly_started: HashSet<i16> = current_ids
         .iter()
@@ -938,7 +953,6 @@ fn sync_quest_helper_order(
     );
     *order = next_order;
 
-    *previous_progress = current_progress;
 }
 
 fn quest_helper_entries(
