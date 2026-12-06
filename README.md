@@ -375,9 +375,12 @@ and damage. Dawn Warrior and Wind Archer Final Attack also require their active 
 stances and show normal, critical, or miss feedback above mobs. `DAMAGE_PLAYER` packets
 show bounded damage/miss indicators and server-directed recoil above remote characters;
 `LEFT_KNOCK_BACK` applies the v83 leftward movement impulse to the local player.
-Body-attacking mobs use NX
-attack values and current-frame bounds to send v83 `TAKE_DAMAGE`; equipped WDEF and Achilles
-reduce contact damage, and local hits show damage/miss feedback with recoil. Reports are
+Body and skill attacks use the monster's NX physical or magic attack, Threaten and attack buffs,
+then subtract 75% of the player's matching defense before sending v83 `TAKE_DAMAGE`.
+The client applies Invincible, Power Guard, Combo Barrier, Achilles, High Defense and Meso Guard
+before reporting damage. Cosmic must use the coordinated post-reduction packet contract described
+in `docs/damage-formula-server-compatibility.md`; older servers otherwise reduce damage twice.
+Local hits show damage/miss feedback with recoil. Reports are
 limited to one per 500 ms of continuous overlap while HP remains server-authoritative.
 Frozen, poisoned, and stunned mobs receive the legacy blue, green, and yellow tints. When
 the server authorizes a controlled mob skill, the client sends the action selected from the
@@ -432,8 +435,8 @@ attack request path. Using a keybound timed buff toggles automatic recasting, in
 weapon charges, Magic Guard, Soul Arrow, and other class buffs. Using it again disables
 recasting while the current buff lasts until it expires or is canceled; holding the key does
 not repeatedly toggle it. Cleric Heal sends its healing cast and a separate magic attack
-against nearby undead, using the authored hit effect; its damage is bounded by Cosmic's
-Heal formula. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
+against nearby undead, using the authored hit effect. The caster and reached party members
+take priority within six shared target slots, and undead damage uses the combined target count. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
 before sending a request; v83 `ADD_COOLDOWN` updates block casts until the server-provided
 cooldown expires. Inventory consumption remains server-authoritative. Attack target
 selection uses the skill level's NX hit rectangle and
@@ -443,11 +446,14 @@ broadcast. Local casts also play the selected NX use effect and skill action, in
 level and weapon-hand variants. Explorer-specific body actions such as Rush, Assaulter,
 Savage Blow, and Assassinate use their authored sequences. Ninja Ambush uses the
 server's area-status cast, and Ninja Storm uses a close-range attack without throwing a
-basic star. Arrow Rain and Arrow Eruption use their own hit effects without an extra basic
+basic star. Rush moves toward the last targeted monster along connected ground, stopping
+at walls and edges. Active Crusader Combo and White Knight or Paladin charges contribute
+their learned damage values to attacks; charges also apply their element. Arrow Rain and Arrow Eruption use their own hit effects without an extra basic
 weapon projectile. Projectile skills load
 their root or per-level `ball` frames from `Skill.nx` for local and remote attacks, and fly
 toward each reported target; ordinary
-ranged attacks continue to use the equipped ammo art. Learned Eye of Amazon and Keen Eyes
+ranged attacks continue to use the equipped ammo art. Snipe uses the ranged attack path and
+displays the client damage cap; Cosmic determines its actual damage. Learned Eye of Amazon and Keen Eyes
 extend matching bow, crossbow, and claw attack ranges from their NX level values. Close skills
 that use the regular weapon action and lack a custom hit rectangle use the equipped weapon's
 afterimage range. Hit effects and hit sounds follow each attack delay and projectile flight;
@@ -479,10 +485,14 @@ Server quest-clear packets play the completion sound and NX light-pillar effect.
 weapon mastery, Bow Expert, Marksman Boost, Angel's Blessing, and Berserk contribute their
 NX values to local attacks. Explorer accuracy and avoidability passives, critical skills,
 Sharp Eyes, Stun Mastery, and mage Element Amplification also use their level or buff values.
-Guardian and Shadow Shifter can block incoming hits, while Achilles damage reduction is
-applied by the server and predicted for local feedback.
-Energy Charge tracks the server's gauge, applies its full-charge stat bonuses, and gates
-Energy Blast, Energy Drain, and Energy Orb until the gauge is full. The Thief Taunt skills
+Guardian and Shadow Shifter can block incoming hits. Guardian contact blocks report a versioned
+stun marker and predict the mob stun locally; authoritative stun and reconciliation require
+the coordinated server changes in `docs/damage-formula-server-compatibility.md`. Incoming
+damage reductions are applied by the client before reporting damage; Magic Guard's HP/MP
+split remains server-owned.
+Energy Charge tracks the server's gauge for Marauder and Thunder Breaker, applies full-charge
+stat bonuses, and reports body-contact attacks with a separate per-monster cooldown. Body
+Pressure also reports contact attacks. Energy skills are gated until the gauge is full. The Thief Taunt skills
 send the targeted status attack expected by the server. Monster Magnet includes a
 bounded target list in its skill request and pulls successful targets once the server
 assigns monster control. Its search area and pull speed are approximate.

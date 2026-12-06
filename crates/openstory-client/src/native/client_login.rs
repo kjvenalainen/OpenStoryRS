@@ -8,6 +8,14 @@ const MAX_PREFETCHED_MAP_SCENE_BYTES: usize = 128 * 1024 * 1024;
 const INITIAL_NPC_VIEW_MARGIN_X: f32 = 128.0;
 const INITIAL_NPC_VIEW_MARGIN_Y: f32 = 160.0;
 
+fn next_post_reduction_opt_in_packet(channel_session: bool, sent: &mut bool) -> Option<Vec<u8>> {
+    if !channel_session || *sent {
+        return None;
+    }
+    *sent = true;
+    Some(openstory_protocol::post_reduction_damage_capability_packet())
+}
+
 fn initial_npc_spawn_in_view(
     spawn: &openstory_protocol::MapNpcSpawn,
     scene: &MapSceneRuntime,
@@ -1581,10 +1589,36 @@ impl ClientApp {
                     if redirected {
                         self.channel_connected = true;
                         eprintln!("OpenStory: connected to the character's channel server");
+                        // The channel login packet was written before this event. Queue the
+                        // opt-in now so Cosmic processes it before later damage reports.
+                        if let Some(packet) = next_post_reduction_opt_in_packet(
+                            true,
+                            &mut self.post_reduction_damage_opt_in_sent,
+                        ) {
+                            let result = self
+                                .session
+                                .as_ref()
+                                .map(|session| session.send_packet(packet));
+                            match result {
+                                Some(Ok(())) => {}
+                                Some(Err(error)) => {
+                                    self.post_reduction_damage_opt_in_sent = false;
+                                    self.channel_connected = false;
+                                    eprintln!(
+                                        "OpenStory: could not opt into Cosmic damage reports: {error}"
+                                    );
+                                }
+                                None => {
+                                    self.post_reduction_damage_opt_in_sent = false;
+                                    self.channel_connected = false;
+                                }
+                            }
+                        }
                         continue;
                     }
                     self.login_server_connected = true;
                     self.channel_connected = false;
+                    self.post_reduction_damage_opt_in_sent = false;
                     self.refresh_login_button_visuals();
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
@@ -1624,6 +1658,7 @@ impl ClientApp {
                     self.session = None;
                     self.login_server_connected = false;
                     self.channel_connected = false;
+                    self.post_reduction_damage_opt_in_sent = false;
                     self.server_ui_disabled = false;
                     self.rps_game = None;
                     let fame_request_was_pending = self
@@ -1665,5 +1700,27 @@ impl ClientApp {
             }
         }
         self.flush_inventory_ui_refresh();
+    }
+}
+
+#[cfg(test)]
+mod post_reduction_opt_in_tests {
+    use super::*;
+
+    #[test]
+    fn channel_contract_opt_in_is_sent_once_per_session() {
+        let mut sent = false;
+        assert!(next_post_reduction_opt_in_packet(false, &mut sent).is_none());
+        assert!(!sent);
+
+        assert_eq!(
+            next_post_reduction_opt_in_packet(true, &mut sent),
+            Some(openstory_protocol::post_reduction_damage_capability_packet())
+        );
+        assert!(sent);
+        assert!(next_post_reduction_opt_in_packet(true, &mut sent).is_none());
+
+        sent = false;
+        assert!(next_post_reduction_opt_in_packet(true, &mut sent).is_some());
     }
 }

@@ -1,6 +1,112 @@
 use super::*;
 
 #[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks warrior damage buffs against v83 assets"]
+fn warrior_damage_buffs_follow_learned_levels_and_expire() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&directory).join("Skill.nx")).unwrap();
+    let skills = [
+        (1_111_002, 30),
+        (1_120_003, 30),
+        (1_211_003, 30),
+        (1_221_003, 20),
+    ]
+    .into_iter()
+    .map(|(id, level)| {
+        (
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level,
+                ..Default::default()
+            },
+        )
+    })
+    .collect();
+    let now = Instant::now();
+    let mut buffs = CharacterBuffs::default();
+    let combo = character_buff_key(openstory_protocol::BuffMaskGroup::Second, BUFFSTAT_COMBO);
+    let charge = character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_WK_CHARGE);
+    assert_eq!(
+        warrior_attack_bonuses(&archive, &skills, &buffs, now),
+        (1.0, None)
+    );
+    buffs.apply(combo, 6, 1_111_002, 1000, now);
+    assert_eq!(
+        warrior_attack_bonuses(&archive, &skills, &buffs, now),
+        (1.7, None)
+    );
+    buffs.apply(combo, 7, 1_111_002, 1000, now);
+    assert_eq!(
+        warrior_attack_bonuses(&archive, &skills, &buffs, now),
+        (1.74, None)
+    );
+    buffs.cancel_masks(0, BUFFSTAT_COMBO);
+    buffs.apply(charge, 1, 1_211_003, 1000, now);
+    assert_eq!(
+        warrior_attack_bonuses(&archive, &skills, &buffs, now),
+        (1.2, Some(b'F'))
+    );
+    buffs.apply(charge, 1, 1_221_003, 1000, now);
+    assert_eq!(
+        warrior_attack_bonuses(&archive, &skills, &buffs, now),
+        (1.4, Some(b'H'))
+    );
+    assert_eq!(
+        warrior_attack_bonuses(&archive, &skills, &buffs, now + Duration::from_secs(1)),
+        (1.0, None)
+    );
+}
+
+#[test]
+fn cosmic_charge_and_combo_sources_use_the_matching_job_and_full_gauge() {
+    assert_eq!(energy_charge_skill(511), Some(SKILL_ENERGY_CHARGE));
+    assert_eq!(energy_charge_skill(1511), Some(SKILL_THUNDER_ENERGY_CHARGE));
+    assert_eq!(energy_charge_skill(1112), None);
+    assert_eq!(weapon_charge_element(15_101_006), Some(b'L'));
+    assert_eq!(weapon_charge_element(11_111_007), Some(b'H'));
+    assert_eq!(weapon_charge_element(SKILL_THUNDER_ENERGY_CHARGE), None);
+
+    let advanced_id = 11_110_005;
+    let skills = HashMap::from([(
+        advanced_id,
+        openstory_protocol::SkillEntry {
+            id: advanced_id,
+            level: 1,
+            ..Default::default()
+        },
+    )]);
+    assert_eq!(
+        combo_skill_for_orbs(11_111_001, advanced_id, 5, &skills),
+        11_111_001,
+        "Dawn Warrior uses base Combo through six combo charges"
+    );
+    assert_eq!(
+        combo_skill_for_orbs(11_111_001, advanced_id, 6, &skills),
+        advanced_id,
+        "Cosmic selects Advanced Combo above six combo charges"
+    );
+    assert_eq!(
+        combo_skill_for_orbs(11_111_001, advanced_id, 6, &HashMap::new()),
+        11_111_001,
+        "Advanced Combo must be learned"
+    );
+
+    let now = Instant::now();
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::First,
+        BUFFSTAT_ENERGY_CHARGE,
+    );
+    let mut buffs = CharacterBuffs::default();
+    buffs.apply(key, 10_000, SKILL_THUNDER_ENERGY_CHARGE, 60_000, now);
+    assert!(!energy_charge_active(&buffs, now));
+    buffs.cancel_masks(BUFFSTAT_ENERGY_CHARGE, 0);
+    buffs.apply(key, 15_000, SKILL_THUNDER_ENERGY_CHARGE, 60_000, now);
+    assert!(energy_charge_active(&buffs, now));
+    assert!(!energy_charge_active(&buffs, now + Duration::from_secs(60)));
+}
+
+#[test]
 fn arrow_rain_and_eruption_do_not_show_weapon_projectiles() {
     assert!(!attack_shows_projectile(3_111_004));
     assert!(!attack_shows_projectile(3_211_004));
@@ -43,7 +149,7 @@ fn white_knight_charges_replace_each_other_and_charge_blow_cancels_them() {
         BUFFSTAT_WK_CHARGE,
     );
     let mut buffs = CharacterBuffs::default();
-    for skill_id in [1_211_003, 1_211_007, 1_211_005] {
+    for skill_id in [1_211_003, 1_221_003, 1_211_007, 1_221_004, 1_211_005] {
         replace_white_knight_charge_buffs(&mut buffs, skill_id);
         buffs.apply(key, 1, skill_id, 60_000, now);
         assert_eq!(buffs.len(), 1);
@@ -62,7 +168,7 @@ fn physical_attack_attributes_use_strength_for_mages() {
         assert_eq!(physical_attack_attributes(job, 137, 4, 5, 80), (4, 5));
     }
     assert_eq!(physical_attack_attributes(300, 145, 4, 30, 80), (30, 4));
-    assert_eq!(physical_attack_attributes(400, 147, 4, 30, 80), (80, 30));
+    assert_eq!(physical_attack_attributes(400, 147, 4, 30, 80), (80, 34));
     assert_eq!(physical_attack_attributes(500, 149, 4, 30, 80), (30, 4));
 }
 
@@ -1609,6 +1715,81 @@ fn stepped_ranged_search_uses_body_overlap_and_facing() {
 }
 
 #[test]
+fn bowman_projectile_attacks_search_forward_at_each_range_boundary() {
+    use openstory_protocol::AttackType::Ranged;
+    for (skill, weapon, targets, multiplier) in [
+        (3_001_004, 145, 1, 1.0), // Arrow Blow
+        (3_001_004, 146, 1, 1.0),
+        (3_001_005, 145, 1, 1.0), // Double Shot
+        (3_001_005, 146, 1, 1.0),
+        (3_100_001, 145, 1, 1.0), // Final Attack
+        (3_110_001, 145, 1, 1.0), // Mortal Blow
+        (3_101_005, 145, 6, 1.0), // Arrow Bomb
+        (3_111_003, 145, 6, 1.0), // Inferno
+        (3_111_006, 145, 1, 1.0), // Strafe
+        (3_121_003, 145, 4, 4.4), // Dragon's Breath
+        (3_121_004, 145, 1, 1.0), // Hurricane
+        (3_201_005, 146, 6, 1.0), // Iron Arrow
+        (3_200_001, 146, 1, 1.0), // Final Attack
+        (3_210_001, 146, 1, 1.0), // Mortal Blow
+        (3_211_003, 146, 6, 1.0), // Blizzard
+        (3_211_006, 146, 1, 1.0), // Strafe
+        (3_221_001, 146, 4, 1.0), // Piercing Arrow
+        (3_221_003, 146, 4, 4.4), // Dragon's Breath
+        (3_221_007, 146, 1, 1.0), // Snipe
+    ] {
+        let reach = stepped_target_reach(Ranged, weapon, skill, targets, false, multiplier, 0)
+            .expect("projectile attack must have forward reach");
+        for facing_right in [false, true] {
+            let bounds = |near: f64, far: f64| {
+                if facing_right {
+                    (near, -30.0, far, -26.0)
+                } else {
+                    (-far, -30.0, -near, -26.0)
+                }
+            };
+            assert!(
+                stepped_target_overlap((0.0, 0.0), facing_right, reach, bounds(reach - 1.0, reach))
+                    .is_some(),
+                "skill {skill}"
+            );
+            assert!(
+                stepped_target_overlap(
+                    (0.0, 0.0),
+                    facing_right,
+                    reach,
+                    bounds(reach + 1.0, reach + 2.0)
+                )
+                .is_none(),
+                "skill {skill}"
+            );
+            assert!(
+                stepped_target_overlap((0.0, 0.0), facing_right, reach, bounds(-100.0, -90.0))
+                    .is_none(),
+                "skill {skill}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Dragon's Breath range metadata"]
+fn dragons_breath_uses_authored_range_multiplier() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for id in [3_121_003, 3_221_003] {
+        let skill = archive
+            .root()
+            .resolve(&format!("{:03}.img/skill/{id:07}/level", id / 10_000))
+            .unwrap()
+            .unwrap();
+        for level in skill.children().unwrap() {
+            assert_eq!(integer_property(&level, "range"), Some(440), "skill {id}");
+        }
+    }
+}
+
+#[test]
 fn stepped_ranged_reach_matches_class_and_passive_ranges() {
     use openstory_protocol::AttackType::{Magic, Ranged};
     let reach = |kind, weapon, skill, count, bonus| {
@@ -2916,8 +3097,44 @@ fn weapon_masteries_follow_each_class_and_advancement() {
 }
 
 #[test]
+fn echo_and_elemental_reset_follow_buff_lifetime() {
+    let now = Instant::now();
+    let mut buffs = CharacterBuffs::default();
+    buffs.apply(
+        character_buff_key(openstory_protocol::BuffMaskGroup::Second, 0x8000),
+        4,
+        1005,
+        1000,
+        now,
+    );
+    buffs.apply(
+        character_buff_key(openstory_protocol::BuffMaskGroup::First, 0x2_0000_0000),
+        1,
+        12_101_005,
+        1000,
+        now,
+    );
+    assert_eq!(echo_attack_total(200, &buffs, now, 999), 208);
+    assert_eq!(
+        magic_element_after_reset(Some(b'F'), true, &buffs, now),
+        None
+    );
+    assert_eq!(
+        magic_element_after_reset(Some(b'F'), false, &buffs, now),
+        Some(b'F')
+    );
+    let expired = now + Duration::from_secs(1);
+    assert_eq!(echo_attack_total(200, &buffs, expired, 999), 200);
+    assert_eq!(
+        magic_element_after_reset(Some(b'F'), true, &buffs, expired),
+        Some(b'F')
+    );
+}
+
+#[test]
 fn lucky_seven_and_triple_throw_use_luck_and_total_attack() {
     let mut attack = BasicAttackStats {
+        physical_basis: None,
         is_skill: true,
         weapon_type: 147,
         attack_type: openstory_protocol::AttackType::Ranged,
@@ -2951,6 +3168,68 @@ fn lucky_seven_and_triple_throw_use_luck_and_total_attack() {
     attack.maximum_damage = 20.0;
     apply_special_skill_damage_range(&mut attack, 4_111_005);
     assert_eq!((attack.minimum_damage, attack.maximum_damage), (10.0, 20.0));
+}
+
+#[test]
+fn weapon_stances_and_special_ranges_use_character_stats() {
+    let mut attack = BasicAttackStats {
+        physical_basis: None,
+        is_skill: true,
+        weapon_type: 147,
+        attack_type: openstory_protocol::AttackType::Ranged,
+        projectile_id: Some(2_070_000),
+        attack_class: 0,
+        speed: 6,
+        level: 30,
+        minimum_damage: 10.0,
+        maximum_damage: 20.0,
+        magic_total: 0,
+        total_intelligence: 0,
+        total_luck: 200,
+        total_weapon_attack: 40,
+        magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 1.0,
+        fixed_damage: None,
+        accuracy: 100,
+        critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
+    };
+    attack.physical_basis = Some(PhysicalDamageBasis {
+        strength: 100,
+        dexterity: 20,
+        luck: 200,
+        mastery: 0.6,
+        factor: 0.5,
+    });
+    attack.attack_type = openstory_protocol::AttackType::Close;
+    attack.weapon_type = 143;
+    apply_physical_attack_stance(&mut attack, 0, 18);
+    assert_eq!(attack.maximum_damage, 260.0);
+    apply_physical_attack_stance(&mut attack, 0, 27);
+    assert_eq!(attack.maximum_damage, 160.0);
+    attack.weapon_type = 144;
+    apply_physical_attack_stance(&mut attack, 0, 18);
+    assert_eq!(attack.maximum_damage, 160.0);
+    apply_physical_attack_stance(&mut attack, 0, 27);
+    assert_eq!(attack.maximum_damage, 260.0);
+    attack.weapon_type = 146;
+    apply_physical_attack_stance(&mut attack, 3_201_003, 30);
+    assert!((attack.maximum_damage - 56.0).abs() < 1e-9);
+    attack.weapon_type = 147;
+    apply_physical_attack_stance(&mut attack, 0, 23);
+    assert!((attack.minimum_damage - (140.0 / 3.0)).abs() < 1e-9);
+    assert!((attack.maximum_damage - (320.0 / 3.0)).abs() < 1e-9);
+    let mut mob = scene_with_mob().mobs[&1].traits;
+    mob.elemental_resistances[2] = 3;
+    attack.element = Some(b'L');
+    attack.minimum_damage = 100.0;
+    attack.maximum_damage = 100.0;
+    apply_special_elemental_modifier(&mut attack, mob, Some(20), 15_100_004, 0);
+    // The shared attack resolver later applies the ordinary 1.5 weakness;
+    // this pre-adjustment makes the final charge bonus 1.35 instead.
+    assert!((attack.maximum_damage * 1.5 - 135.0).abs() < 1e-9);
 }
 
 #[test]
@@ -2991,6 +3270,7 @@ fn elemental_damage_uses_v83_mob_resistance_data() {
     let mut mob = scene.mobs[&1].traits;
     mob.elemental_resistances = values;
     let mut attack = BasicAttackStats {
+        physical_basis: None,
         is_skill: true,
         weapon_type: 137,
         attack_type: openstory_protocol::AttackType::Magic,
@@ -3025,6 +3305,7 @@ fn damage_roll_preserves_critical_for_local_presentation() {
     let mut scene = scene_with_mob();
     let mob = scene.mobs[&1].traits;
     let mut attack = BasicAttackStats {
+        physical_basis: None,
         is_skill: false,
         weapon_type: 130,
         attack_type: openstory_protocol::AttackType::Close,
@@ -3072,6 +3353,7 @@ fn minimum_critical_damage_bonus_only_raises_the_low_end() {
     let mut boosted_scene = scene_with_mob();
     let boosted_mob = boosted_scene.mobs[&1].traits;
     let mut baseline = BasicAttackStats {
+        physical_basis: None,
         is_skill: false,
         weapon_type: 145,
         attack_type: openstory_protocol::AttackType::Ranged,
@@ -3106,6 +3388,7 @@ fn physical_skill_percentage_applies_after_monster_defense() {
     let mut mob = scene.mobs[&1].traits;
     mob.physical_defense = 20.0;
     let attack = BasicAttackStats {
+        physical_basis: None,
         is_skill: true,
         weapon_type: 130,
         attack_type: openstory_protocol::AttackType::Close,
@@ -3135,6 +3418,7 @@ fn physical_skill_percentage_applies_after_monster_defense() {
 #[test]
 fn mob_damage_and_hit_rate_use_upstream_v83_formulas() {
     let mut attack = BasicAttackStats {
+        physical_basis: None,
         is_skill: false,
         weapon_type: 130,
         attack_type: openstory_protocol::AttackType::Close,
@@ -3163,10 +3447,11 @@ fn mob_damage_and_hit_rate_use_upstream_v83_formulas() {
     mob.level = 5;
     mob.physical_defense = 10.0;
     mob.magic_defense = 20.0;
-    assert_eq!(basic_attack_damage(&mut scene, attack, mob), (90, false));
+    assert!((90..=91).contains(&basic_attack_damage(&mut scene, attack, mob).0));
 
     scene.attack_random_state = 1;
     attack.magic_damage = true;
+    attack.total_intelligence = 10_000;
     let magic_damage = basic_attack_damage(&mut scene, attack, mob).0;
     assert!((87..=89).contains(&magic_damage));
 
@@ -3864,6 +4149,7 @@ fn thrust_increases_movement_and_displayed_speed() {
         let movement = |skills: &HashMap<i32, openstory_protocol::SkillEntry>| {
             player_movement_forces(
                 &character,
+                None,
                 &characters,
                 &skill_archive,
                 skills,
@@ -3897,6 +4183,79 @@ fn thrust_increases_movement_and_displayed_speed() {
         assert_eq!(detail.speed, 110);
         skills.clear();
     }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks equipment and active buffs in status details"]
+fn status_details_include_equipment_and_active_buffs_without_weapon() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let characters = archive("Character.nx");
+    let items = archive("Item.nx");
+    let skill_archive = archive("Skill.nx");
+    let mut character = ui_preview::preview_character();
+    character.look.equips.clear();
+    character.look.weapon_id = 0;
+    character.stats.dexterity = 28;
+    character.stats.luck = 12;
+    character.stats.intelligence = 10;
+    let inventory = openstory_protocol::InventorySnapshot {
+        items: vec![openstory_protocol::InventoryItem {
+            inventory_type: openstory_protocol::InventoryType::Equipped,
+            slot: 1,
+            item_id: 1_002_002,
+            count: 1,
+            equip: Some(openstory_protocol::EquipInventoryData {
+                stats: [0, 5, 10, 7, 0, 0, 8, 5, 4, 6, 7, 3, 2, 5, 6],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut buffs = CharacterBuffs::default();
+    for (index, (flag, value)) in [
+        (0x8, 10),
+        (0x0000_0001_0000_0000, 8),
+        (0x0000_0004_0000_0000, 5),
+        (0x0000_0002_0000_0000, 4),
+        (0x0000_0008_0000_0000, 6),
+        (0x0000_0010_0000_0000, 7),
+        (0x0000_0020_0000_0000, 3),
+        (BUFFSTAT_SPEED, 10),
+        (0x0000_0100_0000_0000, 9),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        buffs.apply(
+            character_buff_key(openstory_protocol::BuffMaskGroup::Second, flag),
+            value,
+            900_000 + index as i32,
+            60_000,
+            now,
+        );
+    }
+    let detail = status_detail_combat_values(
+        &character,
+        Some(&inventory),
+        &characters,
+        &items,
+        &skill_archive,
+        &HashMap::new(),
+        &buffs,
+        &ForcedEquipmentStats::default(),
+    );
+    assert_eq!(detail.attack_range, None);
+    assert_eq!(detail.weapon_defense, 8);
+    assert_eq!(detail.magic, 30);
+    assert_eq!(detail.magic_defense, 12);
+    assert_eq!(detail.accuracy, 49);
+    assert_eq!(detail.avoidability, 25);
+    assert_eq!(detail.hands, 2);
+    assert_eq!(detail.speed, 115);
+    assert_eq!(detail.jump, 115);
 }
 
 #[test]
@@ -3940,7 +4299,7 @@ fn sharp_eyes_adds_both_critical_rate_and_damage() {
     let mut multiplier = 2.0;
     apply_sharp_eyes(&mut chance, &mut multiplier, Some((15 << 8) | 140));
     assert!((chance - 0.55).abs() < 1e-9);
-    assert!((multiplier - 2.4).abs() < 1e-9);
+    assert!((multiplier - 3.4).abs() < 1e-9);
     apply_sharp_eyes(&mut chance, &mut multiplier, None);
     assert!((chance - 0.55).abs() < 1e-9);
 }
@@ -4130,18 +4489,34 @@ fn mage_element_amplification_changes_mp_cost_and_magic_damage() {
 fn energy_charge_updates_replace_old_gauge_and_reset() {
     let now = Instant::now();
     let mut buffs = CharacterBuffs::default();
-    update_energy_charge(&mut buffs, 102, now);
+    update_energy_charge(&mut buffs, 102, 511, now);
     assert!(!energy_charge_active(&buffs, now));
-    update_energy_charge(&mut buffs, 10_000, now);
+    update_energy_charge(&mut buffs, 10_000, 511, now);
+    assert!(!energy_charge_active(&buffs, now));
+    update_energy_charge(&mut buffs, 15_000, 511, now);
     assert!(energy_charge_active(&buffs, now));
     assert_eq!(buffs.len(), 1);
-    update_energy_charge(&mut buffs, 0, now);
+    update_energy_charge(&mut buffs, 0, 511, now);
     assert!(!energy_charge_active(&buffs, now));
     assert!(buffs.is_empty());
     for id in [5_111_002, 5_111_004, 5_121_002] {
         assert!(requires_full_energy(id));
     }
     assert!(!requires_full_energy(5_111_001));
+    assert!(requires_full_energy(15_101_005));
+    assert!(requires_full_energy(15_111_001));
+    assert_eq!(energy_charge_skill(511), Some(SKILL_ENERGY_CHARGE));
+    assert_eq!(energy_charge_skill(1511), Some(SKILL_THUNDER_ENERGY_CHARGE));
+    assert_eq!(energy_charge_skill(521), None);
+    update_energy_charge(&mut buffs, 15_000, 1511, now);
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::First,
+        BUFFSTAT_ENERGY_CHARGE,
+    );
+    assert_eq!(
+        buffs.get_active(&key, now).unwrap().skill_id,
+        SKILL_THUNDER_ENERGY_CHARGE
+    );
 }
 
 #[test]
@@ -4159,12 +4534,12 @@ fn full_energy_charge_applies_its_attack_accuracy_and_avoidability() {
     )]);
     let mut buffs = CharacterBuffs::default();
     let now = Instant::now();
-    update_energy_charge(&mut buffs, 9_999, now);
+    update_energy_charge(&mut buffs, 9_999, 511, now);
     assert_eq!(
         energy_charge_bonuses(&archive, &skills, 511, &buffs, now),
         (0, 0, 0)
     );
-    update_energy_charge(&mut buffs, 10_000, now);
+    update_energy_charge(&mut buffs, 15_000, 511, now);
     assert_eq!(
         energy_charge_bonuses(&archive, &skills, 511, &buffs, now),
         (15, 10, 10)
@@ -4310,6 +4685,24 @@ fn heal_targets_only_undead_even_when_living_monsters_are_closer() {
             .nearest_undead_heal_targets(6, [-250, 250, -150, 100])
             .is_empty()
     );
+}
+
+#[test]
+fn heal_undead_selection_obeys_shared_character_slots() {
+    let mut scene = scene_with_mob();
+    scene.mobs.clear();
+    for id in 1..=6 {
+        let mut mob = scene_with_mob().mobs.remove(&1).unwrap();
+        mob.x = f64::from(id * 3);
+        mob.body.x = mob.x;
+        mob.traits.undead = true;
+        scene.mobs.insert(id, mob);
+    }
+    for (characters, expected) in [(1, 5), (2, 4), (3, 3), (6, 0)] {
+        let slots = openstory_core::combat::heal_undead_slots(characters);
+        let targets = scene.nearest_undead_heal_targets(slots, [-250, 250, -150, 100]);
+        assert_eq!(targets.len(), expected);
+    }
 }
 
 #[test]

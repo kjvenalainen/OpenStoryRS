@@ -7,13 +7,14 @@ struct MobCombatRuntime {
     attacks: BTreeMap<u8, MobAttackRuntime>,
     skill_delays: HashMap<(u8, u8), Duration>,
     status_values: HashMap<(openstory_protocol::MobStatusMaskGroup, u32), i16>,
+    status_sources: HashMap<(openstory_protocol::MobStatusMaskGroup, u32), i32>,
     poison_tick_remaining: Option<Duration>,
+    guardian_stun_remaining: Duration,
     pending_attack: Option<(u8, Duration, f64, f64, bool)>,
     cooldown: Duration,
     current_mp: Option<u16>,
     first_attack_done: bool,
     attack_visuals_pending: bool,
-    projectile_target: Option<(f64, f64)>,
     projectile_aim: Option<(f64, f64)>,
     attack_option: u16,
 }
@@ -26,6 +27,7 @@ struct MobAttackRuntime {
     tremble: bool,
     forced_knockback: bool,
     mp_cost: u16,
+    mp_burn: i32,
     damage: Option<i32>,
     delay: Duration,
     cooldown: Duration,
@@ -130,14 +132,21 @@ impl MapMobRuntime {
     fn buffed_attack_power(&self, power: i32, magic: bool) -> i32 {
         let group = openstory_protocol::MobStatusMaskGroup::Second;
         let value = |flag| i32::from(*self.combat.status_values.get(&(group, flag)).unwrap_or(&0));
-        let flat = value(if magic { 4 } else { 1 });
+        let flag = if magic { 4 } else { 1 };
+        let flat = value(flag);
+        let threaten = !magic && self.combat.status_sources.get(&(group, flag)) == Some(&1_201_006);
+        let power = if threaten {
+            (i64::from(power.max(0)) * i64::from((100 + flat).clamp(0, 100)) / 100) as i32
+        } else {
+            power.saturating_add(flat).max(0)
+        };
         let buff = if magic { 0x4000 } else { 0x1000 };
         let percent = if self.statuses.contains(&(group, buff)) {
             value(buff).max(0)
         } else {
             100
         };
-        (i64::from(power.saturating_add(flat).max(0)) * i64::from(percent) / 100)
+        (i64::from(power) * i64::from(percent) / 100)
             .clamp(0, i64::from(i32::MAX)) as i32
     }
 
@@ -185,7 +194,6 @@ impl MapMobRuntime {
     fn schedule_attack(&mut self, index: u8) {
         if let Some(attack) = self.combat.attacks.get(&index) {
             self.combat.attack_visuals_pending = true;
-            self.combat.projectile_target = None;
             self.combat.projectile_aim = None;
             self.combat.pending_attack =
                 Some((index, attack.delay, self.x, self.y, self.server_flip));
@@ -307,18 +315,12 @@ impl MapSceneRuntime {
                                     return None;
                                 }
                                 let attack = mob.combat.attacks.get(&index)?;
-                                let overlaps = if let Some(point) = mob.combat.projectile_target {
-                                    (target.0 - point.0).abs() <= 24.0
-                                        && target.1 >= point.1
-                                        && target.1 - 46.0 <= point.1
-                                } else {
-                                    attack.range.overlaps_selected(
-                                        (x, y),
-                                        facing,
-                                        target,
-                                        mob.combat.attack_option,
-                                    )
-                                };
+                                let overlaps = attack.range.overlaps_selected(
+                                    (x, y),
+                                    facing,
+                                    target,
+                                    mob.combat.attack_option,
+                                );
                                 overlaps.then(|| {
                                     mob.buffed_attack_power(
                                         attack.damage.unwrap_or(if attack.magic {
@@ -392,18 +394,12 @@ impl MapSceneRuntime {
                 let attack = mob.combat.attacks.get(&index).cloned();
                 if let Some(mut attack) = attack.filter(|attack| {
                     (!darksight || attack.magic)
-                        && if let Some(target) = mob.combat.projectile_target {
-                            (self.player.x - target.0).abs() <= 24.0
-                                && self.player.y >= target.1
-                                && self.player.y - 46.0 <= target.1
-                        } else {
-                            attack.range.overlaps_selected(
-                                (x, y),
-                                facing,
-                                (self.player.x, self.player.y),
-                                mob.combat.attack_option,
-                            )
-                        }
+                        && attack.range.overlaps_selected(
+                            (x, y),
+                            facing,
+                            (self.player.x, self.player.y),
+                            mob.combat.attack_option,
+                        )
                 }) {
                     attack.damage = attack
                         .damage
@@ -423,13 +419,14 @@ impl MapSceneRuntime {
         } else {
             traits.physical_attack
         });
-        let damage = if hit && attack.deadly {
-            1
+        let raw_damage = if hit && attack.deadly {
+            1.0
         } else if hit {
-            (f64::from(power) * (0.8 + 0.2 * self.next_attack_random())) as i32
+            f64::from(power.max(1))
         } else {
-            0
+            0.0
         };
+        let damage = raw_damage as i32;
         if damage > 0 && !attack.hit_frames.is_empty() {
             self.show_character_skill_effect(
                 None,
@@ -443,6 +440,8 @@ impl MapSceneRuntime {
         }
         self.touch_damage_cooldown = Duration::from_millis(500);
         Some(MobTouchAttack {
+            raw_damage,
+            mp_burn: attack.mp_burn,
             object_id,
             mob_id,
             damage,
@@ -633,6 +632,7 @@ fn append_mob_attack_assets(
                     .or_else(|| integer_property(&info, "comMP"))
                     .unwrap_or(0)
                     .clamp(0, u16::MAX as i64) as u16,
+                mp_burn: integer_property(&info, "mpBurn").unwrap_or(0).clamp(0, i32::MAX as i64) as i32,
                 damage: integer_property(&info, if magic { "MADamage" } else { "PADamage" })
                     .or_else(|| integer_property(&info, if magic { "MADamge" } else { "PADamge" }))
                     .map(|damage| damage.clamp(0, i32::MAX as i64) as i32),
@@ -864,7 +864,6 @@ impl MapSceneRuntime {
                 let flight =
                     projectile_flight_duration(anchor_x, target.0, attack.projectile_speed);
                 *remaining = remaining.saturating_add(flight);
-                mob.combat.projectile_target = Some(target);
                 projectiles.push((
                     attack.ball_frames.clone(),
                     anchor_x,

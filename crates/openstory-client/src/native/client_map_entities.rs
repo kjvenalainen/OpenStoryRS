@@ -2938,6 +2938,9 @@ impl ClientApp {
             mob.combat
                 .status_values
                 .insert((status.group, status.flag), status.value);
+            mob.combat
+                .status_sources
+                .insert((status.group, status.flag), status.skill_id);
             if status.group == openstory_protocol::MobStatusMaskGroup::Second
                 && status.flag == 0x200
             {

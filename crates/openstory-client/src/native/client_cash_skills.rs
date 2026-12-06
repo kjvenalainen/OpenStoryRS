@@ -1472,6 +1472,11 @@ impl ClientApp {
                             attack_range,
                             if targeted_status {
                                 Some(0)
+                            } else if id == 3_221_007 {
+                                // Snipe has no damage field in v83 NX. Cosmic
+                                // determines its damage server-side; use the
+                                // client's displayed damage cap for the hit.
+                                Some(99_999)
                             } else if money_attack {
                                 integer_property(&stats, "moneyCon")
                                     .and_then(|cost| i32::try_from(cost.saturating_mul(10)).ok())
@@ -1831,7 +1836,37 @@ mod cash_shop_preview_input_tests {
 
 #[cfg(test)]
 mod stat_buff_classification_tests {
-    use super::{is_puppet_skill, skill_has_attack_damage};
+    use super::{is_known_maintained_buff, is_puppet_skill, skill_has_attack_damage};
+
+    #[test]
+    fn bowman_status_buffs_are_not_attacks() {
+        for id in [3_121_007, 3_121_008] {
+            assert!(is_known_maintained_buff(id));
+            assert!(!skill_has_attack_damage(id, 100, 0, 0, false, true));
+        }
+    }
+
+    #[test]
+    fn snipe_is_an_attack_without_an_nx_damage_field() {
+        assert!(skill_has_attack_damage(3_221_007, 0, 0, 0, false, true));
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks Blind's v83 cast metadata"]
+    fn blind_uses_a_skill_cast_without_auto_recast() {
+        use super::*;
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let stats = archive
+            .root()
+            .resolve("322.img/skill/3221006/level/1")
+            .unwrap()
+            .unwrap();
+        assert!(!is_toggleable_buff_skill(3_221_006, &stats));
+        assert!(!skill_cast_is_attack(
+            3_221_006, &stats, false, false, false, false, false
+        ));
+    }
 
     #[test]
     fn puppet_skills_are_summons_not_attacks() {
@@ -1897,10 +1932,11 @@ mod stat_buff_classification_tests {
         assert!(!held_skill_is_toggleable_buff(&archive, &held, 4_001_344));
         for id in [
             1_101_007, 1_111_002, 1_211_003, 1_301_007, 1_121_000, 1_121_002, 2_001_002, 2_101_001,
-            2_311_003, 2_121_004, 3_101_002, 3_201_002, 3_101_004, 3_121_002, 4_001_003, 4_111_002,
-            4_211_005, 5_101_006, 5_111_005, 5_121_009, 5_201_003, 11_111_001, 12_001_001,
-            13_101_003, 14_111_000, 15_101_006, 11_101_002, 13_101_002, 1_004, 1_010, 1_013, 1_014,
-            1_017, 1_018, 1_019, 1_031, 5_001_005, 5_201_005, 5_221_006,
+            2_311_003, 2_121_004, 3_101_002, 3_201_002, 3_101_004, 3_121_002, 3_121_007, 3_121_008,
+            4_001_003, 4_111_002, 4_211_005, 5_101_006, 5_111_005, 5_121_009, 5_201_003,
+            11_111_001, 12_001_001, 13_101_003, 14_111_000, 15_101_006, 11_101_002, 13_101_002,
+            1_004, 1_010, 1_013, 1_014, 1_017, 1_018, 1_019, 1_031, 5_001_005, 5_201_005,
+            5_221_006,
         ] {
             let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
             let skill = archive
@@ -2108,6 +2144,59 @@ mod summon_cast_tests {
             false,
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod warrior_cast_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks warrior skill routing against v83 assets"]
+    fn warrior_active_skills_use_the_expected_cast_path() {
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let attacks = [
+            1_001_004, 1_001_005, 1_111_003, 1_111_004, 1_111_005, 1_111_006, 1_111_008, 1_121_006,
+            1_121_008, 1_211_002, 1_221_007, 1_221_009, 1_221_011, 1_311_001, 1_311_002, 1_311_003,
+            1_311_004, 1_311_005, 1_311_006, 1_321_003,
+        ];
+        let casts = [
+            1_001_003, 1_101_004, 1_101_005, 1_101_006, 1_101_007, 1_111_002, 1_111_007, 1_121_000,
+            1_121_001, 1_121_002, 1_121_010, 1_121_011, 1_201_004, 1_201_005, 1_201_006, 1_201_007,
+            1_211_003, 1_211_004, 1_211_005, 1_211_006, 1_211_007, 1_211_008, 1_211_009, 1_221_000,
+            1_221_001, 1_221_002, 1_221_003, 1_221_004, 1_221_012, 1_301_004, 1_301_005, 1_301_006,
+            1_301_007, 1_311_007, 1_311_008, 1_321_000, 1_321_001, 1_321_002, 1_321_007, 1_321_010,
+        ];
+        for (id, expected_attack) in attacks
+            .into_iter()
+            .map(|id| (id, true))
+            .chain(casts.into_iter().map(|id| (id, false)))
+        {
+            let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
+            let skill = archive.root().resolve(&path).unwrap().unwrap();
+            let stats = skill.resolve("level/1").unwrap().unwrap();
+            let damage = skill_damage_value(id, &stats);
+            let mad = integer_property(&stats, "mad").unwrap_or(0);
+            let fixed = integer_property(&stats, "fixdamage").unwrap_or(0);
+            let mob_count = integer_property(&stats, "mobCount")
+                .unwrap_or(1)
+                .clamp(1, 15) as u8;
+            let has_range =
+                stats.child("lt").unwrap().is_some() && stats.child("rb").unwrap().is_some();
+            let targeted_status =
+                skill_has_targeted_status_effect(&stats, damage, mad, fixed, mob_count, has_range);
+            let actual = skill_cast_is_attack(
+                id,
+                &stats,
+                is_toggleable_buff_skill(id, &stats),
+                skill.child("hit").unwrap().is_some(),
+                skill.child("summon").unwrap().is_some(),
+                targeted_status,
+                skill_has_money_attack_effect(&stats),
+            );
+            assert_eq!(actual, expected_attack, "wrong cast path for {id}");
+        }
     }
 }
 

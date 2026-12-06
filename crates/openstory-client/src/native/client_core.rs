@@ -46,564 +46,6 @@ impl ClientApp {
         }
     }
 
-    pub(super) fn new(
-        mut scene: LoginSceneAssets,
-        login_backdrops: LoginBackdropCache,
-        font: fontdue::Font,
-        connect_to: Option<String>,
-        map_archive: NxArchive,
-        legacy_ui_archive: NxArchive,
-        ui_archive: NxArchive,
-        character_archive: NxArchive,
-        npc_archive: NxArchive,
-        mob_archive: NxArchive,
-        effect_archive: NxArchive,
-        item_archive: NxArchive,
-        quest_archive: NxArchive,
-        skill_archive: NxArchive,
-        string_archive: NxArchive,
-        reactor_archive: NxArchive,
-        etc_archive: NxArchive,
-        sound_archive: NxArchive,
-    ) -> Self {
-        let display_settings = DisplaySettings::load();
-        if scene.map_scene.is_none() {
-            offset_login_scene(
-                &mut scene,
-                (display_settings.logical_size().width - 1024.0) * 0.5,
-            );
-        }
-        let LoginSceneAssets {
-            sprites,
-            actions,
-            animated_art,
-            login_buttons,
-            save_id_indicator_draws,
-            ..
-        } = scene;
-        let (login_animations, login_animation_draw_indices, active_login_animation_draw_indices) =
-            prepare_map_art_animations(animated_art);
-        let (login_buttons, login_button_draw_indices, active_login_button_draw_indices) =
-            prepare_login_buttons(login_buttons);
-        let cash_products = load_cash_products(
-            &etc_archive,
-            &string_archive,
-            &character_archive,
-            &item_archive,
-        );
-        let login_preferences = LoginPreferences::load();
-        let account_text = std::env::var("OPENSTORY_ACCOUNT").unwrap_or_else(|_| {
-            if login_preferences.save_account_id {
-                login_preferences.account_id.clone()
-            } else {
-                String::new()
-            }
-        });
-        let password_text = std::env::var("OPENSTORY_PASSWORD").unwrap_or_default();
-        let focused_field = if account_text.is_empty() {
-            LoginField::Account
-        } else {
-            LoginField::Password
-        };
-        let settings = AudioSettings::load();
-        let input_settings = InputSettings::load();
-        let gameplay_settings = GameplaySettings::load();
-        let social_settings = SocialSettings::load();
-        let pet_item_filter = ui_pet_item_filter::State::load();
-        let saved_quickslot_keys = load_quickslot_keys();
-        let quickslot_keys_customized = saved_quickslot_keys.is_some();
-        let mut dialog_window_offsets = DialogWindow::PERSISTED
-            .iter()
-            .filter_map(|window| {
-                let name = format!("{window:?}");
-                settings::load_dialog_window_offset(&name).map(|offset| (*window, offset))
-            })
-            .collect::<HashMap<_, _>>();
-        if !dialog_window_offsets.contains_key(&DialogWindow::SkillBook)
-            && let Some((x, y)) = settings::load_skill_book_position()
-        {
-            let position = ui_foundation::UiRect::new(
-                x,
-                y,
-                SKILL_BOOK_PANEL_WIDTH as f32,
-                SKILL_BOOK_PANEL_HEIGHT as f32,
-            )
-            .clamped_to_canvas_size(
-                display_settings.logical_size().width,
-                display_settings.logical_size().height,
-            );
-            dialog_window_offsets.insert(
-                DialogWindow::SkillBook,
-                (
-                    position.x - SKILL_BOOK_PANEL_X,
-                    position.y - SKILL_BOOK_PANEL_Y,
-                ),
-            );
-        }
-        let mut audio = audio::AudioEngine::new();
-        audio.set_music_volume(settings.effective_music_volume());
-        audio.set_sound_volume(settings.effective_effects_volume());
-        apply_mouse_speed(input_settings.mouse_speed);
-        audio.play_music(&sound_archive, "BgmUI.img/Title");
-        let quest_start_npc_index = build_quest_start_npc_index(&quest_archive);
-        let chat_balloon_skin = match load_chat_balloon_skin(&ui_archive) {
-            Ok(skin) => Some(skin),
-            Err(error) => {
-                eprintln!("OpenStoryRS: chat balloons unavailable: {error}");
-                None
-            }
-        };
-        Self {
-            window: None,
-            window_placement: WindowPlacement::load(),
-            window_placement_changed: None,
-            renderer: None,
-            next_frame: Instant::now(),
-            pending_sprites: Some(sprites),
-            sprite_draws: Vec::new(),
-            sprite_textures: Vec::new(),
-            solid_textures: Vec::new(),
-            texture_indices: HashMap::new(),
-            login_animations,
-            login_backdrops,
-            login_animation_draw_indices,
-            active_login_animation_draw_indices,
-            login_buttons,
-            login_button_draw_indices,
-            active_login_button_draw_indices,
-            hovered_login_button: None,
-            pressed_login_button: None,
-            remote_art_cache: MapArtCache::default(),
-            projectile_frames_cache: HashMap::new(),
-            item_use_effect_cache: HashMap::new(),
-            item_aura_frames_cache: HashMap::new(),
-            summon_frames_cache: HashMap::new(),
-            dragon_frames_cache: HashMap::new(),
-            pet_frames_cache: HashMap::new(),
-            pet_equipment_frames_cache: HashMap::new(),
-            pet_interaction_frames_cache: HashMap::new(),
-            skill_projectile_cache: HashMap::new(),
-            skill_effect_cache: HashMap::new(),
-            skill_point_effect_cache: HashMap::new(),
-            mob_skill_visual_cache: HashMap::new(),
-            mob_disease_effect_cache: HashMap::new(),
-            character_effect_cache: HashMap::new(),
-            field_effect_cache: HashMap::new(),
-            weather_overlay: weather::WeatherOverlay::default(),
-            weather_texture: None,
-            scrolling_notice: None,
-            server_notice_popup: None,
-            pending_world_map_teleport: None,
-            avatar_megaphone: None,
-            monster_carnival: None,
-            clock_state: None,
-            clock_texture: None,
-            clock_position: None,
-            skill_hit_effect_cache: HashMap::new(),
-            skill_visual_random_state: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |duration| duration.subsec_nanos().max(1)),
-            face_expression_cache: HashMap::new(),
-            last_face_expression_at: None,
-            teleport_effect_frames: None,
-            login_actions: actions,
-            last_login_double_click: None,
-            cursor: None,
-            cursor_physical: None,
-            dialog_window_offsets,
-            raised_dialog_windows: Vec::new(),
-            dialog_window_drag: None,
-            field_textures: Vec::with_capacity(2),
-            account_text,
-            password_text,
-            focused_field,
-            login_caret_visible: true,
-            next_login_caret_toggle: Instant::now() + LOGIN_CARET_BLINK_INTERVAL,
-            focused_login_button: None,
-            character_action_focus: None,
-            suppress_login_ime_space: false,
-            login_key_text_for_ime_dedup: None,
-            character_creation_key_text_for_ime_dedup: None,
-            save_account_id: login_preferences.save_account_id,
-            save_id_indicator_draws,
-            pic_entry: None,
-            pic_dialog_texture: None,
-            character_delete_confirmation: None,
-            character_delete_confirmation_draws: std::array::from_fn(|_| Vec::new()),
-            character_delete_confirmation_buttons: [[None; 2]; 2],
-            settings_texture: None,
-            status_texture: None,
-            status_detail_texture: None,
-            status_auto_assign_texture: None,
-            key_config_texture: None,
-            skill_macro_texture: None,
-            skill_macro_drag_texture: None,
-            inventory_texture: None,
-            inventory_drag_texture: None,
-            equipment_inventory_texture: None,
-            pet_item_filter_texture: None,
-            inventory_tooltip_texture: None,
-            inventory_comparison_tooltip_texture: None,
-            npc_shop_texture: None,
-            npc_shop: None,
-            storage_texture: None,
-            hired_merchant_texture: None,
-            trade_texture: None,
-            character_info_texture: None,
-            inventory_drop_prompt_texture: None,
-            death_notice_texture: None,
-            cash_shop_texture: None,
-            cash_shop_hit_regions: Vec::new(),
-            cash_shop_hovered_item: None,
-            owl_texture: None,
-            skill_book_texture: None,
-            skill_tooltip_texture: None,
-            skill_tooltip_key: None,
-            skill_tooltip_remaining: None,
-            skill_tooltip_height: 0,
-            quickslot_tooltip_skill_id: None,
-            quest_log_texture: None,
-            quest_helper_texture: None,
-            quest_helper_texture_size: None,
-            quest_helper_dismissed: false,
-            monster_book: monster_book::State::default(),
-            monster_book_animation_texture: None,
-            world_map: world_map::State::default(),
-            world_map_key_text_for_ime_dedup: None,
-            channel_switch_open: false,
-            channel_switch_texture: None,
-            channel_switch_actions: Vec::new(),
-            channel_switch_selected: 0,
-            channel_switch_last_click: None,
-            messenger: None,
-            messenger_texture: None,
-            messenger_actions: Vec::new(),
-            messenger_bounds: None,
-            messenger_chat_focused: false,
-            messenger_drag_offset: None,
-            minimap_ui_assets: None,
-            minimap_texture: None,
-            minimap_bounds: None,
-            minimap_hit_regions: Vec::new(),
-            minimap_search: minimap::NpcSearch::default(),
-            minimap_npc_hit_regions: Vec::new(),
-            minimap_hovered_npc: None,
-            minimap_npc_tooltip_texture: None,
-            minimap_npc_tooltip_size: None,
-            minimap_npc_tooltip_bounds: None,
-            next_minimap_refresh: Instant::now(),
-            party_search: None,
-            party_search_texture: None,
-            party_search_actions: Vec::new(),
-            chat_texture: None,
-            item_megaphone_texture: None,
-            whisper_texture: None,
-            party_texture: None,
-            buddy_texture: None,
-            guild_texture: None,
-            family_texture: None,
-            family_tree_texture: None,
-            alliance_texture: None,
-            guild_bbs_texture: None,
-            status_messages: VecDeque::new(),
-            chat_lines: VecDeque::from([ChatLine {
-                text: "[Welcome] Welcome to MapleStory!".to_owned(),
-                color: [255, 255, 0],
-            }]),
-            chat_input: String::new(),
-            chat_history: Default::default(),
-            chat_modifiers: Default::default(),
-            chat_key_text_for_ime_dedup: None,
-            chat_scroll: 0,
-            chat_open: true,
-            chat_input_focused: false,
-            chat_target: ChatTarget::Public,
-            cash_item_compose: None,
-            owl_search: None,
-            pending_merchant_permit: None,
-            pending_trade_invite: None,
-            trade_request_pending: false,
-            whisper_conversations: Vec::with_capacity(8),
-            active_whisper: None,
-            whisper_input_focused: false,
-            whisper_target_focused: false,
-            party_state: None,
-            pending_party_invite: None,
-            last_party_invite_target: String::new(),
-            show_party_panel: false,
-            guild_info: None,
-            show_guild_panel: false,
-            family_ui: FamilyUiState::default(),
-            show_family_panel: false,
-            show_family_tree: false,
-            pending_family_join: None,
-            pending_family_summon: None,
-            guild_panel_mode: GuildPanelMode::Overview,
-            guild_scroll: 0,
-            pending_guild_invite: None,
-            pending_guild_creation_invite: None,
-            alliance_info: None,
-            alliance_scroll: 0,
-            show_alliance_panel: false,
-            pending_alliance_invite: None,
-            guild_bbs: None,
-            buddy_entries: Vec::new(),
-            buddy_capacity: 20,
-            buddy_filter: None,
-            pending_buddy_invite: None,
-            show_buddy_panel: false,
-            buddy_scroll: 0,
-            chat_balloon_skin,
-            pet_chat_balloon_skins: HashMap::new(),
-            local_speech_texture: None,
-            remote_speech_textures: HashMap::new(),
-            local_chalkboard_texture: None,
-            remote_chalkboard_textures: HashMap::new(),
-            pet_speech_textures: HashMap::new(),
-            inventory_icon_cache: HashMap::new(),
-            anti_slip_shoe_cache: HashMap::new(),
-            show_inventory: false,
-            show_equipment_inventory: false,
-            equipment_tab: EquipmentTab::Equip,
-            pet_item_filter,
-            show_settings: false,
-            show_status: false,
-            show_status_detail: false,
-            show_key_config: false,
-            key_config_capture: None,
-            key_config_draft: None,
-            key_config_quickslot_draft: None,
-            quickslot_key_capture: None,
-            key_config_scroll_row: 0,
-            key_config_actions: Vec::new(),
-            key_config_actions_dirty: true,
-            server_keymap: None,
-            quickslot_keys: saved_quickslot_keys.unwrap_or(DEFAULT_QUICKSLOT_KEYS),
-            quickslot_hover_slot: None,
-            quickslot_pointer_binding: None,
-            quickslot_keys_customized,
-            show_quickslots: true,
-            quickslot_texture: None,
-            quickslot_rendered_counts: None,
-            quickslot_icon_cache: HashMap::new(),
-            show_game_menu: false,
-            game_menu_texture: None,
-            combo_count: 0,
-            combo_displayed: 0,
-            combo_fade_remaining: Duration::ZERO,
-            combo_texture: None,
-            skill_macro_opened_at: None,
-            skill_macros: vec![
-                openstory_protocol::SkillMacro::default();
-                openstory_protocol::SKILL_MACRO_COUNT
-            ],
-            skill_book_drag: None,
-            skill_book_scroll_dragging: None,
-            skill_book_last_click: None,
-            pending_macro_skills: VecDeque::new(),
-            next_macro_skill_at: Instant::now(),
-            status_auto_confirmation: false,
-            status_waiting_for_stats: false,
-            pending_experience_gain: None,
-            pending_experience_update: None,
-            settings_dragging: None,
-            settings_selected_slider: OptionControl::Music,
-            settings,
-            settings_original: settings,
-            display_settings,
-            display_settings_original: display_settings,
-            active_display_settings: display_settings,
-            input_settings,
-            input_settings_original: input_settings,
-            gameplay_settings,
-            gameplay_settings_original: gameplay_settings,
-            social_settings,
-            social_settings_original: social_settings,
-            settings_notice: None,
-            show_skill_book: false,
-            show_quest_log: false,
-            skill_book_tab: 0,
-            skill_book_scroll_row: 0,
-            skills: HashMap::new(),
-            skill_book_entries: Vec::new(),
-            active_buffs: CharacterBuffs::default(),
-            auto_buff_skills: HashSet::new(),
-            auto_buff_skill_entries: HashMap::new(),
-            auto_buff_retry_at: HashMap::new(),
-            pending_final_attack: None,
-            pending_skill_hit_sounds: Vec::new(),
-            pending_mob_hit_sounds: Vec::new(),
-            skill_cooldowns: HashMap::new(),
-            quickslot_cooldown_refreshed_at: None,
-            forced_equipment_stats: ForcedEquipmentStats::default(),
-            inventory_tab: openstory_protocol::InventoryType::Equip,
-            marked_inventory_items: HashSet::new(),
-            inventory_scroll_row: 0,
-            inventory_hover_slot: None,
-            equipment_hover: None,
-            last_inventory_item_click: None,
-            inventory_drag_source: None,
-            inventory_pending_move: None,
-            inventory_ui_refresh_pending: false,
-            inventory_drag_refresh_pending: false,
-            equipped_look_refresh_pending: false,
-            pending_scroll_slot: None,
-            inventory_drop_prompt: None,
-            death_notice: false,
-            death_respawn_pending: false,
-            font,
-            server_address: connect_to
-                .clone()
-                .unwrap_or_else(|| "127.0.0.1:8484".to_owned()),
-            session: connect_to.map(session::connect),
-            pending_login_packet: None,
-            pending_relog_to_character_select: false,
-            relog_retry: None,
-            login_server_connected: false,
-            channel_connected: false,
-            server_ui_disabled: false,
-            debug_event_loop_logged: false,
-            audio,
-            window_focused: true,
-            map_archive,
-            legacy_ui_archive,
-            ui_archive,
-            character_archive,
-            npc_archive,
-            mob_archive,
-            effect_archive,
-            item_archive,
-            quest_archive,
-            skill_archive,
-            string_archive,
-            reactor_archive,
-            etc_archive,
-            sound_archive,
-            item_name_cache: HashMap::new(),
-            owl_name_index: None,
-            damage_glyph_texture: None,
-            damage_glyphs: Vec::with_capacity(20),
-            maple_tv_assets_loaded: false,
-            maple_tv_base_pixels: None,
-            maple_tv_idle_texture: None,
-            maple_tv_ad_animations: Vec::with_capacity(3),
-            maple_tv_ad_index: 0,
-            maple_tv_theme_animations: [MapleTvAnimation::empty(), MapleTvAnimation::empty()],
-            maple_tv_text_texture: None,
-            maple_tv_broadcast: None,
-            npc_dialogue: None,
-            npc_dialogue_scroll_dragging: None,
-            hired_merchant_room: None,
-            trade_room: None,
-            character_info: None,
-            storage: None,
-            pending_storage_restores: Vec::new(),
-            cash_shop: None,
-            cash_products,
-            mts_open: false,
-            mts_open_snapshot: None,
-            mts_balances: None,
-            mts_last_event: None,
-            bot_inventory_snapshot: None,
-            bot_inventory_last_event: None,
-            session_energy: None,
-            gm_account: false,
-            gm_hidden: false,
-            map_hud_texture: None,
-            buff_list_texture: None,
-            buff_list_skill_ids: Vec::new(),
-            buff_list_refreshed_at: None,
-            status_bar_draw_indices: Vec::new(),
-            status_bar_gauges: [None; 3],
-            status_bar_number_font: None,
-            status_bar_level_font: None,
-            status_bar_layout: StatusBarLayout::V83,
-            boss_hp_gauge_texture: None,
-            boss_hp_gauge_remaining: Duration::ZERO,
-            boss_hp_health: None,
-            event_list_open: false,
-            event_list_texture: None,
-            event_list: Vec::new(),
-            event_list_received: false,
-            event_list_offset: 0,
-            event_list_selected: None,
-            event_list_peak_durations: HashMap::new(),
-            next_event_info_request: Instant::now(),
-            next_event_second: Instant::now(),
-            wedding_panel_open: false,
-            wedding_panel_texture: None,
-            wedding_countdown_seconds: 0,
-            rps_game: None,
-            quit_confirmation: false,
-            quit_confirmation_draws: Vec::new(),
-            quit_confirmation_buttons: [None; 2],
-            quit_requested: false,
-            scriptable_npc_ids: HashSet::new(),
-            worlds: Vec::new(),
-            preferred_world: None,
-            selected_world: None,
-            selected_channel: 0,
-            character_list: None,
-            character_page: 0,
-            selected_character_index: 0,
-            character_selection_status: None,
-            character_creation: None,
-            accept_tos_pending: false,
-            active_character: None,
-            taming_mount_stats: None,
-            inventory: None,
-            extra_pendant_slot: false,
-            auto_hp_potion_id: 0,
-            auto_mp_potion_id: 0,
-            auto_hp_potion_cooldown: Duration::ZERO,
-            auto_mp_potion_cooldown: Duration::ZERO,
-            teleport_rock_locations: openstory_protocol::TeleportRockLocations::default(),
-            quest_log: openstory_protocol::QuestLog::default(),
-            quest_order_character_id: None,
-            quest_acquisition_order: Vec::new(),
-            quest_helper_order: Vec::new(),
-            quest_helper_progress: HashMap::new(),
-            quest_helper_tracking_initialized: false,
-            quest_start_npc_index,
-            available_quests: Vec::new(),
-            quest_log_tab: QuestLogTab::Active,
-            quest_log_detail_open: true,
-            quest_log_selected: 0,
-            quest_log_scroll: 0,
-            quest_detail_scroll: 0,
-            quest_detail_scroll_max: 0,
-            quest_reward_selected: 0,
-            quest_forfeit_confirmation: None,
-            current_field: None,
-            map_load_receiver: None,
-            pending_map_scene_upload: None,
-            map_loading_started_at: None,
-            map_loading_frame_rendered: false,
-            map_loading_texture: None,
-            map_initial_npc_loading_until: None,
-            initial_npc_spawns: VecDeque::new(),
-            map_entry_refresh_pending: false,
-            map_entry_refresh_step: 0,
-            pending_map_transition_ack: None,
-            map_prefetch_receiver: None,
-            map_prefetch_cancel: None,
-            prefetched_map_scenes: VecDeque::new(),
-            prefetched_map_scene_bytes: 0,
-            show_login_fields: true,
-            map_scene: None,
-            minimap_presentation: settings::load_minimap_presentation(),
-            last_npc_talk_at: None,
-            pending_scripted_quest_end: None,
-            last_local_skill_cast: None,
-            pending_zombify_heal_feedback_until: None,
-            gameplay_input: GameplayInput::default(),
-            key_config_pointer_start: None,
-            simulation_clock: FixedStepClock::default(),
-            client_started_at: Instant::now(),
-            last_simulation_update: Instant::now(),
-        }
-    }
-
     pub(super) fn advance_idle_regeneration(&mut self, elapsed: Duration, is_dead: bool) {
         const REGEN_INTERVAL: Duration = Duration::from_secs(10);
         let character = self.active_character.as_ref().map(|character| {
@@ -848,6 +290,7 @@ impl ClientApp {
             {
                 climb_speed = player_movement_forces(
                     character,
+                    self.inventory.as_ref(),
                     &self.character_archive,
                     &self.skill_archive,
                     &self.skills,
@@ -905,6 +348,7 @@ impl ClientApp {
                 .map_or((0.16, 4.5, 1.0), |character| {
                     player_movement_forces(
                         character,
+                        self.inventory.as_ref(),
                         &self.character_archive,
                         &self.skill_archive,
                         &self.skills,
@@ -1304,6 +748,15 @@ impl ClientApp {
                     }
                 }
                 PhysicsEngine.move_body(footholds, &mut scene.player);
+                if let Some((target_x, ticks)) = scene.rush_movement.take() {
+                    let next_x = scene.player.x + (target_x - scene.player.x) / f64::from(ticks);
+                    if !is_stunned
+                        && PhysicsEngine.move_grounded_toward(footholds, &mut scene.player, next_x)
+                        && ticks > 1
+                    {
+                        scene.rush_movement = Some((target_x, ticks - 1));
+                    }
+                }
                 if scene.player.on_ground {
                     scene.flash_jump_used_in_air = false;
                 }
@@ -1436,7 +889,12 @@ impl ClientApp {
         let active_character = self.active_character.as_ref();
         let touch_protected = !self.channel_connected
             || active_character.is_none_or(|character| character.stats.hp == 0)
-            || scene.gm_hidden;
+            || scene.gm_hidden
+            || character_has_buff(
+                &self.active_buffs,
+                openstory_protocol::BuffMaskGroup::Second,
+                0x1000_0000,
+            );
         let darksight = character_has_buff(
             &self.active_buffs,
             openstory_protocol::BuffMaskGroup::Second,
@@ -1444,9 +902,11 @@ impl ClientApp {
         );
         let player_level = active_character.map_or(1, |character| i32::from(character.stats.level));
         let local_avoidability = active_character.map_or(0, |character| {
+            let equipment_stats =
+                player_equipment_stats(character, self.inventory.as_ref(), &self.character_archive);
             player_avoidability(
                 character,
-                self.inventory.as_ref(),
+                &equipment_stats,
                 &self.skill_archive,
                 &self.skills,
                 &self.active_buffs,
@@ -1465,6 +925,119 @@ impl ClientApp {
                 }
             }
         }
+        // Body-contact attacks are independent of the player's damage grace period.
+        // Each target is reported separately because these passive skills may
+        // have a one-target NX limit in the server's attack handler.
+        let contact_spec = active_character
+            .filter(|character| {
+                self.channel_connected && character.stats.hp > 0 && !scene.gm_hidden
+            })
+            .and_then(|character| {
+                let now = Instant::now();
+                let energy = energy_charge_active(&self.active_buffs, now)
+                    .then(|| energy_charge_skill(character.stats.job))
+                    .flatten();
+                let pressure = self
+                    .active_buffs
+                    .get_active(
+                        &character_buff_key(
+                            openstory_protocol::BuffMaskGroup::First,
+                            0x80_0000_0000,
+                        ),
+                        now,
+                    )
+                    .map(|buff| buff.skill_id)
+                    .filter(|id| {
+                        *id == 21_101_003 && character_can_use_skill(character.stats.job, *id)
+                    });
+                let skill_id = energy.or(pressure)?;
+                let level = learned_skill_level(&self.skill_archive, &self.skills, skill_id)?;
+                let percent = integer_property(&level, "damage")?.max(0);
+                let stats = basic_attack_stats(
+                    character,
+                    self.inventory.as_ref(),
+                    &self.character_archive,
+                    &self.item_archive,
+                    &self.skill_archive,
+                    &self.skills,
+                    &self.active_buffs,
+                    &self.forced_equipment_stats,
+                )
+                .ok()
+                .flatten()?;
+                Some((skill_id, percent, stats))
+            });
+        let contacts = scene.contact_attack_targets(touch_elapsed, contact_spec.is_some());
+        if let Some((contact_skill, percent, mut stats)) = contact_spec {
+            stats.is_skill = true;
+            stats.attack_type = openstory_protocol::AttackType::Close;
+            stats.skill_damage_multiplier = percent as f64 / 100.0;
+            let (bonus, element) = warrior_attack_bonuses(
+                &self.skill_archive,
+                &self.skills,
+                &self.active_buffs,
+                Instant::now(),
+            );
+            stats.minimum_damage *= bonus;
+            stats.maximum_damage *= bonus;
+            stats.element = element;
+            let charge_level = self
+                .active_buffs
+                .get_active(
+                    &character_buff_key(
+                        openstory_protocol::BuffMaskGroup::Second,
+                        STATUS_WK_CHARGE,
+                    ),
+                    Instant::now(),
+                )
+                .and_then(|buff| self.skills.get(&buff.skill_id))
+                .map(|entry| i32::from(entry.level).max(0));
+            for (object_id, mob) in contacts {
+                let mut target_stats = stats;
+                apply_special_elemental_modifier(
+                    &mut target_stats,
+                    mob,
+                    charge_level,
+                    contact_skill,
+                    0,
+                );
+                let (damage, critical) = basic_attack_damage(scene, target_stats, mob);
+                let attack = openstory_protocol::PlayerAttackPacket {
+                    attack_type: openstory_protocol::AttackType::Close,
+                    hit_count: 1,
+                    skill_id: contact_skill,
+                    charge: 0,
+                    display: 0,
+                    to_left: !scene.facing_right,
+                    stance: 0,
+                    speed: stats.speed,
+                    targets: vec![openstory_protocol::AttackDamageTarget {
+                        object_id,
+                        damage_lines: vec![damage],
+                    }],
+                };
+                let Ok(packet) = openstory_protocol::build_touch_monster_attack_packet(&attack)
+                else {
+                    continue;
+                };
+                if let Some(session) = self.session.as_ref() {
+                    if let Err(error) = session.send_packet(packet) {
+                        eprintln!("OpenStory: could not report contact attack: {error}");
+                        self.channel_connected = false;
+                        break;
+                    }
+                    if damage > 0 {
+                        scene.mark_mob_attacked(object_id);
+                        scene.apply_mob_damage_reaction(object_id, damage, !scene.facing_right);
+                    }
+                    scene.show_mob_damage_line(
+                        openstory_protocol::MobDamage { object_id, damage },
+                        critical,
+                        0.0,
+                    );
+                }
+            }
+        }
         if let Some(touch) = scene.check_mob_touch(
             touch_elapsed,
             touch_protected,
@@ -1473,10 +1046,23 @@ impl ClientApp {
             local_avoidability,
         ) && let Some(character) = active_character
         {
-            let avoided = if !touch.deadly && touch.damage > 0 {
-                defensive_passive_chance(character, &self.skill_archive, &self.skills)
-                    .filter(|(chance, _)| *chance > 0.0 && scene.next_attack_random() < *chance)
-                    .map(|(_, shifter)| shifter)
+            let divine_body = self
+                .active_buffs
+                .get_active(
+                    &character_buff_key(openstory_protocol::BuffMaskGroup::First, 0x1000_0000),
+                    Instant::now(),
+                )
+                .is_some();
+            let avoided = if !touch.deadly && touch.damage > 0 && !divine_body {
+                defensive_passive_chance(
+                    character,
+                    self.inventory.as_ref(),
+                    &self.skill_archive,
+                    &self.skills,
+                    guardian_passive_eligible(touch),
+                )
+                .filter(|(chance, _)| *chance > 0.0 && scene.next_attack_random() < *chance)
+                .map(|(_, shifter)| shifter)
             } else {
                 None
             };
@@ -1489,7 +1075,7 @@ impl ClientApp {
                     touch.magic,
                     character,
                     self.inventory.as_ref(),
-                    touch.damage,
+                    touch.raw_damage,
                     &self.character_archive,
                     &self.active_buffs,
                     &self.forced_equipment_stats,
@@ -1498,7 +1084,15 @@ impl ClientApp {
             let displayed_damage = if touch.deadly {
                 damage
             } else {
-                server_achilles_damage(damage, character, &self.skill_archive, &self.skills)
+                player_damage_after_buffs(
+                    damage,
+                    touch,
+                    character,
+                    &self.mob_archive,
+                    &self.skill_archive,
+                    &self.skills,
+                    &self.active_buffs,
+                )
             };
             let direction = u8::from(touch.origin_x <= scene.player.x);
             let stance = f64::from(character_buff_value(
@@ -1521,19 +1115,45 @@ impl ClientApp {
                 direction,
             );
             let timestamp = self.client_started_at.elapsed().as_millis() as u32;
-            let packet = openstory_protocol::mob_attack_damage_packet(
-                timestamp,
-                damage,
-                touch.mob_id,
-                touch.object_id,
-                direction,
-                touch.attack_index.map_or(-1, |index| index as i8),
+            let guardian = guardian_contact_block(
+                avoided,
+                touch.attack_index,
+                touch.magic,
+                touch.deadly,
+                character.stats.job,
             );
-            if let Some(session) = self.session.as_ref()
-                && let Err(error) = session.send_packet(packet)
-            {
-                eprintln!("OpenStory: could not report touch damage: {error}");
-                self.channel_connected = false;
+            let packet = player_damage_report_packet(
+                timestamp,
+                displayed_damage,
+                touch,
+                direction,
+                avoided,
+                character.stats.job,
+            );
+            if let Some(session) = self.session.as_ref() {
+                match session.send_packet(packet) {
+                    Ok(()) => {
+                        if let Some(skill) = guardian {
+                            let skill_id = match skill {
+                                openstory_protocol::GuardianSkill::Hero => 1_120_005,
+                                openstory_protocol::GuardianSkill::Paladin => 1_220_006,
+                            };
+                            let seconds =
+                                learned_skill_level(&self.skill_archive, &self.skills, skill_id)
+                                    .and_then(|level| integer_property(&level, "time"))
+                                    .unwrap_or(2)
+                                    .clamp(0, 60) as u64;
+                            scene.predict_guardian_stun(
+                                touch.object_id,
+                                Duration::from_secs(seconds),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("OpenStory: could not report touch damage: {error}");
+                        self.channel_connected = false;
+                    }
+                }
             }
         }
 
@@ -1800,7 +1420,11 @@ impl ClientApp {
         {
             return;
         }
-        self.try_local_attack_inner(Some(&pending.skill), Some(&pending.target_ids));
+        self.try_local_attack_inner(
+            Some(&pending.skill),
+            Some(&pending.target_ids),
+            pending.source_skill_id,
+        );
     }
 
     /// Heal heals players through USE_SKILL, but Cosmic expects a separate
@@ -1835,21 +1459,9 @@ impl ClientApp {
                 &self.forced_equipment_stats,
             )
         });
-        let max_damage = heal_undead_max_damage(
-            stats.total_intelligence,
-            stats.total_luck,
-            stats.magic_total,
-            integer_property(&level, "hp").unwrap_or(0),
-        );
-        if max_damage <= 0 {
+        if stats.magic_total <= 0 || integer_property(&level, "hp").unwrap_or(0) <= 0 {
             return true;
         }
-        let targets = self.map_scene.as_ref().map_or_else(Vec::new, |scene| {
-            scene.nearest_undead_heal_targets(
-                usize::from(skill.mob_count),
-                skill.attack_range.unwrap_or([-250, 250, -150, 100]),
-            )
-        });
         let effects = Arc::new(
             self.load_skill_hit_effects(
                 SKILL_HEAL,
@@ -1865,8 +1477,49 @@ impl ClientApp {
         stats.is_skill = true;
         stats.attack_type = openstory_protocol::AttackType::Magic;
         stats.magic_damage = true;
-        stats.minimum_damage = f64::from(max_damage) * 0.5;
-        stats.maximum_damage = f64::from(max_damage);
+        let heal_range = skill.attack_range.unwrap_or([-250, 250, -150, 100]);
+        let (left, right) =
+            attack_horizontal_bounds(scene.player.x, scene.facing_right, heal_range, 1.0, 0);
+        let top = scene.player.y + f64::from(heal_range[2]);
+        let bottom = scene.player.y + f64::from(heal_range[3]);
+        let other_targets = self.party_state.as_ref().map_or(0, |party| {
+            let mut seen = HashSet::new();
+            party
+                .members
+                .iter()
+                .filter(|member| {
+                    member.character_id != character.id
+                        && seen.insert(member.character_id)
+                        && scene
+                            .remote_players
+                            .get(&member.character_id)
+                            .is_some_and(|player| {
+                                !player.dead
+                                    && player.x >= left
+                                    && player.x <= right
+                                    && player.y >= top
+                                    && player.y <= bottom
+                            })
+                })
+                .count()
+        });
+        let character_targets = (1 + other_targets).min(6);
+        let targets = scene.nearest_undead_heal_targets(
+            openstory_core::combat::heal_undead_slots(character_targets),
+            heal_range,
+        );
+        if targets.is_empty() {
+            return true;
+        }
+        (stats.minimum_damage, stats.maximum_damage) =
+            openstory_core::combat::heal_undead_damage_range(
+                stats.total_intelligence,
+                stats.total_luck,
+                stats.magic_total,
+                integer_property(&level, "hp").unwrap_or(0),
+                character_targets,
+                targets.len(),
+            );
         stats.skill_damage_multiplier = 1.0;
         stats.fixed_damage = None;
         stats.element = None;
@@ -1876,7 +1529,6 @@ impl ClientApp {
             .into_iter()
             .map(|(object_id, traits, _)| {
                 let (damage, _) = basic_attack_damage(scene, stats, traits);
-                let damage = damage.min(max_damage);
                 hits.push(openstory_protocol::MobDamage { object_id, damage });
                 openstory_protocol::AttackDamageTarget {
                     object_id,
@@ -1929,13 +1581,14 @@ impl ClientApp {
     }
 
     pub(super) fn try_local_attack(&mut self, skill: Option<&SkillUiEntry>) {
-        self.try_local_attack_inner(skill, None);
+        self.try_local_attack_inner(skill, None, 0);
     }
 
     fn try_local_attack_inner(
         &mut self,
         skill: Option<&SkillUiEntry>,
         final_targets: Option<&[i32]>,
+        source_skill_id: i32,
     ) {
         let skill_id = skill.map_or(0, |skill| skill.id);
         if skill_id == 4_211_006 {
@@ -2026,7 +1679,7 @@ impl ClientApp {
                         .as_mut()
                         .is_some_and(|scene| scene.next_attack_random() < chance);
                 if activated && let Some(mortal) = self.skill_ui_entry_by_id(mortal_id) {
-                    self.try_local_attack_inner(Some(&mortal), None);
+                    self.try_local_attack_inner(Some(&mortal), None, 0);
                     return;
                 }
             }
@@ -2107,24 +1760,31 @@ impl ClientApp {
                 }
                 let (_, damage_percent) =
                     elemental_amplification(&self.skill_archive, &self.skills, character.stats.job);
-                attack_stats.skill_damage_multiplier *= damage_percent as f64 / 100.0;
+                attack_stats.minimum_damage *= damage_percent as f64 / 100.0;
+                attack_stats.maximum_damage *= damage_percent as f64 / 100.0;
             } else if attack_stats.fixed_damage.is_none() {
                 attack_stats.skill_damage_multiplier = skill.damage_multiplier;
             }
         }
+        if matches!(skill_id, 5_211_004 | 5_211_005)
+            && let Some(level) = learned_skill_level(&self.skill_archive, &self.skills, 5_220_001)
+        {
+            attack_stats.skill_damage_multiplier +=
+                integer_property(&level, "damage").unwrap_or(0).max(0) as f64 / 100.0;
+        }
+        attack_stats.element = magic_element_after_reset(
+            attack_stats.element,
+            attack_stats.magic_damage,
+            &self.active_buffs,
+            now,
+        );
         if let Some(multiplier) = combo_finisher_multiplier(skill_id, &self.active_buffs, now) {
             attack_stats.skill_damage_multiplier *= multiplier;
         }
-        // Upstream prepare_attack reduces degenerate close-range attacks to
-        // one tenth. Empty-projectile bow/claw/gun attacks always degenerate;
-        // wand/staff regular swings do, while their skills remain magic.
-        let degenerate_ranged = attack_stats.attack_type == openstory_protocol::AttackType::Close
-            && matches!(attack_stats.weapon_type, 145 | 146 | 147 | 149)
-            && !is_ninja_storm(skill_id);
-        let degenerate_magic = skill.is_none() && matches!(attack_stats.weapon_type, 137 | 138);
-        if degenerate_ranged || degenerate_magic {
-            attack_stats.minimum_damage /= 10.0;
-            attack_stats.maximum_damage /= 10.0;
+        let (warrior_multiplier, charge_element) =
+            warrior_attack_bonuses(&self.skill_archive, &self.skills, &self.active_buffs, now);
+        if charge_element.is_some() && !attack_stats.magic_damage {
+            attack_stats.element = charge_element;
         }
         let base_hit_count = skill.map_or(1, |skill| {
             if attack_stats.attack_type == openstory_protocol::AttackType::Ranged {
@@ -2285,6 +1945,11 @@ impl ClientApp {
         };
         let stun_mastery =
             stun_mastery_stats(&self.skill_archive, &self.skills, character.stats.job);
+        let sharp_eyes = character_has_buff(
+            &self.active_buffs,
+            openstory_protocol::BuffMaskGroup::Second,
+            0x20,
+        );
         let Some(scene) = self.map_scene.as_mut() else {
             return;
         };
@@ -2304,6 +1969,26 @@ impl ClientApp {
         }) else {
             return;
         };
+        apply_physical_attack_stance(&mut attack_stats, skill_id, stance);
+        attack_stats.minimum_damage *= warrior_multiplier;
+        attack_stats.maximum_damage *= warrior_multiplier;
+        let charge_skill_level = self
+            .active_buffs
+            .get_active(
+                &character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_WK_CHARGE),
+                now,
+            )
+            .and_then(|buff| self.skills.get(&buff.skill_id))
+            .map_or(0, |entry| i32::from(entry.level).max(0));
+        let degenerate_ranged = attack_stats.attack_type == openstory_protocol::AttackType::Close
+            && matches!(attack_stats.weapon_type, 145 | 146 | 149)
+            && !is_power_knockback(skill_id)
+            && !is_ninja_storm(skill_id);
+        let degenerate_magic = skill.is_none() && matches!(attack_stats.weapon_type, 137 | 138);
+        if degenerate_ranged || degenerate_magic {
+            attack_stats.minimum_damage /= 10.0;
+            attack_stats.maximum_damage /= 10.0;
+        }
         let visual_stance = character_skill_visual_stance(
             &self.skill_archive,
             &character.look,
@@ -2426,6 +2111,9 @@ impl ClientApp {
                     .map(|(object_id, _, position)| (*object_id, *position))
             })
             .flatten();
+        let rush_target = matches!(skill_id, 1_121_006 | 1_221_007 | 1_321_003)
+            .then(|| target_positions.last().map(|(_, _, position)| position.0))
+            .flatten();
         let shows_projectile = projectile_frames
             .as_ref()
             .is_some_and(|frames| !frames.is_empty())
@@ -2503,11 +2191,19 @@ impl ClientApp {
                     Duration::ZERO
                 };
                 let mut target_attack_stats = attack_stats;
+                apply_special_elemental_modifier(
+                    &mut target_attack_stats,
+                    mob,
+                    charge_element.map(|_| charge_skill_level),
+                    skill_id,
+                    skill_level,
+                );
                 let stunned = scene.mobs.get(&object_id).is_some_and(|mob| {
                     mob.statuses
                         .contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x80))
+                        || !mob.combat.guardian_stun_remaining.is_zero()
                 });
-                apply_stun_mastery(&mut target_attack_stats, stunned, stun_mastery);
+                apply_stun_mastery(&mut target_attack_stats, stunned, stun_mastery, sharp_eyes);
                 let mut stack_offset = 0.0;
                 let mut damage_lines = Vec::with_capacity(usize::from(hit_count.clamp(1, 15)));
                 let mut partner_lines = Vec::new();
@@ -2515,16 +2211,31 @@ impl ClientApp {
                     if damage_lines.len() >= usize::from(hit_count) {
                         break;
                     }
-                    let damage_target = if skill_id == SKILL_ASSAULTER {
-                        MobTraits {
-                            physical_defense: 0.0,
-                            ..mob
-                        }
-                    } else {
-                        mob
-                    };
-                    let (damage, critical) =
-                        basic_attack_damage(scene, target_attack_stats, damage_target);
+                    let damage_target =
+                        if skill_id == SKILL_ASSAULTER && attack_stats.level >= mob.level {
+                            MobTraits {
+                                physical_defense: 0.0,
+                                ..mob
+                            }
+                        } else {
+                            mob
+                        };
+                    let after = openstory_core::combat::skill_after_multiplier(
+                        skill_id,
+                        source_skill_id,
+                        target_index,
+                        usize::from(hit_index),
+                    );
+                    if skill_id == 3_101_005 && target_index == 0 {
+                        target_attack_stats.skill_damage_multiplier = 0.5;
+                    }
+                    let (damage, critical) = basic_attack_damage_with_options(
+                        scene,
+                        target_attack_stats,
+                        damage_target,
+                        after,
+                        skill_id == 3_101_005,
+                    );
                     // The server applies Shadow Web's chance only to targets with
                     // positive attack damage. Its actual status roll remains server-side.
                     let damage = shadow_web_packet_damage(
@@ -2846,6 +2557,18 @@ impl ClientApp {
                         self.channel_connected = false;
                     }
                     Ok(()) => {
+                        if let Some(target_x) = rush_target {
+                            let duration = scene
+                                .avatar_frames
+                                .iter()
+                                .find(|frame| frame.motion == AvatarMotion::Attack(stance))
+                                .map_or(Duration::from_millis(100), |frame| {
+                                    frame.delay.div_f64(animation_rate.max(0.01))
+                                });
+                            let ticks = (duration.as_millis().max(8) / 8).clamp(1, 125) as u16;
+                            scene.player.horizontal_speed = 0.0;
+                            scene.rush_movement = Some((target_x, ticks));
+                        }
                         if let Some((x, y)) = grenade_landing {
                             let effect = openstory_protocol::grenade_effect_packet(
                                 i32::from(rounded_i16(x)),
@@ -2931,6 +2654,7 @@ impl ClientApp {
                     followup.bullet_count = 1;
                     followup.fixed_damage = None;
                     self.pending_final_attack = Some(PendingFinalAttack {
+                        source_skill_id: skill_id,
                         skill: followup,
                         map_id: scene.map_id,
                         facing_right: scene.facing_right,
@@ -5237,7 +4961,7 @@ impl ClientApp {
 
     pub(super) fn replace_scene(&mut self, mut scene: LoginSceneAssets) -> Result<(), String> {
         if scene.map_scene.is_none() {
-            offset_login_scene(&mut scene, self.viewport_center_offset_x());
+            client_startup::offset_login_scene(&mut scene, self.viewport_center_offset_x());
         }
         let local_name_label_index = append_scene_local_name_tag(
             &mut scene.sprites,
@@ -5512,25 +5236,6 @@ mod auto_potion_tests {
         assert!(!auto_potion_needed(0, 0, 50));
         assert!(!auto_potion_needed(80, 100, 50));
         assert!(auto_potion_needed(80, 150, 50));
-    }
-}
-
-fn offset_login_scene(scene: &mut LoginSceneAssets, offset_x: f32) {
-    if offset_x == 0.0 {
-        return;
-    }
-    for sprite in &mut scene.sprites {
-        sprite.rect.x += offset_x;
-    }
-    for action in &mut scene.actions {
-        action.rect.x += offset_x;
-    }
-    for button in &mut scene.login_buttons {
-        button.hit_rect.x += offset_x;
-    }
-    if let Some((_, unchecked, _, checked)) = scene.save_id_indicator_draws.as_mut() {
-        unchecked.x += offset_x;
-        checked.x += offset_x;
     }
 }
 

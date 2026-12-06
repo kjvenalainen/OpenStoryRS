@@ -1429,6 +1429,7 @@ impl ClientApp {
                     Ok(redirect) => {
                         let address = format!("{}:{}", redirect.address, redirect.port);
                         let login_packet = openstory_protocol::player_login(redirect.character_id);
+                        self.post_reduction_damage_opt_in_sent = false;
                         if let Some(session) = self.session.as_ref() {
                             if let Err(error) = session.reconnect(address, login_packet) {
                                 eprintln!("OpenStory: could not reconnect to channel: {error}");
@@ -1463,6 +1464,7 @@ impl ClientApp {
                         };
                         let address = format!("{}:{}", transfer.address, transfer.port);
                         let login_packet = openstory_protocol::player_login(character_id);
+                        self.post_reduction_damage_opt_in_sent = false;
                         if let Some(session) = self.session.as_ref() {
                             match session.reconnect(address, login_packet) {
                                 Ok(()) => {

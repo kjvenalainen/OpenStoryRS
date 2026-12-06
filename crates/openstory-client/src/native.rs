@@ -7,6 +7,7 @@ mod hardware_info;
 mod item_megaphone;
 mod item_tooltip;
 mod keyboard_settings;
+mod map_scene_runtime;
 mod messenger;
 mod minimap;
 mod monster_book;
@@ -31,9 +32,22 @@ use ui_equipment::EquipmentTab;
 
 use openstory_core::buffs::{BuffGroup, BuffKey, CharacterBuffs};
 use openstory_core::combat::{
-    SkillUseBlockReason, SkillUseRules, evaluate_skill_use, fallback_weapon_attack_class,
-    regular_attack_stance, weapon_damage_multiplier,
+    AttackDamageOutcome, BUFFSTAT_WK_CHARGE, MobDefenseInput, PlayerAttackDamageInput,
+    SkillUseBlockReason, SkillUseRules, area_attack_range_parameters, attack_horizontal_bounds,
+    attack_shows_projectile, attack_speed_with_booster, combo_finisher_multiplier,
+    elemental_resistance_index, evaluate_skill_use, fallback_weapon_attack_class,
+    final_attack_can_follow, final_attack_skill_candidates, is_combo_finisher,
+    is_exploding_archer_arrow, is_ninja_storm, is_power_knockback, is_release_charged_skill,
+    is_status_projectile_skill, is_taunt_skill, is_two_handed_weapon, physical_attack_attributes,
+    regular_attack_stance, replace_white_knight_charge_buffs, requires_full_energy,
+    soul_arrow_projectile_skill, targeting_skill_range, v83_skill_mastery, v83_spell_damage_range,
+    weapon_damage_multiplier, weapon_mastery_skills,
 };
+#[cfg(test)]
+use openstory_core::combat::{
+    elemental_effectiveness, is_final_attack_skill, magic_hit_chance, player_physical_hit_chance,
+};
+use openstory_core::physics::player_movement_forces as resolve_player_movement_forces;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::ops::Range;
@@ -64,7 +78,8 @@ include!("native/config.rs");
 include!("native/run.rs");
 include!("native/client_state.rs");
 include!("native/model.rs");
-include!("native/debug.rs");
+mod debug;
+use debug::debug_ui_stage;
 
 // Feature-focused inherent impls share native state through this parent module.
 mod client_avatar_megaphone;
@@ -86,6 +101,7 @@ mod client_quests_inventory;
 mod client_selection;
 mod client_settings_chat;
 mod client_social;
+mod client_startup;
 mod client_window_drag;
 mod client_world_overlays;
 mod event_loop;

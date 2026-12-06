@@ -16,6 +16,7 @@ fn attacking_scene() -> MapSceneRuntime {
             do_first: false,
             tremble: false,
             forced_knockback: false,
+            mp_burn: 0,
             mp_cost: 0,
             damage: None,
             delay: Duration::from_millis(400),
@@ -91,6 +92,73 @@ fn mob_attack_ranges_mirror_and_allow_dodging_during_the_windup() {
         scene
             .check_mob_touch(Duration::from_secs(1), false, false, 1, 0)
             .is_none()
+    );
+}
+
+#[test]
+fn contact_attack_cooldowns_are_per_mob_and_independent_of_incoming_damage() {
+    let mut scene = scene_with_mob();
+    scene.player.x = 100.0;
+    scene.local_invincibility_remaining = Duration::from_secs(2);
+    scene.touch_damage_cooldown = Duration::from_secs(2);
+    assert!(
+        scene
+            .contact_attack_targets(Duration::ZERO, false)
+            .is_empty()
+    );
+    assert_eq!(
+        scene
+            .contact_attack_targets(Duration::ZERO, true)
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![1]
+    );
+    assert!(
+        scene
+            .contact_attack_targets(Duration::ZERO, true)
+            .is_empty()
+    );
+    let mut second = scene_with_mob().mobs.remove(&1).unwrap();
+    second.x = 100.0;
+    second.body.x = 100.0;
+    scene.mobs.insert(2, second);
+    let fresh = scene.contact_attack_targets(Duration::from_millis(499), true);
+    assert_eq!(fresh.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![2]);
+    assert_eq!(
+        scene
+            .contact_attack_targets(Duration::from_millis(1), true)
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![1]
+    );
+    scene.mobs.get_mut(&1).unwrap().dying = true;
+    let living = scene.contact_attack_targets(Duration::from_secs(1), true);
+    assert_eq!(
+        living.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![2]
+    );
+}
+
+#[test]
+fn contact_attack_targets_each_overlapping_mob_once() {
+    let mut scene = scene_with_mob();
+    scene.player.x = 100.0;
+    let mut second = scene_with_mob().mobs.remove(&1).unwrap();
+    second.x = 100.0;
+    second.body.x = 100.0;
+    scene.mobs.insert(2, second);
+
+    let contacts = scene.contact_attack_targets(Duration::ZERO, true);
+    assert_eq!(
+        contacts.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert!(
+        scene
+            .contact_attack_targets(Duration::ZERO, true)
+            .is_empty()
     );
 }
 
@@ -267,7 +335,31 @@ fn mob_magic_nx_attack_definitions_have_authored_ranges_timings_and_hit_art() {
         assert_eq!(attack.delay, Duration::from_millis(delay));
         assert!(!hit.hit.is_empty());
         assert!(!sprites.is_empty());
+        match (id, attack.range) {
+            (9_300_012, MobAttackRange::Rect(-320.0, -210.0, 110.0, 0.0)) => {}
+            (8_140_200, MobAttackRange::Circle(-6.0, -33.0, 250.0)) => {}
+            _ => panic!("unexpected authored range for mob {id}"),
+        }
     }
+}
+
+#[test]
+fn mob_projectile_cannot_hit_outside_its_authored_range() {
+    let mut scene = attacking_scene();
+    scene.player.y = -476.0;
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.combat.attacks.get_mut(&1).unwrap().ball_frames = vec![ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    }];
+    mob.schedule_attack(1);
+    scene.prepare_mob_attack_visuals();
+    assert_eq!(scene.projectiles.len(), 1);
+    assert!(
+        scene
+            .check_mob_touch(Duration::from_secs(10), false, false, 1, 0)
+            .is_none()
+    );
 }
 
 #[test]
@@ -609,6 +701,7 @@ fn monster_immunity_limits_only_the_matching_attack_type() {
     let mut traits = scene.mobs[&1].traits;
     traits.weapon_immune = true;
     let mut attack = BasicAttackStats {
+        physical_basis: None,
         is_skill: false,
         weapon_type: 130,
         attack_type: openstory_protocol::AttackType::Close,
@@ -693,10 +786,18 @@ fn mob_magic_damage_uses_mdef_instead_of_wdef_and_preserves_misses() {
         ..Default::default()
     };
     let damage = |magic, power| {
-        calculate_player_mob_damage(magic, &character, None, power, &characters, &buffs, &forced)
+        calculate_player_mob_damage(
+            magic,
+            &character,
+            None,
+            f64::from(power),
+            &characters,
+            &buffs,
+            &forced,
+        )
     };
-    assert_eq!(damage(true, 100), 100);
-    assert_eq!(damage(false, 100), 51);
+    assert_eq!(damage(true, 100), 99);
+    assert_eq!(damage(false, 100), 24);
     assert_eq!(damage(true, 0), 0);
 }
 
@@ -748,6 +849,8 @@ fn threaten_marks_mob_as_debuffed_until_status_cancellation() {
         ],
     });
     assert_eq!(scene.mobs[&1].status_tint(), [1.0, 0.55, 0.55]);
+    assert_eq!(scene.mobs[&1].buffed_attack_power(200, false), 180);
+    assert_eq!(scene.mobs[&1].buffed_attack_power(200, true), 200);
 
     scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
         object_id: 1,
@@ -899,6 +1002,7 @@ fn owned_summon_attacks_targets_once_per_cooldown_and_remote_attacks_animate() {
             }]),
             attack_projectile: vec![frame.clone()],
             attack_spec: Some(SummonAttackSpec {
+                skill_id: 0,
                 bounds: Some([-200.0, 200.0, -150.0, 150.0]),
                 radius: Some(270.0),
                 target_count: 1,
@@ -918,6 +1022,7 @@ fn owned_summon_attacks_targets_once_per_cooldown_and_remote_attacks_animate() {
         },
     );
     let stats = BasicAttackStats {
+        physical_basis: None,
         is_skill: false,
         weapon_type: 145,
         attack_type: openstory_protocol::AttackType::Ranged,
@@ -1149,8 +1254,8 @@ fn owned_following_summons_move_and_report_while_puppets_stay_put() {
 }
 
 #[test]
-#[ignore = "requires OPENSTORY_DATA_DIR; checks Achilles server damage"]
-fn achilles_damage_is_reduced_once_by_the_server() {
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Achilles reduction"]
+fn achilles_damage_is_applied_once_to_the_client_hit() {
     let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
     let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
     let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
@@ -1173,15 +1278,15 @@ fn achilles_damage_is_reduced_once_by_the_server() {
                 false,
                 &character,
                 None,
-                1000,
+                1000.0,
                 &characters,
                 &buffs,
                 &forced,
             );
-            assert_eq!(sent, 1000);
+            assert_eq!(sent, 999);
             assert_eq!(
-                server_achilles_damage(sent, &character, &archive, &skills),
-                expected
+                apply_achilles_damage(sent, &character, &archive, &skills),
+                expected - 1
             );
         }
     }
@@ -1238,6 +1343,274 @@ fn monster_magnet_moves_controlled_mobs_on_a_foothold() {
 }
 
 #[test]
+fn guardian_report_requires_a_real_close_range_block() {
+    use openstory_protocol::GuardianSkill;
+    assert_eq!(
+        guardian_contact_block(Some(false), None, false, false, 112),
+        Some(GuardianSkill::Hero)
+    );
+    assert_eq!(
+        guardian_contact_block(Some(false), None, false, false, 122),
+        Some(GuardianSkill::Paladin)
+    );
+    assert_eq!(guardian_contact_block(None, None, false, false, 112), None);
+    assert_eq!(
+        guardian_contact_block(Some(true), None, false, false, 112),
+        None
+    );
+    assert_eq!(
+        guardian_contact_block(Some(false), Some(0), false, false, 112),
+        None
+    );
+    assert_eq!(
+        guardian_contact_block(Some(false), None, true, false, 112),
+        None
+    );
+    assert_eq!(
+        guardian_contact_block(Some(false), None, false, true, 112),
+        None
+    );
+    assert_eq!(
+        guardian_contact_block(Some(false), None, false, false, 132),
+        None
+    );
+}
+
+#[test]
+fn guardian_trailer_is_exact_and_only_marks_successful_body_contact_blocks() {
+    let body_contact = MobTouchAttack {
+        raw_damage: 80.0,
+        mp_burn: 0,
+        object_id: 42,
+        mob_id: 9_300_012,
+        damage: 80,
+        origin_x: 0.0,
+        attack_index: None,
+        magic: false,
+        deadly: false,
+        forced_knockback: false,
+    };
+    let packet = player_damage_report_packet(123, 0, body_contact, 1, Some(false), 112);
+    assert_eq!(packet.len(), 29);
+    assert_eq!(&packet[21..25], b"GRD\x01");
+    assert_eq!(&packet[25..29], &1_120_005_i32.to_le_bytes());
+    assert!(guardian_passive_eligible(body_contact));
+    assert!(!guardian_passive_eligible(MobTouchAttack {
+        attack_index: Some(0),
+        ..body_contact
+    }));
+    assert!(!guardian_passive_eligible(MobTouchAttack {
+        magic: true,
+        ..body_contact
+    }));
+    assert!(!guardian_passive_eligible(MobTouchAttack {
+        deadly: true,
+        ..body_contact
+    }));
+
+    let excluded = [
+        (body_contact, 0, None),        // Miss.
+        (body_contact, -1, Some(true)), // Shadow Shifter.
+        (
+            MobTouchAttack {
+                attack_index: Some(0),
+                ..body_contact
+            },
+            80,
+            Some(false),
+        ), // Ranged.
+        (
+            MobTouchAttack {
+                attack_index: Some(SCRIPTED_DAMAGE_ATTACK_INDEX),
+                ..body_contact
+            },
+            80,
+            Some(false),
+        ), // Scripted -2.
+        (
+            MobTouchAttack {
+                magic: true,
+                ..body_contact
+            },
+            80,
+            Some(false),
+        ), // Magic.
+        (
+            MobTouchAttack {
+                deadly: true,
+                ..body_contact
+            },
+            80,
+            Some(false),
+        ), // Deadly.
+        (body_contact, 80, None),       // Ordinary hit.
+    ];
+    for (touch, damage, avoided) in excluded {
+        let packet = player_damage_report_packet(123, damage, touch, 1, avoided, 112);
+        assert_eq!(packet.len(), 21);
+        assert_eq!(
+            packet[6] as i8,
+            touch.attack_index.map_or(-1, |index| index as i8)
+        );
+    }
+}
+
+#[test]
+fn client_damage_reductions_match_cosmic_order_and_rounding() {
+    let touch = MobTouchAttack {
+        raw_damage: 1_000.0,
+        mp_burn: 0,
+        object_id: 42,
+        mob_id: 9_300_012,
+        damage: 1_000,
+        origin_x: 0.0,
+        attack_index: None,
+        magic: false,
+        deadly: false,
+        forced_knockback: false,
+    };
+    let modifiers = openstory_core::combat::IncomingDamageModifiers {
+        invincible_percent: 20,
+        power_guard_percent: 40,
+        power_guard_reflect_cap: 1_000,
+        combo_barrier_per_mille: 800,
+        achilles_per_mille: 900,
+        high_defense_per_mille: 950,
+        meso_guard: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        apply_client_damage_reductions(1_000, touch, false, modifiers),
+        164
+    );
+    assert_eq!(
+        apply_client_damage_reductions(
+            1_000,
+            touch,
+            false,
+            openstory_core::combat::IncomingDamageModifiers {
+                power_guard_boss: true,
+                ..modifiers
+            }
+        ),
+        219
+    );
+    assert_eq!(
+        apply_client_damage_reductions(
+            1,
+            touch,
+            false,
+            openstory_core::combat::IncomingDamageModifiers {
+                meso_guard: true,
+                ..Default::default()
+            }
+        ),
+        1
+    );
+    assert_eq!(
+        apply_client_damage_reductions(500, touch, true, modifiers),
+        0
+    );
+    assert_eq!(
+        apply_client_damage_reductions(
+            500,
+            MobTouchAttack {
+                attack_index: Some(SCRIPTED_DAMAGE_ATTACK_INDEX),
+                ..touch
+            },
+            false,
+            modifiers,
+        ),
+        500
+    );
+    assert_eq!(
+        apply_client_damage_reductions(
+            500,
+            MobTouchAttack {
+                deadly: true,
+                ..touch
+            },
+            false,
+            modifiers,
+        ),
+        500
+    );
+}
+
+#[test]
+fn guardian_stun_prediction_expires_and_reconciles_server_status() {
+    let mut scene = scene_with_mob();
+    scene.mobs.get_mut(&1).unwrap().control_mode = 1;
+    scene.predict_guardian_stun(1, Duration::from_secs(2));
+    assert!(scene.mobs[&1].is_immobilized());
+    assert_eq!(scene.mobs[&1].status_tint(), [1.0, 1.0, 0.5]);
+    scene.advance_mobs(125);
+    assert!(scene.mobs[&1].is_immobilized());
+    scene.advance_mobs(125);
+    assert!(!scene.mobs[&1].is_immobilized());
+    scene.predict_guardian_stun(1, Duration::from_secs(2));
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x80,
+        entries: vec![openstory_protocol::MobStatusEntry {
+            group,
+            flag: 0x80,
+            value: 1,
+            skill_id: 1_120_005,
+            duration: 2000,
+        }],
+    });
+    assert_eq!(
+        scene.mobs[&1].combat.guardian_stun_remaining,
+        Duration::ZERO
+    );
+    assert!(scene.mobs[&1].is_immobilized());
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x80,
+    });
+    assert!(!scene.mobs[&1].is_immobilized());
+    scene.mobs.get_mut(&1).unwrap().traits.boss = true;
+    scene.predict_guardian_stun(1, Duration::from_secs(2));
+    assert!(!scene.mobs[&1].is_immobilized());
+}
+
+#[test]
+fn shield_detection_prefers_real_equipment_and_handles_cash_cover() {
+    let mut character = preview_character();
+    character.look.equips.clear();
+    character.look.masked_equips.clear();
+    assert!(!character_has_equipped_shield(&character, None));
+    for slot in [10, -10] {
+        character.look.equips = vec![(slot, 1_090_000)];
+        assert!(character_has_equipped_shield(&character, None));
+    }
+    character.look.equips = vec![(10, 1_000_000)];
+    character.look.masked_equips = vec![(10, 1_090_000)];
+    assert!(character_has_equipped_shield(&character, None));
+    let shield = openstory_protocol::InventoryItem {
+        inventory_type: openstory_protocol::InventoryType::Equipped,
+        slot: 10,
+        item_id: 1_090_000,
+        count: 1,
+        ..Default::default()
+    };
+    let mut inventory = openstory_protocol::InventorySnapshot {
+        items: vec![shield],
+        ..Default::default()
+    };
+    assert!(character_has_equipped_shield(&character, Some(&inventory)));
+    inventory.items[0].slot = 110;
+    assert!(!character_has_equipped_shield(&character, Some(&inventory)));
+    inventory.items[0].slot = 10;
+    inventory.items[0].item_id = 1_000_000;
+    assert!(!character_has_equipped_shield(&character, Some(&inventory)));
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; checks Guardian and Shadow Shifter"]
 fn explorer_defensive_passives_use_their_own_chance_and_shield_requirement() {
     let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
@@ -1255,12 +1628,12 @@ fn explorer_defensive_passives_use_their_own_chance_and_shield_requirement() {
             },
         )]);
         assert_eq!(
-            defensive_passive_chance(&character, &archive, &skills),
+            defensive_passive_chance(&character, None, &archive, &skills, true),
             None
         );
         character.look.equips.push((-10, 1_090_000));
         assert_eq!(
-            defensive_passive_chance(&character, &archive, &skills),
+            defensive_passive_chance(&character, None, &archive, &skills, true),
             Some((expected, false))
         );
         character.look.equips.clear();
@@ -1276,7 +1649,7 @@ fn explorer_defensive_passives_use_their_own_chance_and_shield_requirement() {
             },
         )]);
         assert_eq!(
-            defensive_passive_chance(&character, &archive, &skills),
+            defensive_passive_chance(&character, None, &archive, &skills, false),
             Some((expected, true))
         );
     }

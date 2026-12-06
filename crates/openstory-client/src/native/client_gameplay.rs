@@ -258,7 +258,14 @@ impl ClientApp {
             if entry.key.group == openstory_protocol::BuffMaskGroup::First
                 && entry.key.flag == BUFFSTAT_ENERGY_CHARGE
             {
-                update_energy_charge(&mut self.active_buffs, entry.value, now);
+                update_energy_charge(
+                    &mut self.active_buffs,
+                    entry.value,
+                    self.active_character
+                        .as_ref()
+                        .map_or(0, |character| character.stats.job),
+                    now,
+                );
                 continue;
             }
             if entry.key.group == openstory_protocol::BuffMaskGroup::Second

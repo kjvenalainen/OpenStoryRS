@@ -655,6 +655,8 @@ pub const OPCODE_GIVE_FOREIGN_BUFF: u16 = 199;
 pub const OPCODE_CANCEL_FOREIGN_BUFF: u16 = 200;
 pub const OPCODE_DAMAGE_PLAYER: u16 = 192;
 pub const OPCODE_TAKE_DAMAGE: u16 = 48;
+/// Cosmic's custom-packet handler uses this client-to-server opcode.
+pub const OPCODE_CUSTOM_PACKET: u16 = 0x3713;
 pub const OPCODE_ATTACKED_CLOSE: u16 = 186;
 pub const OPCODE_ATTACKED_RANGED: u16 = 187;
 pub const OPCODE_ATTACKED_MAGIC: u16 = 188;
@@ -748,6 +750,7 @@ const SKILL_RAPID_FIRE_CROSSBOW: i32 = 4_341_003;
 pub const OPCODE_CLOSE_ATTACK: u16 = 44;
 pub const OPCODE_RANGED_ATTACK: u16 = 45;
 pub const OPCODE_MAGIC_ATTACK: u16 = 46;
+pub const OPCODE_TOUCH_MONSTER_ATTACK: u16 = 47;
 pub const OPCODE_LEFT_KNOCK_BACK: u16 = 284;
 
 /// Validates the empty v83 response that applies the legacy left-knockback impulse.
@@ -2534,6 +2537,13 @@ pub fn damage_reactor_packet(
     packet.into_bytes()
 }
 
+/// Opts into Cosmic's post-reduction TAKE_DAMAGE contract for this channel session.
+pub fn post_reduction_damage_capability_packet() -> Vec<u8> {
+    let mut packet = PacketWriter::new(OPCODE_CUSTOM_PACKET);
+    packet.write_bytes(b"COSMIC:DAMAGE:POST_REDUCTION:1");
+    packet.into_bytes()
+}
+
 /// Builds the v83 client report for a local character hit by a mob.
 pub fn take_damage_packet(
     timestamp: u32,
@@ -2563,6 +2573,31 @@ pub fn mob_attack_damage_packet(
     packet.write_i32(mob_object_id);
     packet.write_u8(direction);
     packet.into_bytes()
+}
+
+/// Guardian contact-block extension, appended to an otherwise unchanged v83
+/// TAKE_DAMAGE packet. A coordinated server must validate and apply the stun.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardianSkill {
+    Hero,
+    Paladin,
+}
+
+pub fn guardian_block_damage_packet(
+    timestamp: u32,
+    mob_id: i32,
+    mob_object_id: i32,
+    direction: u8,
+    skill: GuardianSkill,
+) -> Vec<u8> {
+    let mut packet = take_damage_packet(timestamp, 0, mob_id, mob_object_id, direction);
+    packet.extend_from_slice(b"GRD\x01");
+    let skill_id: i32 = match skill {
+        GuardianSkill::Hero => 1_120_005,
+        GuardianSkill::Paladin => 1_220_006,
+    };
+    packet.extend_from_slice(&skill_id.to_le_bytes());
+    packet
 }
 
 /// Builds a v83 environmental obstacle damage report (no monster fields).
@@ -4443,6 +4478,18 @@ pub fn build_player_attack_packet(attack: &PlayerAttackPacket) -> Result<Vec<u8>
     Ok(packet.into_bytes())
 }
 
+/// Builds a contact-triggered attack using the close-attack payload and the
+/// dedicated v83 touch-monster opcode. The server resolves the skill level.
+pub fn build_touch_monster_attack_packet(
+    attack: &PlayerAttackPacket,
+) -> Result<Vec<u8>, PacketError> {
+    let mut contact = attack.clone();
+    contact.attack_type = AttackType::Close;
+    let mut packet = build_player_attack_packet(&contact)?;
+    packet[..2].copy_from_slice(&OPCODE_TOUCH_MONSTER_ATTACK.to_le_bytes());
+    Ok(packet)
+}
+
 /// Builds the v83 Meso Explosion attack packet. Unlike ordinary attacks, each
 /// target carries its own damage-line count and the packet lists the meso drop
 /// object IDs consumed by the cast.
@@ -4504,6 +4551,36 @@ pub fn build_meso_explosion_packet(
     }
     packet.write_i16(delay);
     Ok(packet.into_bytes())
+}
+
+#[cfg(test)]
+mod contact_attack_packet_tests {
+    use super::*;
+
+    #[test]
+    fn contact_opcode_keeps_the_validated_close_attack_payload() {
+        let attack = PlayerAttackPacket {
+            attack_type: AttackType::Close,
+            hit_count: 1,
+            skill_id: 5_110_001,
+            charge: 0,
+            display: 0,
+            to_left: false,
+            stance: 0,
+            speed: 6,
+            targets: vec![AttackDamageTarget {
+                object_id: 42,
+                damage_lines: vec![123],
+            }],
+        };
+        let normal = build_player_attack_packet(&attack).unwrap();
+        let contact = build_touch_monster_attack_packet(&attack).unwrap();
+        assert_eq!(&contact[..2], &47_u16.to_le_bytes());
+        assert_eq!(&contact[2..], &normal[2..]);
+        let mut malformed = attack;
+        malformed.targets[0].damage_lines.clear();
+        assert!(build_touch_monster_attack_packet(&malformed).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -5108,6 +5185,13 @@ mod environmental_damage_tests {
             vec![48, 0, 4, 3, 2, 1, 253, 0, 10, 0, 0, 0]
         );
     }
+
+    #[test]
+    fn post_reduction_opt_in_uses_cosmic_custom_packet_payload() {
+        let packet = post_reduction_damage_capability_packet();
+        assert_eq!(&packet[..2], &OPCODE_CUSTOM_PACKET.to_le_bytes());
+        assert_eq!(&packet[2..], b"COSMIC:DAMAGE:POST_REDUCTION:1");
+    }
 }
 
 #[cfg(test)]
@@ -5123,6 +5207,21 @@ mod mob_combat_packet_tests {
         assert_eq!(magic[6], 2);
         assert_eq!(&magic[..6], &touch[..6]);
         assert_eq!(&magic[7..], &touch[7..]);
+    }
+
+    #[test]
+    fn guardian_block_extension_only_appends_version_and_skill() {
+        for (skill, id) in [
+            (GuardianSkill::Hero, 1_120_005_i32),
+            (GuardianSkill::Paladin, 1_220_006_i32),
+        ] {
+            let normal = take_damage_packet(123, 0, 9_300_012, 42, 1);
+            let packet = guardian_block_damage_packet(123, 9_300_012, 42, 1, skill);
+            assert_eq!(&packet[..normal.len()], normal.as_slice());
+            assert_eq!(&packet[21..25], b"GRD\x01");
+            assert_eq!(&packet[25..29], &id.to_le_bytes());
+            assert_eq!(packet.len(), 29);
+        }
     }
 
     #[test]

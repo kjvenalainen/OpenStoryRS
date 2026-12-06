@@ -26,6 +26,31 @@ pub struct PhysicsFlags {
     pub check_below: bool,
 }
 
+/// Player movement forces derived from v83 speed, jump, and slow values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerMovementForces {
+    pub walk: f64,
+    pub jump: f64,
+    pub speed: f64,
+}
+
+/// Converts resolved character movement stats into the forces used by the
+/// fixed-step physics simulation. Asset and buff values are resolved by the
+/// client before they reach this function.
+pub fn player_movement_forces(speed: i64, jump: i64, slowed: bool) -> PlayerMovementForces {
+    let speed = speed.clamp(0, 140) as f64;
+    let jump = jump.clamp(0, 123) as f64;
+    let mut walk = 0.05 + 0.11 * speed / 100.0;
+    if slowed {
+        walk *= 0.5;
+    }
+    PlayerMovementForces {
+        walk,
+        jump: 1.0 + 3.5 * jump / 100.0,
+        speed: speed / 100.0,
+    }
+}
+
 /// Mutable state for a simulated character or map object.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicsBody {
@@ -108,6 +133,28 @@ impl PhysicsBody {
 pub struct PhysicsEngine;
 
 impl PhysicsEngine {
+    /// Moves a grounded body toward a skill target while respecting floors and edges.
+    pub fn move_grounded_toward(
+        self,
+        tree: &FootholdTree,
+        body: &mut PhysicsBody,
+        target_x: f64,
+    ) -> bool {
+        if !body.on_ground || !target_x.is_finite() {
+            return false;
+        }
+        let Some(floor) = tree.get(body.foothold_id).copied() else {
+            return false;
+        };
+        let original_x = body.x;
+        let old_edge_flag = body.flags.turn_at_edges;
+        body.flags.turn_at_edges = true;
+        self.move_along_ground(tree, body, floor, target_x);
+        body.flags.turn_at_edges = old_edge_flag;
+        self.update_support(tree, body);
+        body.x != original_x
+    }
+
     /// Advances one legacy 8 ms simulation tick. Call from the shared fixed-step
     /// clock, not once per rendered frame.
     pub fn move_body(self, tree: &FootholdTree, body: &mut PhysicsBody) {
@@ -250,8 +297,13 @@ impl PhysicsEngine {
             // an entire short ramp before arriving on the next floor.
             body.y = edge_y;
             let Some(next) = tree.floor_across_edge(floor, left, target_x) else {
-                body.x = target_x;
-                body.on_ground = false;
+                if body.flags.turn_at_edges {
+                    body.x = edge_x;
+                    body.stop_horizontal();
+                } else {
+                    body.x = target_x;
+                    body.on_ground = false;
+                }
                 return;
             };
             floor = next;
@@ -367,6 +419,33 @@ impl PhysicsEngine {
     }
 }
 
+#[cfg(test)]
+mod player_movement_force_tests {
+    use super::player_movement_forces;
+
+    #[test]
+    fn movement_forces_apply_v83_caps_and_slow() {
+        let normal = player_movement_forces(100, 100, false);
+        assert!((normal.walk - 0.16).abs() < f64::EPSILON);
+        assert!((normal.jump - 4.5).abs() < f64::EPSILON);
+        assert_eq!(normal.speed, 1.0);
+
+        let slowed = player_movement_forces(100, 100, true);
+        assert!((slowed.walk - 0.08).abs() < f64::EPSILON);
+        assert_eq!(slowed.jump, normal.jump);
+
+        let capped = player_movement_forces(200, 200, false);
+        assert_eq!(capped.speed, 1.4);
+        assert!((capped.walk - 0.204).abs() < f64::EPSILON);
+        assert!((capped.jump - 5.305).abs() < f64::EPSILON);
+
+        let floor = player_movement_forces(-1, -1, false);
+        assert_eq!(floor.speed, 0.0);
+        assert_eq!(floor.walk, 0.05);
+        assert_eq!(floor.jump, 1.0);
+    }
+}
+
 fn crosses(current_x: f64, next_x: f64, wall: f64, left: bool) -> bool {
     if left {
         current_x >= wall && next_x <= wall
@@ -397,6 +476,27 @@ mod tests {
             x2,
             y2,
         }
+    }
+
+    #[test]
+    fn skill_movement_follows_linked_ground_and_stops_at_edges() {
+        let tree = FootholdTree::new(vec![
+            floor(1, 0, 2, 0, 100, 50, 100),
+            floor(2, 1, 0, 50, 100, 100, 80),
+            floor(3, 0, 0, 500, 200, 1000, 200),
+        ])
+        .unwrap();
+        let mut body = PhysicsBody::new(25.0, 100.0);
+        body.foothold_id = 1;
+        body.on_ground = true;
+        assert!(PhysicsEngine.move_grounded_toward(&tree, &mut body, 75.0));
+        assert_eq!((body.x, body.y, body.foothold_id), (75.0, 90.0, 2));
+        assert!(PhysicsEngine.move_grounded_toward(&tree, &mut body, 150.0));
+        assert_eq!((body.x, body.y), (100.0, 80.0));
+        assert!(body.on_ground);
+        assert!(!PhysicsEngine.move_grounded_toward(&tree, &mut body, 150.0));
+        body.on_ground = false;
+        assert!(!PhysicsEngine.move_grounded_toward(&tree, &mut body, 50.0));
     }
 
     #[test]

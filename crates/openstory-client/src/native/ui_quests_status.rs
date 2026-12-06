@@ -2427,52 +2427,6 @@ fn render_status_detail_panel(
         active_buffs,
         forced_stats,
     );
-    let equipment_stat = |index: usize| -> i32 {
-        inventory.map_or(0, |inventory| {
-            inventory
-                .equipped()
-                .filter_map(|item| item.equip.as_ref())
-                .map(|equip| i32::from(equip.stats[index]))
-                .sum()
-        })
-    };
-    let weapon_defense = forced_stats
-        .weapon_defense
-        .map_or_else(
-            || {
-                (equipment_stat(8)
-                    + i32::from(character_buff_value(
-                        active_buffs,
-                        openstory_protocol::BuffMaskGroup::Second,
-                        0x0000_0002_0000_0000,
-                    )))
-                .clamp(0, 999)
-            },
-            i32::from,
-        );
-    let magic_defense = forced_stats
-        .magic_defense
-        .map_or_else(
-            || {
-                (equipment_stat(9)
-                    + i32::from(character_buff_value(
-                        active_buffs,
-                        openstory_protocol::BuffMaskGroup::Second,
-                        0x0000_0008_0000_0000,
-                    )))
-                .clamp(0, 999)
-            },
-            i32::from,
-        );
-    let avoidability = player_avoidability(
-        character,
-        inventory,
-        skill_archive,
-        skills,
-        active_buffs,
-        forced_stats,
-    );
-    let hands = equipment_stat(12);
     let rows = [
         (
             combat.attack_range.map_or_else(
@@ -2481,12 +2435,12 @@ fn render_status_detail_panel(
             ),
             9,
         ),
-        (weapon_defense.to_string(), 27),
+        (combat.weapon_defense.to_string(), 27),
         (combat.magic.to_string(), 45),
-        (magic_defense.to_string(), 63),
+        (combat.magic_defense.to_string(), 63),
         (combat.accuracy.to_string(), 81),
-        (avoidability.to_string(), 99),
-        (hands.to_string(), 117),
+        (combat.avoidability.to_string(), 99),
+        (combat.hands.to_string(), 117),
         (format!("{}%", combat.speed), 135),
         (format!("{}%", combat.jump), 153),
     ];

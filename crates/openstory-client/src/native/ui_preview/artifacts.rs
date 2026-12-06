@@ -1,5 +1,7 @@
 // Reference crops and comparison output belong to the offline harness only.
 
+use super::*;
+
 /// The source rectangle is in the logical composition. Reference dimensions
 /// belong to comparison output, never to live layout or pointer coordinates.
 fn reference_crop(
@@ -9,19 +11,13 @@ fn reference_crop(
     let rect = match name {
         "hud-bottom-bar" => (0, 697, 804, 71, 804, 71),
         "hud-gain-feed" => (480, 560, 544, 135, 544, 135),
-        "hud-chat" => (
-            CHAT_X as u32,
-            CHAT_Y as u32,
-            CHAT_WIDTH,
-            142,
-            575,
-            142,
-        ),
+        "hud-chat" => (CHAT_X as u32, CHAT_Y as u32, CHAT_WIDTH, 142, 575, 142),
         "hud-quickslot" | "hud-quickslot-cooldown" => (865, 615, 152, 83, 152, 83),
         "hud-quickslot-item-tooltip" | "hud-quickslot-skill-tooltip" => {
-            let tooltip = scene?.sprites.iter().find(|sprite| {
-                sprite.texture_key.ends_with("quickslot-preview")
-            })?;
+            let tooltip = scene?
+                .sprites
+                .iter()
+                .find(|sprite| sprite.texture_key.ends_with("quickslot-preview"))?;
             let left = tooltip.rect.x.min(865.0).floor().max(0.0) as u32;
             let top = tooltip.rect.y.min(615.0).floor().max(0.0) as u32;
             let right = (tooltip.rect.x + tooltip.rect.width).max(1016.0).ceil() as u32;
@@ -142,7 +138,7 @@ fn reference_crop(
     Some(rect)
 }
 
-fn write_reference_artifacts(
+pub(super) fn write_reference_artifacts(
     output: &Path,
     name: &str,
     base: &[u8],
@@ -238,7 +234,7 @@ fn write_reference_artifacts(
     Ok(())
 }
 
-fn write_asset_catalog(archive: &NxArchive, output: &Path) -> Result<(), String> {
+pub(super) fn write_asset_catalog(archive: &NxArchive, output: &Path) -> Result<(), String> {
     fn visit(
         node: openstory_assets::NxNode,
         path: String,
@@ -410,7 +406,7 @@ fn write_asset_catalog(archive: &NxArchive, output: &Path) -> Result<(), String>
     fs::write(output.join("nx-assets.tsv"), rows).map_err(|e| e.to_string())
 }
 
-fn write_typography_preview(font: &fontdue::Font, output: &Path) -> Result<(), String> {
+pub(super) fn write_typography_preview(font: &fontdue::Font, output: &Path) -> Result<(), String> {
     const WIDTH: usize = 720;
     const HEIGHT: usize = 180;
     let mut pixels = vec![248; WIDTH * HEIGHT * 4];
@@ -454,7 +450,7 @@ fn write_typography_preview(font: &fontdue::Font, output: &Path) -> Result<(), S
         .map_err(|error| error.to_string())
 }
 
-fn write_keyboard_art_catalog(
+pub(super) fn write_keyboard_art_catalog(
     ui: &NxArchive,
     skills: &NxArchive,
     items: &NxArchive,

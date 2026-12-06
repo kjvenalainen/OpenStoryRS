@@ -1,6 +1,7 @@
 // Summon attack parameters come from the same NX animation used for rendering.
 #[derive(Clone, Copy, Debug)]
 struct SummonAttackSpec {
+    skill_id: i32,
     bounds: Option<[f64; 4]>,
     radius: Option<f64>,
     target_count: usize,
@@ -44,6 +45,7 @@ fn summon_attack_spec(archive: &NxArchive, skill_id: i32, level: i8) -> Option<S
         return None;
     }
     Some(SummonAttackSpec {
+        skill_id,
         bounds,
         radius,
         target_count: integer_property(&info, "mobCount")
@@ -126,31 +128,19 @@ impl MapSceneRuntime {
             stats.magic_damage = spec.magic;
             stats.fixed_damage = None;
             stats.element = spec.element;
-            let server_max = if spec.magic {
-                let int = stats.total_intelligence.max(0) as f64;
-                let magic = stats.magic_total.max(14) as f64;
-                let base = if int > 2000.0 {
-                    magic - 2000.0 + (0.09033024267 * int + 3823.8038).floor()
-                } else {
-                    let exp = if int > 1700.0 {
-                        1.300631341
-                    } else {
-                        1.290631341
-                    };
-                    magic - int + (0.1996049769 * int.powf(exp)).floor()
-                };
-                (base.max(0.0) * 1.07).floor() * 0.05 * spec.power as f64
-            } else {
-                let base = stats.maximum_damage.max(0.0).ceil();
-                base * if base >= 438.0 { 0.054 } else { 0.077 } * spec.power as f64
-            };
-            if spec.magic {
+            if matches!(spec.skill_id, 3_121_006 | 3_221_005 | 5_211_001 | 5_211_002)
+                && let Some(basis) = stats.physical_basis
+            {
+                let primary = basis.dexterity.max(0) as f64 * 2.5;
+                let secondary = basis.strength.max(0) as f64;
+                let rate = spec.power as f64 / 100.0;
+                stats.minimum_damage = (primary * 0.7 + secondary) * rate;
+                stats.maximum_damage = (primary + secondary) * rate;
+                stats.skill_damage_multiplier = 1.0;
+            } else if spec.magic {
                 stats.attack_type = openstory_protocol::AttackType::Magic;
                 (stats.minimum_damage, stats.maximum_damage) = v83_spell_damage_range(
-                    stats.magic_total,
-                    stats.total_intelligence,
-                    spec.power,
-                    spec.mastery,
+                    stats.magic_total, stats.total_intelligence, spec.power, spec.mastery,
                 );
                 stats.skill_damage_multiplier = 1.0;
             } else {
@@ -158,9 +148,13 @@ impl MapSceneRuntime {
             }
             let mut report_targets = Vec::new();
             let mut visible_targets = Vec::new();
-            for (id, mob, (mx, my), _) in candidates {
+            for (id, mut mob, (mx, my), _) in candidates {
+                if matches!(spec.skill_id, 3_121_006 | 3_221_005 | 5_211_001 | 5_211_002) {
+                    mob.physical_defense = 0.0;
+                    mob.magic_defense = 0.0;
+                    mob.level = stats.level;
+                }
                 let (damage, _) = basic_attack_damage(self, stats, mob);
-                let damage = damage.min(server_max.max(0.0) as i32);
                 report_targets.push(openstory_protocol::SummonAttackReportTarget {
                     object_id: id,
                     position: (rounded_i16(mx), rounded_i16(my)),

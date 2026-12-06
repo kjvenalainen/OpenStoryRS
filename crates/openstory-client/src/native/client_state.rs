@@ -332,6 +332,7 @@ struct ClientApp {
     relog_retry: Option<(Instant, u8)>,
     login_server_connected: bool,
     channel_connected: bool,
+    post_reduction_damage_opt_in_sent: bool,
     server_ui_disabled: bool,
     debug_event_loop_logged: bool,
     audio: audio::AudioEngine,
