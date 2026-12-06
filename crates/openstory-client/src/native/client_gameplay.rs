@@ -231,6 +231,15 @@ impl ClientApp {
         &mut self,
         update: openstory_protocol::CharacterBuffUpdate,
     ) {
+        let combo_count = update
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.key.group == openstory_protocol::BuffMaskGroup::Second
+                    && entry.key.flag == BUFFSTAT_COMBO
+                    && entry.skill_id == SKILL_CRUSADER_COMBO
+            })
+            .map(|entry| i32::from(entry.value));
         let mount_changed = update.entries.iter().any(|entry| {
             entry.key.group == openstory_protocol::BuffMaskGroup::First
                 && entry.key.flag == STATUS_MONSTER_RIDING
@@ -238,10 +247,25 @@ impl ClientApp {
         let disease_effects = update
             .entries
             .iter()
+            .filter(|entry| {
+                !(entry.key.group == openstory_protocol::BuffMaskGroup::First
+                    && entry.key.flag == BUFFSTAT_ENERGY_CHARGE)
+            })
             .filter_map(|entry| mob_disease_skill_parts(entry.skill_id))
             .collect::<HashSet<_>>();
         let now = Instant::now();
         for entry in update.entries {
+            if entry.key.group == openstory_protocol::BuffMaskGroup::First
+                && entry.key.flag == BUFFSTAT_ENERGY_CHARGE
+            {
+                update_energy_charge(&mut self.active_buffs, entry.value, now);
+                continue;
+            }
+            if entry.key.group == openstory_protocol::BuffMaskGroup::Second
+                && entry.key.flag == BUFFSTAT_WK_CHARGE
+            {
+                replace_white_knight_charge_buffs(&mut self.active_buffs, entry.skill_id);
+            }
             let _ = self.active_buffs.apply(
                 character_buff_key(entry.key.group, entry.key.flag),
                 entry.value,
@@ -249,6 +273,9 @@ impl ClientApp {
                 entry.duration_ms,
                 now,
             );
+        }
+        if let Some(combo_count) = combo_count {
+            self.show_combo_orbs(None, combo_count);
         }
         if character_has_buff(
             &self.active_buffs,
@@ -342,8 +369,12 @@ impl ClientApp {
         update: openstory_protocol::CharacterBuffCancel,
     ) {
         let mount_cancelled = update.first_mask & STATUS_MONSTER_RIDING != 0;
+        let combo_cancelled = update.second_mask & BUFFSTAT_COMBO != 0;
         self.active_buffs
             .cancel_masks(update.first_mask, update.second_mask);
+        if combo_cancelled {
+            self.show_combo_orbs(None, 0);
+        }
         self.retain_active_disease_visuals();
         if mount_cancelled
             && let Some(look) = self
@@ -392,6 +423,9 @@ impl ClientApp {
             ))
             .is_some_and(|buff| buff.value > 0);
         self.active_buffs.cancel_skill(skill_id);
+        if skill_id == SKILL_CRUSADER_COMBO {
+            self.show_combo_orbs(None, 0);
+        }
         let auto_buff_changed = self.auto_buff_skills.remove(&skill_id);
         if auto_buff_changed {
             self.auto_buff_skill_entries.remove(&skill_id);
@@ -447,6 +481,13 @@ impl ClientApp {
             ))
             .is_some_and(|buff| buff.value > 0);
         self.active_buffs.expire(now);
+        if !character_has_buff(
+            &self.active_buffs,
+            openstory_protocol::BuffMaskGroup::Second,
+            BUFFSTAT_COMBO,
+        ) {
+            self.show_combo_orbs(None, 0);
+        }
         self.retain_active_disease_visuals();
         let map_loading = self.map_loading_started_at.is_some();
         if self.active_buffs.len() != initial_count && !map_loading {
@@ -492,7 +533,10 @@ impl ClientApp {
             || self.map_loading_started_at.is_some()
             || !self.channel_connected
             || self.session.is_none()
-            || self.map_scene.as_ref().is_some_and(|scene| scene.attack_stance.is_some())
+            || self
+                .map_scene
+                .as_ref()
+                .is_some_and(|scene| scene.attack_stance.is_some())
         {
             return;
         }
@@ -591,7 +635,12 @@ impl ClientApp {
                 );
                 continue;
             }
-            if skill_use_block_reason(&skill, character, self.inventory.as_ref()).is_some() {
+            let mut checked_skill = skill.clone();
+            let (mp_percent, _) =
+                elemental_amplification(&self.skill_archive, &self.skills, character.stats.job);
+            checked_skill.mp_cost = effective_skill_mp_cost(&skill, mp_percent, &self.active_buffs);
+            if skill_use_block_reason(&checked_skill, character, self.inventory.as_ref()).is_some()
+            {
                 // Keep the skill armed while its MP or another use requirement
                 // is unavailable; the next frame checks again.
                 continue;
@@ -600,7 +649,11 @@ impl ClientApp {
             self.auto_buff_retry_at
                 .insert(skill_id, now + Duration::from_secs(2));
             self.use_skill(&skill);
-            if self.map_scene.as_ref().is_some_and(|scene| scene.attack_stance.is_some()) {
+            if self
+                .map_scene
+                .as_ref()
+                .is_some_and(|scene| scene.attack_stance.is_some())
+            {
                 break;
             }
         }

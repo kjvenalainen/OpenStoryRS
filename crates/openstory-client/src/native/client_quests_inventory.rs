@@ -532,6 +532,40 @@ impl ClientApp {
             self.toggle_skill_macro_panel();
             return true;
         }
+        let scrollbar = ui_foundation::SKILL_BOOK_SCROLLBAR;
+        if (scrollbar.x..scrollbar.x + scrollbar.width).contains(&local_x)
+            && (scrollbar.y..scrollbar.y + scrollbar.height).contains(&local_y)
+        {
+            let maximum = self
+                .skill_book_entries
+                .len()
+                .saturating_sub(SKILL_BOOK_VISIBLE_ROWS);
+            if maximum > 0 {
+                let fraction = ui_foundation::scroll_fraction(
+                    self.skill_book_scroll_row,
+                    self.skill_book_entries.len(),
+                    SKILL_BOOK_VISIBLE_ROWS,
+                );
+                let thumb_top = ui_foundation::scrollbar_thumb_top(scrollbar.height, fraction);
+                let track_y = local_y - scrollbar.y;
+                let grab_offset = if (thumb_top..thumb_top + 25.0).contains(&track_y) {
+                    track_y - thumb_top
+                } else {
+                    12.5
+                };
+                self.skill_book_scroll_row = ui_foundation::scrollbar_offset_from_position(
+                    local_y,
+                    scrollbar.y,
+                    grab_offset,
+                    scrollbar.height,
+                    self.skill_book_entries.len(),
+                    SKILL_BOOK_VISIBLE_ROWS,
+                );
+                self.skill_book_scroll_dragging = Some(grab_offset);
+                self.refresh_skill_book_texture();
+            }
+            return true;
+        }
         if let Some(row) = (0..SKILL_BOOK_VISIBLE_ROWS)
             .find(|row| ui_foundation::skill_row(*row).contains(local_x, local_y))
         {
@@ -570,6 +604,27 @@ impl ClientApp {
                 self.use_skill(&entry);
             }
             return true;
+        }
+        true
+    }
+
+    pub(super) fn update_skill_book_scroll_drag(&mut self, cursor: Point) -> bool {
+        let Some(grab_offset) = self.skill_book_scroll_dragging else {
+            return false;
+        };
+        let (_, offset_y) = self.dialog_window_offset(DialogWindow::SkillBook);
+        let scrollbar = ui_foundation::SKILL_BOOK_SCROLLBAR;
+        let next = ui_foundation::scrollbar_offset_from_position(
+            cursor.y - offset_y,
+            SKILL_BOOK_PANEL_Y + scrollbar.y,
+            grab_offset,
+            scrollbar.height,
+            self.skill_book_entries.len(),
+            SKILL_BOOK_VISIBLE_ROWS,
+        );
+        if next != self.skill_book_scroll_row {
+            self.skill_book_scroll_row = next;
+            self.refresh_skill_book_texture();
         }
         true
     }
@@ -622,6 +677,14 @@ impl ClientApp {
         if teleport_cast_blocked(skill.id, self.map_scene.as_ref()) {
             return;
         }
+        if skill.id == 4_111_006
+            && self
+                .map_scene
+                .as_ref()
+                .is_some_and(|scene| scene.flash_jump_used_in_air)
+        {
+            return;
+        }
         if self.map_scene.as_ref().is_some_and(|scene| {
             !openstory_core::combat::skill_position_allows_cast(
                 skill.id,
@@ -656,28 +719,150 @@ impl ClientApp {
         ) {
             return;
         }
+        if requires_full_energy(skill.id) && !energy_charge_active(&self.active_buffs, now) {
+            self.push_chat_line(
+                "[Notice] This skill requires a full energy charge.".to_owned(),
+                [255, 215, 128],
+            );
+            return;
+        }
+        if skill.id == 1_211_002
+            && !character_has_buff(
+                &self.active_buffs,
+                openstory_protocol::BuffMaskGroup::Second,
+                STATUS_WK_CHARGE,
+            )
+        {
+            self.push_chat_line(
+                "[Notice] Charged Blow requires an active elemental charge.".to_owned(),
+                [255, 215, 128],
+            );
+            return;
+        }
+        if is_combo_finisher(skill.id)
+            && combo_finisher_multiplier(skill.id, &self.active_buffs, now).is_none()
+        {
+            self.push_chat_line(
+                "[Notice] This skill requires at least one combo orb.".to_owned(),
+                [255, 215, 128],
+            );
+            return;
+        }
         let block_reason = self.active_character.as_ref().and_then(|character| {
-            skill_use_block_reason(skill, character, self.inventory.as_ref())
+            let mut checked_skill = skill.clone();
+            let (mp_percent, _) =
+                elemental_amplification(&self.skill_archive, &self.skills, character.stats.job);
+            checked_skill.mp_cost = effective_skill_mp_cost(skill, mp_percent, &self.active_buffs);
+            skill_use_block_reason(&checked_skill, character, self.inventory.as_ref())
         });
         if let Some(reason) = block_reason {
             self.push_chat_line(format!("[Notice] {reason}"), [255, 215, 128]);
+            return;
+        }
+        if self.gameplay_input.charged_skill.is_some() {
+            return;
+        }
+        if is_release_charged_skill(skill.id)
+            && self
+                .gameplay_input
+                .held_bindings
+                .values()
+                .any(|binding| binding.kind == 1 && binding.action == skill.id)
+        {
+            self.gameplay_input.charged_skill = Some((skill.id, now));
+            let frames = self.load_charged_skill_frames(skill.id).unwrap_or_default();
+            if let Some(scene) = self.map_scene.as_mut() {
+                scene.show_charged_skill_effect(None, skill.id, frames);
+            }
+            if let (Some(session), Some(scene)) = (self.session.as_ref(), self.map_scene.as_ref()) {
+                let packet = openstory_protocol::skill_effect_packet(
+                    skill.id,
+                    skill.level.clamp(1, 255) as u8,
+                    0,
+                    6,
+                    u8::from(scene.facing_right),
+                );
+                if let Err(error) = session.send_packet(packet) {
+                    eprintln!("OpenStory: could not announce held skill: {error}");
+                    self.channel_connected = false;
+                }
+            }
+            return;
+        }
+        if skill.id == SKILL_HEAL && !self.try_heal_undead_attack(skill) {
             return;
         }
         if skill.attack {
             self.try_local_skill_attack(skill);
         } else {
             let tick = self.client_started_at.elapsed().as_millis() as i32;
-            let packet = openstory_protocol::use_skill_packet(
-                skill.id,
-                skill.level.clamp(0, 255) as u8,
-                tick,
-            );
+            let level = skill.level.clamp(0, 255) as u8;
+            let mut magnet_targets = Vec::new();
+            let summon_path = format!("{:03}.img/skill/{:07}/summon", skill.id / 10_000, skill.id);
+            let is_summon = self
+                .skill_archive
+                .root()
+                .resolve(&summon_path)
+                .ok()
+                .flatten()
+                .is_some();
+            let packet = if matches!(skill.id, 1_121_001 | 1_221_001 | 1_321_001) {
+                let probability = learned_skill_level(&self.skill_archive, &self.skills, skill.id)
+                    .and_then(|node| integer_property(&node, "prop"))
+                    .unwrap_or(0)
+                    .clamp(0, 100) as f64
+                    / 100.0;
+                let Some(scene) = self.map_scene.as_mut() else {
+                    return;
+                };
+                // v83 stores the count and chance but no level hit rectangle.
+                // Use a bounded forward area while retaining the server's target limit.
+                let targets = scene.nearest_attack_targets(15, [-500, 0, -150, 100], 1.0, 0, None);
+                let targets = targets
+                    .into_iter()
+                    .filter(|(_, mob, _)| !mob.boss)
+                    .take(usize::from(skill.mob_count))
+                    .map(|(id, _, _)| (id, scene.next_attack_random() < probability))
+                    .collect::<Vec<_>>();
+                magnet_targets = targets.clone();
+                match openstory_protocol::monster_magnet_packet(
+                    skill.id,
+                    level,
+                    tick,
+                    &targets,
+                    u8::from(!scene.facing_right),
+                ) {
+                    Ok(packet) => packet,
+                    Err(error) => {
+                        eprintln!("OpenStory: could not encode Monster Magnet: {error}");
+                        return;
+                    }
+                }
+            } else if is_summon || super::client_cash_skills::is_puppet_skill(skill.id) {
+                let Some(scene) = self.map_scene.as_ref() else {
+                    return;
+                };
+                openstory_protocol::use_summon_packet(
+                    skill.id,
+                    level,
+                    tick,
+                    rounded_i16(scene.player.x),
+                    rounded_i16(scene.player.y),
+                )
+            } else {
+                openstory_protocol::use_skill_packet(skill.id, level, tick)
+            };
             match self
                 .session
                 .as_ref()
                 .map(|session| session.send_packet(packet))
             {
                 Some(Ok(())) => {
+                    if !magnet_targets.is_empty()
+                        && let Some(scene) = self.map_scene.as_mut()
+                    {
+                        scene.queue_magnet_pulls(&magnet_targets);
+                    }
                     self.last_local_skill_cast = Some((skill.id, Instant::now()));
                     self.pending_zombify_heal_feedback_until = if skill.id == SKILL_HEAL
                         && character_has_mob_skill_buff(
@@ -793,10 +978,11 @@ impl ClientApp {
         } else {
             false
         };
-        if teleport && !moved {
+        if (teleport || flash_jump) && !moved {
             return;
         }
-        let animations = if skill_has_persistent_character_animation(&self.skill_archive, skill_id) {
+        let animations = if skill_has_persistent_character_animation(&self.skill_archive, skill_id)
+        {
             Vec::new()
         } else if teleport {
             match self.load_teleport_effect_frames() {
@@ -861,7 +1047,9 @@ impl ClientApp {
                     action_animation_rate(&scene.avatar_frames, stance, duration, 1.1)
                 });
                 effect_rate = scene.attack_animation_rate as f32;
-                scene.start_attack(stance, &mut self.sprite_draws);
+                if scene.local_ladder.is_none() {
+                    scene.start_attack(stance, &mut self.sprite_draws);
+                }
             }
             scene.show_character_skill_effect(None, animations, effect_rate);
         }

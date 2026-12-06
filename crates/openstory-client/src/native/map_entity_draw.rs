@@ -96,7 +96,7 @@ enum MapActor<'a> {
     Npc(&'a MapNpcRuntime),
     HiredMerchant(&'a MapHiredMerchantRuntime),
     CharacterSkillEffect(&'a MapCharacterSkillEffect),
-    RemotePlayer(&'a RemotePlayerState),
+    RemotePlayer(i32, &'a RemotePlayerState),
     RemoteDeath(&'a RemotePlayerState, &'a LocalDeathArtRuntime),
     LocalPlayer(&'a AvatarFrameRuntime),
     LocalDeath(&'a LocalDeathArtRuntime),
@@ -158,7 +158,7 @@ impl<'a> MapEntityDrawFrame<'a> {
             }
         }
         for (&object_id, summon) in &scene.summons {
-            if summon.frames.get(summon.frame_index).is_some() {
+            if summon.active_frames().get(summon.frame_index).is_some() {
                 let layer = map_entity_foothold_layer(
                     scene,
                     summon.body.foothold_id,
@@ -324,7 +324,7 @@ impl<'a> MapEntityDrawFrame<'a> {
             {
                 frame.push_layer(
                     layer,
-                    (player.y, 6, character_id, MapActor::RemotePlayer(player)),
+                    (player.y, 6, character_id, MapActor::RemotePlayer(character_id, player)),
                 );
             }
         }
@@ -482,7 +482,7 @@ fn append_map_entity_draws<'a>(
                 }
             }
             MapActor::Summon(summon) => {
-                let Some(frame) = summon.frames.get(summon.frame_index) else {
+                let Some(frame) = summon.active_frames().get(summon.frame_index) else {
                     continue;
                 };
                 let offset_x = (summon.x - scene.player.x) as f32;
@@ -1004,7 +1004,7 @@ fn append_map_entity_draws<'a>(
                     continue;
                 };
                 let (offset_x, offset_y, flipped) = if let Some((x, y)) = effect.point_position {
-                    ((x - scene.player.x) as f32, (y - scene.player.y) as f32, false)
+                    ((x - scene.player.x) as f32, (y - scene.player.y) as f32, effect.flip_with_facing)
                 } else if let Some(character_id) = effect.character_id {
                     let Some(player) = scene.remote_players.get(&character_id) else {
                         continue;
@@ -1106,7 +1106,7 @@ fn append_map_entity_draws<'a>(
                     });
                 }
             }
-            MapActor::RemotePlayer(player) => {
+            MapActor::RemotePlayer(character_id, player) => {
                 let Some(frame) = player
                     .active_avatar_frame
                     .and_then(|index| player.avatar_frames.get(index))
@@ -1167,7 +1167,9 @@ fn append_map_entity_draws<'a>(
                     textures,
                     draws,
                 );
-                for sprite in &frame.sprites {
+                let charge_replaces_avatar = scene.character_effects.iter().any(|effect|
+                    effect.character_id == Some(character_id) && effect.held_skill_id == Some(3_221_001));
+                for sprite in frame.sprites.iter().filter(|_| !charge_replaces_avatar) {
                     if sprite.is_face
                         && let Some(expression) = player.face_expression.as_ref()
                     {
@@ -1369,7 +1371,8 @@ fn append_map_entity_draws<'a>(
                         });
                     }
                 }
-                for sprite in &frame.sprites {
+                let charge_replaces_avatar = scene.character_effects.iter().any(|effect| effect.character_id.is_none() && effect.held_skill_id == Some(3_221_001));
+                for sprite in frame.sprites.iter().filter(|_| !charge_replaces_avatar) {
                     if sprite.is_face
                         && let Some(expression) = scene.local_face_expression.as_ref()
                     {

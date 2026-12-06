@@ -1,5 +1,55 @@
 use super::*;
 
+pub(super) fn select_band_of_thieves<T>(
+    mut effects: Vec<T>,
+    count: usize,
+    state: &mut u32,
+) -> Vec<T> {
+    if effects.len() <= 1 {
+        return effects;
+    }
+    let count = count.min(effects.len() - 1);
+    for index in 1..=count {
+        *state ^= *state << 13;
+        *state ^= *state >> 17;
+        *state ^= *state << 5;
+        let selected = index + (*state as usize % (effects.len() - index));
+        effects.swap(index, selected);
+    }
+    effects.truncate(count + 1);
+    effects
+}
+
+#[cfg(test)]
+mod band_of_thieves_selection_tests {
+    use super::select_band_of_thieves;
+
+    #[test]
+    fn selects_distinct_thieves_and_keeps_the_impact() {
+        let mut state = 1;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            let selected = select_band_of_thieves((0..=5).collect(), 3, &mut state);
+            assert_eq!(selected[0], 0);
+            assert_eq!(selected.len(), 4);
+            assert_eq!(
+                selected
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                4
+            );
+            seen.extend(selected[1..].iter().copied());
+        }
+        assert_eq!(seen.len(), 5);
+        assert_eq!(
+            select_band_of_thieves((0..=5).collect(), 99, &mut state).len(),
+            6
+        );
+    }
+}
+
 impl ClientApp {
     pub(super) fn respond_to_server_ping(&mut self) {
         let Some(session) = self.session.as_ref() else {
@@ -28,6 +78,7 @@ impl ClientApp {
         &mut self,
         character: openstory_protocol::RemoteCharacterSpawn,
     ) {
+        let combo = character.combo;
         let pet_spawns = character.pets;
         let item_effect_id = character.item_effect_id;
         let mount_item_id = character.riding_mount;
@@ -128,6 +179,9 @@ impl ClientApp {
             if let Some(summary) = scene.remote_summary(id) {
                 eprintln!("OpenStory: spawned remote character {summary}");
             }
+        }
+        if let Some(combo) = combo {
+            self.show_combo_orbs(Some(id), i32::from(combo));
         }
         for pet in pet_spawns {
             self.spawn_pet(pet);
@@ -948,6 +1002,46 @@ impl ClientApp {
         Ok(frames)
     }
 
+    pub(super) fn load_summon_attack_frames(
+        &mut self,
+        skill_id: i32,
+    ) -> Result<Vec<ProjectileFrameRuntime>, String> {
+        let mut sprites = Vec::new();
+        let assets = append_summon_attack_animation(
+            &mut sprites,
+            &self.skill_archive,
+            skill_id,
+            &mut self.remote_art_cache,
+        )?;
+        let draws = self.upload_dynamic_sprites(sprites)?;
+        Ok(projectile_frames_runtime(assets, &draws))
+    }
+
+    pub(super) fn load_summon_projectile_frames(
+        &mut self,
+        skill_id: i32,
+    ) -> Result<Vec<ProjectileFrameRuntime>, String> {
+        let path = format!(
+            "{:03}.img/skill/{skill_id:07}/summon/attack1/info/ball",
+            skill_id / 10_000
+        );
+        let key = format!("summon-ball:{path}");
+        if let Some(frames) = self.field_effect_cache.get(&key) {
+            return Ok(frames.clone());
+        }
+        let mut sprites = Vec::new();
+        let assets = append_summon_projectile_animation(
+            &mut sprites,
+            &self.skill_archive,
+            skill_id,
+            &mut self.remote_art_cache,
+        )?;
+        let draws = self.upload_dynamic_sprites(sprites)?;
+        let frames = projectile_frames_runtime(assets, &draws);
+        self.field_effect_cache.insert(key, frames.clone());
+        Ok(frames)
+    }
+
     pub(super) fn load_dragon_frames(
         &mut self,
         job: i16,
@@ -1116,15 +1210,35 @@ impl ClientApp {
             return Ok(animations.clone());
         }
         let mut sprites = Vec::new();
-        let assets = append_skill_use_effects(
-            &mut sprites,
-            &self.skill_archive,
-            skill_id,
-            skill_level,
-            character_level,
-            two_handed,
-            &mut self.remote_art_cache,
-        )?;
+        let assets = if skill_id == 4_111_006 {
+            let effect = self
+                .effect_archive
+                .root()
+                .resolve("BasicEff.img/SoulRush")
+                .map_err(|error| error.to_string())?;
+            let frames = effect
+                .map(|effect| {
+                    append_summon_frames_from_node(
+                        &mut sprites,
+                        &effect,
+                        "effect:flash-jump",
+                        &mut self.remote_art_cache,
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
+            vec![CharacterSkillEffectAsset { z: 0, frames }]
+        } else {
+            append_skill_use_effects(
+                &mut sprites,
+                &self.skill_archive,
+                skill_id,
+                skill_level,
+                character_level,
+                two_handed,
+                &mut self.remote_art_cache,
+            )?
+        };
         let draws = self.upload_dynamic_sprites(sprites)?;
         let animations = assets
             .into_iter()
@@ -1140,6 +1254,32 @@ impl ClientApp {
         }
         self.skill_effect_cache.insert(key, animations.clone());
         Ok(animations)
+    }
+
+    pub(super) fn load_charged_skill_frames(
+        &mut self,
+        skill_id: i32,
+    ) -> Result<Vec<ProjectileFrameRuntime>, String> {
+        let path = format!("{:03}.img/skill/{skill_id:07}/keydown", skill_id / 10_000);
+        let key = format!("charged:{path}");
+        if let Some(frames) = self.field_effect_cache.get(&key) {
+            return Ok(frames.clone());
+        }
+        let source = self
+            .skill_archive
+            .root()
+            .resolve(&path)
+            .map_err(|error| error.to_string())?;
+        let mut sprites = Vec::new();
+        let assets = if let Some(source) = source {
+            append_summon_frames_from_node(&mut sprites, &source, &key, &mut self.remote_art_cache)?
+        } else {
+            Vec::new()
+        };
+        let draws = self.upload_dynamic_sprites(sprites)?;
+        let frames = projectile_frames_runtime(assets, &draws);
+        self.field_effect_cache.insert(key, frames.clone());
+        Ok(frames)
     }
 
     pub(super) fn load_mist_frames(
@@ -1182,7 +1322,12 @@ impl ClientApp {
         if let Some(frames) = self.skill_point_effect_cache.get(&skill_id) {
             return Ok(frames.clone());
         }
-        let path = format!("{:03}.img/skill/{skill_id:07}/effect", skill_id / 10_000);
+        let node = if skill_id == 5_201_002 {
+            "special"
+        } else {
+            "effect"
+        };
+        let path = format!("{:03}.img/skill/{skill_id:07}/{node}", skill_id / 10_000);
         let source = self
             .skill_archive
             .root()
@@ -1274,7 +1419,8 @@ impl ClientApp {
     ) -> Result<Vec<SkillHitEffectAnimation>, String> {
         let key = (skill_id, skill_level, character_level, two_handed);
         if let Some(animations) = self.skill_hit_effect_cache.get(&key) {
-            return Ok(animations.clone());
+            let animations = animations.clone();
+            return Ok(self.select_skill_hit_effects(skill_id, skill_level, animations));
         }
         let mut sprites = Vec::new();
         let assets = append_skill_hit_effects(
@@ -1300,7 +1446,21 @@ impl ClientApp {
             self.skill_hit_effect_cache.clear();
         }
         self.skill_hit_effect_cache.insert(key, animations.clone());
-        Ok(animations)
+        Ok(self.select_skill_hit_effects(skill_id, skill_level, animations))
+    }
+
+    fn select_skill_hit_effects(
+        &mut self,
+        skill_id: i32,
+        skill_level: u8,
+        animations: Vec<SkillHitEffectAnimation>,
+    ) -> Vec<SkillHitEffectAnimation> {
+        if skill_id != 4_211_004 {
+            return animations;
+        }
+        let _ = skill_level;
+        let count = animations.len().saturating_sub(1);
+        select_band_of_thieves(animations, count, &mut self.skill_visual_random_state)
     }
 
     pub(super) fn load_teleport_effect_frames(

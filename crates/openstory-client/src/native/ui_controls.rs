@@ -719,9 +719,9 @@ fn render_skill_book_panel(
         WIDTH,
         HEIGHT,
         ui_archive,
-        152,
-        99,
-        155,
+        ui_foundation::SKILL_BOOK_SCROLLBAR.x as i32,
+        ui_foundation::SKILL_BOOK_SCROLLBAR.y as i32,
+        ui_foundation::SKILL_BOOK_SCROLLBAR.height as usize,
         fraction,
     );
     let value = skill_points.to_string();
@@ -1051,7 +1051,23 @@ fn gameplay_key_binding(
 // Releases run before modal/text input routing. Retain the action from key-down
 // so changing a keymap while a key is held cannot leave its old action active.
 impl GameplayInput {
+    fn release_charged_key(&mut self, key: PhysicalKey, now: Instant) -> Option<(i32, i32)> {
+        let released = self.held_bindings.get(&key).copied();
+        self.release_key(key);
+        let (skill_id, started_at) = self.charged_skill?;
+        if !released.is_some_and(|binding| binding.kind == 1 && binding.action == skill_id)
+            || self.held_bindings.values().any(|binding| binding.kind == 1 && binding.action == skill_id)
+        {
+            return None;
+        }
+        self.charged_skill = None;
+        let charge = now.saturating_duration_since(started_at).as_millis().min(i32::MAX as u128) as i32;
+        Some((skill_id, charge))
+    }
+
     fn prepare_map_transition(&mut self) {
+        self.charged_skill = None;
+        self.released_skill_charge = None;
         self.held_bindings
             .retain(|_, binding| binding.kind == 5 && matches!(binding.action, 200..=202));
         self.down = false;
@@ -1116,6 +1132,27 @@ impl GameplayInput {
 #[cfg(test)]
 mod keyboard_input_tests {
     use super::*;
+
+    #[test]
+    fn charged_skill_releases_only_after_its_last_bound_key() {
+        let mut input = GameplayInput::default();
+        let first = PhysicalKey::Code(KeyCode::KeyE);
+        let second = PhysicalKey::Code(KeyCode::KeyR);
+        let other = PhysicalKey::Code(KeyCode::KeyT);
+        let skill_id = 5_201_002;
+        let binding = openstory_protocol::KeyBinding { kind: 1, action: skill_id };
+        input.held_bindings.insert(first, binding);
+        input.held_bindings.insert(second, binding);
+        let now = Instant::now();
+        input.charged_skill = Some((skill_id, now));
+        assert_eq!(input.release_charged_key(other, now), None);
+        assert_eq!(input.release_charged_key(first, now), None);
+        assert_eq!(input.release_charged_key(second, now + Duration::from_millis(725)), Some((skill_id, 725)));
+        assert!(input.charged_skill.is_none());
+        input.charged_skill = Some((skill_id, now));
+        input.prepare_map_transition();
+        assert!(input.charged_skill.is_none());
+    }
 
     #[test]
     fn map_transition_keeps_held_directions_and_tracks_releases() {

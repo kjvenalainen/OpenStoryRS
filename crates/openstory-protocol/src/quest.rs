@@ -56,6 +56,12 @@ pub enum StatusInfoUpdate {
         gain: i32,
         in_chat: bool,
         bonus: i32,
+        wedding_bonus: i32,
+        party_bonus_rate: u8,
+        party_bonus: i32,
+        equip_bonus: i32,
+        internet_cafe_bonus: i32,
+        rainbow_week_bonus: i32,
     },
     InfoText(String),
 }
@@ -188,12 +194,27 @@ pub fn parse_status_info_update(bytes: &[u8]) -> Result<Option<StatusInfoUpdate>
             let gain = packet.read_i32()?;
             let in_chat = packet.read_bool()?;
             let bonus = packet.read_i32()?;
-            packet.skip(19)?;
+            packet.skip(2)?; // third monster kill and legacy padding
+            let wedding_bonus = packet.read_i32()?;
+            if in_chat {
+                packet.skip(1)?; // quest bonus rate
+            }
+            let party_bonus_rate = packet.read_u8()?;
+            let party_bonus = packet.read_i32()?;
+            let equip_bonus = packet.read_i32()?;
+            let internet_cafe_bonus = packet.read_i32()?;
+            let rainbow_week_bonus = packet.read_i32()?;
             Ok(Some(StatusInfoUpdate::Experience {
                 white,
                 gain,
                 in_chat,
                 bonus,
+                wedding_bonus,
+                party_bonus_rate,
+                party_bonus,
+                equip_bonus,
+                internet_cafe_bonus,
+                rainbow_week_bonus,
             }))
         }
         5 => {
@@ -393,5 +414,69 @@ mod tests {
                 "You have earned the <Beginner Adventurer> title.".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn parses_all_server_reported_experience_components() {
+        for in_chat in [false, true] {
+            let mut packet = PacketWriter::new(OPCODE_SHOW_STATUS_INFO);
+            packet.write_i8(3);
+            packet.write_bool(false);
+            packet.write_i32(120);
+            packet.write_bool(in_chat);
+            packet.write_i32(5); // bonus event EXP
+            packet.write_u8(0); // third monster kill
+            packet.write_u8(0); // legacy padding
+            packet.write_i32(7); // wedding bonus
+            if in_chat {
+                packet.write_u8(0); // quest bonus rate
+            }
+            packet.write_u8(100); // party bonus rate
+            packet.write_i32(30); // party bonus
+            packet.write_i32(12); // equipment bonus
+            packet.write_i32(3); // internet cafe bonus
+            packet.write_i32(4); // rainbow week bonus
+
+            assert_eq!(
+                parse_status_info_update(&packet.into_bytes()).unwrap(),
+                Some(StatusInfoUpdate::Experience {
+                    white: false,
+                    gain: 120,
+                    in_chat,
+                    bonus: 5,
+                    wedding_bonus: 7,
+                    party_bonus_rate: 100,
+                    party_bonus: 30,
+                    equip_bonus: 12,
+                    internet_cafe_bonus: 3,
+                    rainbow_week_bonus: 4,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn experience_status_parser_rejects_every_truncated_bonus_field() {
+        let mut packet = PacketWriter::new(OPCODE_SHOW_STATUS_INFO);
+        packet.write_i8(3);
+        packet.write_bool(true);
+        packet.write_i32(120);
+        packet.write_bool(false);
+        packet.write_i32(0);
+        packet.write_u8(0);
+        packet.write_u8(0);
+        packet.write_i32(0);
+        packet.write_u8(0);
+        packet.write_i32(0);
+        packet.write_i32(0);
+        packet.write_i32(0);
+        packet.write_i32(0);
+        let bytes = packet.into_bytes();
+        for length in 2..bytes.len() {
+            assert!(
+                parse_status_info_update(&bytes[..length]).is_err(),
+                "accepted truncated EXP packet of {length} bytes"
+            );
+        }
     }
 }

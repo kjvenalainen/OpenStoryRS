@@ -262,11 +262,14 @@ pub(super) fn render_with_remaining(
     remaining: Option<&str>,
 ) -> (u32, Vec<u8>) {
     let key = SkillTooltipKey::from_entry(skill);
-    let mut description =
+    let mut description = if skill.id == 2_311_002 {
+        "Creates a portal that leads to the nearest town. All members of the party can use it multiple times until the portal disappears. Press Up arrow key to move.".to_owned()
+    } else {
         nx_string_value(string_archive, &format!("Skill.img/{:07}/desc", skill.id))
             .map(|text| description(&text))
             .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| "Description unavailable in local skill data.".to_owned());
+            .unwrap_or_else(|| "Description unavailable in local skill data.".to_owned())
+    };
     if let Some(remaining) = remaining {
         description = format!("Time remaining: {remaining}\n\n{description}");
     }

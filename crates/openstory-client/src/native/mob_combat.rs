@@ -14,6 +14,7 @@ struct MobCombatRuntime {
     first_attack_done: bool,
     attack_visuals_pending: bool,
     projectile_target: Option<(f64, f64)>,
+    projectile_aim: Option<(f64, f64)>,
     attack_option: u16,
 }
 
@@ -185,6 +186,7 @@ impl MapMobRuntime {
         if let Some(attack) = self.combat.attacks.get(&index) {
             self.combat.attack_visuals_pending = true;
             self.combat.projectile_target = None;
+            self.combat.projectile_aim = None;
             self.combat.pending_attack =
                 Some((index, attack.delay, self.x, self.y, self.server_flip));
             self.combat.cooldown = attack.cooldown.max(Duration::from_secs(2));
@@ -253,6 +255,7 @@ impl MapMobRuntime {
             }
         }
         self.schedule_attack(index);
+        self.combat.projectile_aim = Some((player.0, player.1 - 24.0));
         if let Some(mp) = self.combat.current_mp.as_mut() {
             *mp = mp.saturating_sub(self.combat.attacks[&index].mp_cost);
         }
@@ -279,6 +282,79 @@ impl MapMobRuntime {
 }
 
 impl MapSceneRuntime {
+    // Only the owner reports damage; the server owns the summon's HP and removal.
+    fn puppet_damage_packets(&mut self, elapsed: Duration, owner: Option<i32>) -> Vec<Vec<u8>> {
+        let mut packets = Vec::new();
+        for (&object_id, summon) in &mut self.summons {
+            if Some(summon.owner_id) != owner
+                || !client_cash_skills::is_puppet_skill(summon.skill_id)
+            {
+                continue;
+            }
+            summon.puppet_hit_cooldown = summon.puppet_hit_cooldown.saturating_sub(elapsed);
+            if !summon.puppet_hit_cooldown.is_zero() {
+                continue;
+            }
+            let target = (summon.x, summon.y);
+            let hit =
+                self.mobs
+                    .values()
+                    .filter(|mob| mob.control_mode > 0 && mob.can_act() && !mob.is_immobilized())
+                    .filter_map(|mob| {
+                        let attack_damage = mob.combat.pending_attack.and_then(
+                            |(index, remaining, x, y, facing)| {
+                                if remaining > elapsed {
+                                    return None;
+                                }
+                                let attack = mob.combat.attacks.get(&index)?;
+                                let overlaps = if let Some(point) = mob.combat.projectile_target {
+                                    (target.0 - point.0).abs() <= 24.0
+                                        && target.1 >= point.1
+                                        && target.1 - 46.0 <= point.1
+                                } else {
+                                    attack.range.overlaps_selected(
+                                        (x, y),
+                                        facing,
+                                        target,
+                                        mob.combat.attack_option,
+                                    )
+                                };
+                                overlaps.then(|| {
+                                    mob.buffed_attack_power(
+                                        attack.damage.unwrap_or(if attack.magic {
+                                            mob.traits.magic_attack
+                                        } else {
+                                            mob.traits.physical_attack
+                                        }),
+                                        attack.magic,
+                                    )
+                                })
+                            },
+                        );
+                        let touch_damage =
+                            mob.current_bounds().and_then(|(left, top, right, bottom)| {
+                                (mob.traits.body_attack
+                                    && target.0 - 10.0 < right
+                                    && target.0 + 10.0 > left
+                                    && target.1 - 46.0 < bottom
+                                    && target.1 > top)
+                                    .then(|| mob.combat_traits().physical_attack)
+                            });
+                        attack_damage
+                            .or(touch_damage)
+                            .map(|damage| (mob.mob_id, damage.max(1)))
+                    })
+                    .next();
+            if let Some((mob_id, damage)) = hit {
+                packets.push(openstory_protocol::damage_summon_packet(
+                    object_id, damage, mob_id,
+                ));
+                summon.puppet_hit_cooldown = Duration::from_millis(500);
+            }
+        }
+        packets
+    }
+
     fn check_mob_attack_hits(
         &mut self,
         elapsed: Duration,
@@ -779,6 +855,7 @@ impl MapSceneRuntime {
                 }
             }
             if !attack.ball_frames.is_empty() {
+                let target = mob.combat.projectile_aim.unwrap_or(target);
                 let source_x = *x + attack.origin.0 * if *facing { -1.0 } else { 1.0 };
                 let source_y = *y + attack.origin.1;
                 // launch_projectile_from offsets the character hand by 30/-26;

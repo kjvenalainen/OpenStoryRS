@@ -11,6 +11,8 @@ struct GameplayInput {
     jump_buffer: u8,
     jump_down_ticks: u8,
     held_bindings: HashMap<PhysicalKey, openstory_protocol::KeyBinding>,
+    charged_skill: Option<(i32, Instant)>,
+    released_skill_charge: Option<(i32, i32)>,
 }
 
 struct ScrollingNoticeState {
@@ -224,6 +226,14 @@ struct SkillUiEntry {
     bullet_cost: u16,
     item_requirement: Option<(i32, u16)>,
     requirements: Vec<(i32, i32)>,
+}
+
+struct PendingFinalAttack {
+    skill: SkillUiEntry,
+    map_id: i32,
+    facing_right: bool,
+    weapon_type: i32,
+    target_ids: Vec<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -987,6 +997,7 @@ struct MapSceneRuntime {
     climb_cooldown: u8,
     cooldown_ladder: Option<MapLadder>,
     player: PhysicsBody,
+    flash_jump_used_in_air: bool,
     world_draw_indices: Vec<usize>,
     map_backgrounds: Vec<MapBackgroundRuntime>,
     map_art_animations: Vec<MapArtAnimationRuntime>,
@@ -1019,6 +1030,7 @@ struct MapSceneRuntime {
     scriptable_npc_ids: HashSet<i32>,
     drops: HashMap<i32, MapDropRuntime>,
     mobs: HashMap<i32, MapMobRuntime>,
+    magnet_pulls: HashMap<i32, MagnetPull>,
     detached_mob_hit_effects: Vec<DetachedMobHitEffect>,
     mists: HashMap<i32, MapMistRuntime>,
     summons: HashMap<i32, MapSummonRuntime>,
@@ -1142,6 +1154,8 @@ struct SkillHitEffectAsset {
 
 struct MapCharacterSkillEffect {
     disease: Option<(u16, u16)>,
+    held_skill_id: Option<i32>,
+    held_expiry: Option<Instant>,
     remaining: Duration,
     character_id: Option<i32>,
     point_position: Option<(f64, f64)>,
@@ -1326,6 +1340,25 @@ fn projectile_flight_duration(source_x: f64, target_x: f64, attack_speed: i8) ->
 struct ProjectileFrameRuntime {
     delay: Duration,
     sprites: Vec<(usize, SpriteRect)>,
+}
+
+// The skill state sprites are centered on the character. Distribute them
+// around the character and advance a shared phase so the effect follows them.
+fn combo_orb_frames(art: &[ProjectileFrameRuntime], count: i32) -> Vec<ProjectileFrameRuntime> {
+    let count = count.clamp(0, 10) as usize;
+    if count == 0 || art.len() < 2 { return Vec::new(); }
+    (0..24).map(|phase| {
+        let sprites = (0..count).flat_map(|orb| {
+            let angle = std::f32::consts::TAU * (phase as f32 / 24.0 + orb as f32 / count as f32);
+            let source = &art[1 + orb % (art.len() - 1)];
+            source.sprites.iter().map(move |&(texture, mut rect)| {
+                rect.x += angle.cos() * (48.0 + count.saturating_sub(5) as f32 * 5.0);
+                rect.y += angle.sin() * 15.0 - 90.0;
+                (texture, rect)
+            })
+        }).collect();
+        ProjectileFrameRuntime { delay: Duration::from_millis(75), sprites }
+    }).collect()
 }
 
 #[derive(Clone, Default)]
@@ -2993,6 +3026,7 @@ enum NpcDialogueAction {
 
 struct MapDropRuntime {
     item_id: i32,
+    owner_id: i32,
     required_level: Option<i64>,
     meso: bool,
     pet_pickup_blocked: bool,
@@ -3043,8 +3077,9 @@ impl PetLootFilterSnapshot {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct LootPetSnapshot {
+    failed_drops: HashSet<i32>,
     slot: u8,
     unique_id: i32,
     x: f64,
@@ -3281,6 +3316,7 @@ fn search_pet_drops(
     for pet in pets {
         let available = drops.iter().filter(|drop| {
             !drop.picked_up
+                && !pet.failed_drops.contains(&drop.object_id)
                 && !reserved.contains(&drop.object_id)
                 && !filter.ignores(drop)
                 && drop_can_fit_inventory(drop, inventory_has_space)
@@ -3320,6 +3356,7 @@ fn search_pet_drops(
                 .iter()
                 .filter(|drop| {
                     !drop.picked_up
+                        && !pet.failed_drops.contains(&drop.object_id)
                         && !reserved.contains(&drop.object_id)
                         && !filter.ignores(drop)
                         && drop_can_fit_inventory(drop, inventory_has_space)
@@ -3540,6 +3577,12 @@ struct MapMobRuntime {
     nameplate_remaining: Duration,
 }
 
+struct MagnetPull {
+    target_x: f64,
+    remaining: Duration,
+    report_ticks: u8,
+}
+
 struct MapSummonRuntime {
     owner_id: i32,
     skill_id: i32,
@@ -3550,9 +3593,39 @@ struct MapSummonRuntime {
     stance: u8,
     movement_type: u8,
     attacks: bool,
+    puppet_hit_cooldown: Duration,
+    attack_frames: Vec<ProjectileFrameRuntime>,
+    attack_hit_effects: Arc<Vec<SkillHitEffectAnimation>>,
+    attack_projectile: Vec<ProjectileFrameRuntime>,
+    attack_spec: Option<SummonAttackSpec>,
+    attack_cooldown: Duration,
+    movement_ticks: u8,
+    last_sent_movement: Option<(i16, i16, u8)>,
+    attack_playing: bool,
     frames: Vec<ProjectileFrameRuntime>,
     frame_index: usize,
     elapsed: Duration,
+}
+
+impl MapSummonRuntime {
+    fn active_frames(&self) -> &[ProjectileFrameRuntime] {
+        if self.attack_playing && !self.attack_frames.is_empty() {
+            &self.attack_frames
+        } else {
+            &self.frames
+        }
+    }
+
+    fn start_attack(&mut self, direction: u8) {
+        // Summon attack packets use 1 for right and 0 for left, while the
+        // stance byte uses even values for a horizontally flipped sprite.
+        self.stance = direction ^ 1;
+        if !self.attack_frames.is_empty() {
+            self.attack_playing = true;
+            self.frame_index = 0;
+            self.elapsed = Duration::ZERO;
+        }
+    }
 }
 
 struct MapDragonRuntime {
@@ -3576,6 +3649,8 @@ struct MapPetRuntime {
     y: f64,
     body: PhysicsBody,
     loot_target: Option<(f64, f64)>,
+    loot_target_id: Option<i32>,
+    failed_loot_drops: HashSet<i32>,
     loot_excursion: bool,
     owner_was_climbing: bool,
     follow_stuck_ticks: u16,
@@ -4054,8 +4129,8 @@ impl MapPetRuntime {
             loot_jump_started = true;
         }
 
-        // Retry a stalled approach with a short hop. Reset the progress window
-        // when the destination changes or the pet is already in pickup range.
+        // Give up on a stalled drop until it leaves the map. Reset the progress
+        // window when the destination changes or the pet reaches pickup range.
         if let Some(target) = self.loot_target.filter(|target| {
             (target.0 - self.body.x).abs() > 30.0 || (target.1 - self.body.y).abs() > 25.0
         }) {
@@ -4072,16 +4147,14 @@ impl MapPetRuntime {
             } else {
                 self.loot_stuck_ticks = self.loot_stuck_ticks.saturating_add(1);
             }
-            if self.loot_stuck_ticks >= 160 && self.body.on_ground
-                && footholds.is_some() && matches!(current_state, 0 | 1 | 2)
-                && !loot_jump_started
-            {
-                let dx = target.0 - self.body.x;
-                self.body.horizontal_speed = if dx.abs() > 10.0 { dx.signum() * 2.5 } else { 0.0 };
-                self.body.vertical_speed = -5.5;
+            if self.loot_stuck_ticks >= 160 {
+                if let Some(object_id) = self.loot_target_id.take() {
+                    self.failed_loot_drops.insert(object_id);
+                }
+                self.loot_target = None;
+                self.loot_progress_target = None;
+                self.best_loot_distance = f64::INFINITY;
                 self.loot_stuck_ticks = 0;
-                self.best_loot_distance = distance;
-                loot_jump_started = true;
             }
         } else {
             self.loot_progress_target = None;
@@ -4298,6 +4371,7 @@ struct MobTraits {
     can_fly: bool,
     body_attack: bool,
     boss: bool,
+    undead: bool,
     invincible: bool,
     fixed_damage: Option<i32>,
     only_normal_attack: bool,
@@ -4352,6 +4426,8 @@ struct BasicAttackStats {
     fixed_damage: Option<i32>,
     accuracy: i32,
     critical: f64,
+    critical_minimum_multiplier: f64,
+    critical_multiplier: f64,
 }
 
 impl MapMobRuntime {
@@ -4506,6 +4582,11 @@ impl MapMobRuntime {
             [0.5, 1.0, 0.5]
         } else if self.statuses.contains(&(group, 0x80)) {
             [1.0, 1.0, 0.5]
+        } else if self.statuses.contains(&(group, 0x1))
+            || self.statuses.contains(&(group, 0x2))
+        {
+            // Weapon attack/defense down includes Page's Threaten status.
+            [1.0, 0.55, 0.55]
         } else {
             [1.0, 1.0, 1.0]
         }
@@ -4774,6 +4855,12 @@ impl MapSceneRuntime {
 
     fn new(scene: MapSceneData, draws: &mut [(usize, SpriteRect)]) -> Self {
         let avatar_frames = avatar_frames_runtime(scene.avatar_frames, draws);
+        let shadow_partner_indices = scene
+            .shadow_partner_frames
+            .values()
+            .flatten()
+            .flat_map(|frame| frame.sprites.clone())
+            .collect::<HashSet<_>>();
         let shadow_partner_frames = scene
             .shadow_partner_frames
             .into_iter()
@@ -4825,6 +4912,7 @@ impl MapSceneRuntime {
         let avatar_indices = avatar_frames
             .iter()
             .flat_map(|frame| frame.sprites.iter().filter_map(|sprite| sprite.draw_index))
+            .chain(shadow_partner_indices)
             .collect();
         let active_avatar_frame = avatar_frames
             .iter()
@@ -4877,6 +4965,7 @@ impl MapSceneRuntime {
             climb_cooldown: 0,
             cooldown_ladder: None,
             player: PhysicsBody::new(scene.spawn.0, scene.spawn.1),
+            flash_jump_used_in_air: false,
             world_draw_indices: scene.world_draw_indices,
             map_backgrounds,
             map_art_animations,
@@ -4912,6 +5001,7 @@ impl MapSceneRuntime {
             scriptable_npc_ids: HashSet::new(),
             drops: HashMap::new(),
             mobs: HashMap::new(),
+            magnet_pulls: HashMap::new(),
             detached_mob_hit_effects: Vec::new(),
             mists: HashMap::new(),
             summons: HashMap::new(),
@@ -5228,7 +5318,7 @@ impl MapSceneRuntime {
         down: bool,
     ) -> bool {
         if skill_id == 4_111_006 {
-            if self.player.on_ground {
+            if self.player.on_ground || self.flash_jump_used_in_air {
                 return false;
             }
             let direction = if left {
@@ -5240,7 +5330,8 @@ impl MapSceneRuntime {
             } else {
                 -1.0
             };
-            self.player.horizontal_speed = direction * 7.5;
+            self.player.horizontal_speed = direction * 4.5;
+            self.flash_jump_used_in_air = true;
             if self.player.vertical_speed > 0.0 {
                 self.player.vertical_speed = -2.0;
             }
@@ -5339,6 +5430,12 @@ impl MapSceneRuntime {
         self.respawn_at_portal(f64::from(x), f64::from(y));
         self.teleport_cooldown = 44;
         true
+    }
+
+    fn reset_flash_jump_on_ground(&mut self) {
+        if self.player.on_ground {
+            self.flash_jump_used_in_air = false;
+        }
     }
 
     fn respawn_at_portal(&mut self, x: f64, spawn_y: f64) {
@@ -5519,6 +5616,26 @@ impl MapSceneRuntime {
         }
     }
 
+    fn target_hit_effects(
+        skill_id: i32,
+        effects: &Arc<Vec<SkillHitEffectAnimation>>,
+        target_index: usize,
+    ) -> Arc<Vec<SkillHitEffectAnimation>> {
+        if skill_id == 3_101_005 && target_index > 0 {
+            return Arc::new(Vec::new());
+        }
+        if skill_id == 3_221_001 && !effects.is_empty() {
+            return Arc::new(vec![effects[target_index.min(effects.len() - 1)].clone()]);
+        }
+        if skill_id != 4_211_004 || effects.len() <= 1 {
+            return Arc::clone(effects);
+        }
+        Arc::new(vec![
+            effects[0].clone(),
+            effects[1 + target_index % (effects.len() - 1)].clone(),
+        ])
+    }
+
     fn apply_remote_attack(
         &mut self,
         attack: openstory_protocol::RemoteCharacterAttack,
@@ -5526,6 +5643,7 @@ impl MapSceneRuntime {
         skill_hit_effects: Vec<SkillHitEffectAnimation>,
         hit_delays: Vec<Duration>,
         visual_stance: Option<u8>,
+        knockback_chance: f64,
     ) {
         let hit_effect_flip = attack.to_left;
         let skill_hit_effects = Arc::new(skill_hit_effects);
@@ -5533,6 +5651,9 @@ impl MapSceneRuntime {
             .remote_players
             .get(&attack.attacker_id)
             .map(|player| (player.x, player.y));
+        // The server sends targets in map order rather than hit order. Recover
+        // The first struck monster for each exploding arrow from its flight path.
+        let exploding_arrow_primary = self.exploding_arrow_remote_primary(&attack);
         if let Some(player) = self.remote_players.get_mut(&attack.attacker_id) {
             player.facing_left = attack.to_left;
             player.attack_speed = attack.speed;
@@ -5556,6 +5677,7 @@ impl MapSceneRuntime {
             let targets = attack
                 .targets
                 .iter()
+                .filter(|target| exploding_arrow_primary.is_none_or(|primary| target.object_id == primary.0))
                 .filter_map(|target| {
                     self.mobs
                         .get(&target.object_id)
@@ -5599,12 +5721,25 @@ impl MapSceneRuntime {
                 }
             }
         }
-        for target in attack.targets {
+        let mut ordered_targets = attack.targets;
+        if let Some(primary) = exploding_arrow_primary {
+            ordered_targets.sort_by_key(|target| (target.object_id != primary.0, target.object_id));
+        }
+        if attack.skill_id == 3_221_001 && let Some((source_x, _)) = source_position {
+            ordered_targets.sort_by(|a, b| {
+                let distance = |object_id| self.mobs.get(&object_id)
+                    .map_or(f64::INFINITY, |mob| (mob.x - source_x).abs());
+                distance(a.object_id).total_cmp(&distance(b.object_id))
+                    .then_with(|| a.object_id.cmp(&b.object_id))
+            });
+        }
+        for (target_index, target) in ordered_targets.into_iter().enumerate() {
+            let target_hit_effects = Self::target_hit_effects(attack.skill_id, &skill_hit_effects, target_index);
             let projectile_travel = if has_projectile {
                 source_position
                     .zip(self.mobs.get(&target.object_id).map(|mob| (mob.x, mob.y)))
                     .map_or(Duration::ZERO, |((source_x, _), (target_x, _))| {
-                        projectile_flight_duration(source_x, target_x, attack.speed)
+                        projectile_flight_duration(source_x, exploding_arrow_primary.map_or(target_x, |primary| primary.1), attack.speed)
                     })
             } else {
                 Duration::ZERO
@@ -5622,9 +5757,17 @@ impl MapSceneRuntime {
                     object_id: target.object_id,
                     damage: damage.damage,
                 };
-                self.schedule_mob_attack_impact(
+                let force_knockback = damage.damage > 0
+                    && (!is_ninja_storm(attack.skill_id)
+                        || self
+                            .mobs
+                            .get(&target.object_id)
+                            .is_some_and(|mob| !mob.traits.boss))
+                    && knockback_chance > 0.0
+                    && self.next_attack_random() < knockback_chance;
+                self.schedule_mob_attack_impact_with_knockback(
                     target.object_id,
-                    Arc::clone(&skill_hit_effects),
+                    Arc::clone(&target_hit_effects),
                     hit_effect_flip,
                     source_position.map(|(x, _)| x),
                     Some((mob_damage, critical, stack_offset)),
@@ -5634,6 +5777,7 @@ impl MapSceneRuntime {
                         .copied()
                         .unwrap_or_default()
                         .saturating_add(projectile_travel),
+                    force_knockback,
                 );
                 stack_offset += if critical { 36.0 } else { 30.0 };
             }
@@ -6102,6 +6246,7 @@ impl MapSceneRuntime {
         }
         let mut drop = MapDropRuntime {
             item_id: spawn.item_id,
+            owner_id: spawn.owner_id,
             required_level,
             meso: spawn.meso,
             pet_pickup_blocked,
@@ -6129,6 +6274,9 @@ impl MapSceneRuntime {
                 looter_id: None,
                 elapsed: Duration::ZERO,
             };
+        }
+        for pet in self.pets.values_mut() {
+            pet.failed_loot_drops.remove(&spawn.object_id);
         }
         self.drops.insert(spawn.object_id, drop);
     }
@@ -6292,6 +6440,80 @@ impl MapSceneRuntime {
             .take(maximum_targets.min(15))
             .map(|(object_id, traits, position, _)| (object_id, traits, position))
             .collect()
+    }
+
+    fn nearest_undead_heal_targets(
+        &self,
+        maximum_targets: usize,
+        range: [i16; 4],
+    ) -> Vec<(i32, MobTraits, (f64, f64))> {
+        let (left, right) =
+            attack_horizontal_bounds(self.player.x, self.facing_right, range, 1.0, 0);
+        let top = self.player.y + f64::from(range[2]);
+        let bottom = self.player.y + f64::from(range[3]);
+        let mut targets = self
+            .mobs
+            .iter()
+            .filter(|(_, mob)| mob.can_target() && mob.traits.undead)
+            .filter_map(|(&id, mob)| {
+                let (mob_left, mob_top, mob_right, mob_bottom) = mob.current_bounds()?;
+                if left > mob_right || right < mob_left || top > mob_bottom || bottom < mob_top {
+                    return None;
+                }
+                let dx = mob.x - self.player.x;
+                let dy = mob.y - self.player.y;
+                Some((id, mob.combat_traits(), (mob.x, mob.y), dx * dx + dy * dy))
+            })
+            .collect::<Vec<_>>();
+        targets.sort_by(|a, b| a.3.total_cmp(&b.3).then_with(|| a.0.cmp(&b.0)));
+        targets
+            .into_iter()
+            .take(maximum_targets.min(15))
+            .map(|(id, traits, position, _)| (id, traits, position))
+            .collect()
+    }
+
+    fn nearest_targets_at_point(&self, maximum: usize, position: (f64, f64), range: [i16; 4]) -> Vec<(i32, MobTraits, (f64, f64))> {
+        let (x, y) = position;
+        let mut targets = self.mobs.iter().filter(|(_, mob)| mob.can_target()).filter_map(|(&id, mob)| {
+            let (left, top, right, bottom) = mob.current_bounds()?;
+            if x + f64::from(range[0]) > right || x + f64::from(range[1]) < left
+                || y + f64::from(range[2]) > bottom || y + f64::from(range[3]) < top { return None; }
+            let dx = mob.x - x;
+            let dy = mob.y - y;
+            Some((id, mob.combat_traits(), (mob.x, mob.y), dx * dx + dy * dy))
+        }).collect::<Vec<_>>();
+        targets.sort_by(|a, b| a.3.total_cmp(&b.3).then_with(|| a.0.cmp(&b.0)));
+        targets.into_iter().take(maximum.min(15)).map(|(id, traits, pos, _)| (id, traits, pos)).collect()
+    }
+
+    fn exploding_arrow_remote_primary(&self, attack: &openstory_protocol::RemoteCharacterAttack) -> Option<(i32, f64, f64, f64)> {
+        if !is_exploding_archer_arrow(attack.skill_id) { return None; }
+        let source = self.remote_players.get(&attack.attacker_id).map(|player| (player.x, player.y))?;
+        attack.targets.iter().filter_map(|target| {
+            let mob = self.mobs.get(&target.object_id)?;
+            let step = stepped_target_overlap(source, !attack.to_left, 1_000.0, mob.current_bounds()?)?;
+            Some((target.object_id, mob.x, mob.y, step))
+        }).min_by(|a, b| a.3.total_cmp(&b.3).then_with(|| (a.1 - source.0).abs().total_cmp(&(b.1 - source.0).abs())).then_with(|| a.0.cmp(&b.0)))
+    }
+
+    fn exploding_arrow_targets(&self, maximum: usize, search_range: [i16; 4], multiplier: f64, bonus: i16, reach: Option<f64>, blast_range: [i16; 4]) -> Vec<(i32, MobTraits, (f64, f64))> {
+        if maximum == 0 { return Vec::new(); }
+        let Some(primary) = self.nearest_attack_targets(1, search_range, multiplier, bonus, reach).into_iter().next() else {
+            return Vec::new();
+        };
+        let mut targets = vec![primary];
+        targets.extend(self.nearest_targets_at_point(15, primary.2, blast_range).into_iter().filter(|target| target.0 != primary.0).take(maximum.min(15) - 1));
+        targets
+    }
+
+    fn grenade_landing(&self, held_ms: i32) -> (f64, f64) {
+        // The NX archive specifies the explosion bounds but no throw velocity.
+        // Approximate a short-to-long throw over one second until verified in game.
+        let distance = 80.0 + 320.0 * f64::from(held_ms.clamp(0, 1000)) / 1000.0;
+        let x = self.player.x + if self.facing_right { distance } else { -distance };
+        let y = self.footholds.as_ref().and_then(|tree| tree.find_below(x, self.player.y - 1.0)).map_or(self.player.y, |(_, y)| y);
+        (x, y)
     }
 
     fn check_map_hazard(&self) -> Option<MapHazard> {
@@ -6682,14 +6904,23 @@ impl MapSceneRuntime {
         let footholds = self.footholds.as_ref();
         for summon in self.summons.values_mut() {
             for _ in 0..updates {
-                if summon.frames.len() > 1 {
+                if !summon.active_frames().is_empty() {
                     summon.elapsed = summon.elapsed.saturating_add(Duration::from_millis(8));
-                    while let Some(frame) = summon.frames.get(summon.frame_index) {
-                        if summon.elapsed < frame.delay {
+                    while let Some(frame) = summon.active_frames().get(summon.frame_index) {
+                        let delay = frame.delay.max(Duration::from_millis(1));
+                        if summon.elapsed < delay {
                             break;
                         }
-                        summon.elapsed -= frame.delay;
-                        summon.frame_index = (summon.frame_index + 1) % summon.frames.len();
+                        summon.elapsed -= delay;
+                        summon.frame_index += 1;
+                        if summon.frame_index >= summon.active_frames().len() {
+                            summon.frame_index = 0;
+                            if summon.attack_playing {
+                                summon.attack_playing = false;
+                                summon.elapsed = Duration::ZERO;
+                                break;
+                            }
+                        }
                     }
                 }
                 if let Some(footholds) = footholds {
@@ -6698,6 +6929,49 @@ impl MapSceneRuntime {
                     summon.y = summon.body.y;
                 }
             }
+        }
+    }
+
+    fn apply_summon_attack(&mut self, attack: &openstory_protocol::SummonAttack) {
+        let Some(summon) = self.summons.get_mut(&attack.summon_object_id) else {
+            return;
+        };
+        if summon.owner_id != attack.owner_id {
+            return;
+        }
+        summon.start_attack(attack.direction);
+        let summon_x = summon.x;
+        let summon_y = summon.y;
+        let hit_effects = Arc::clone(&summon.attack_hit_effects);
+        let projectile = summon.attack_projectile.clone();
+        let hit_delay = summon
+            .attack_spec
+            .map_or(Duration::ZERO, |spec| spec.hit_delay);
+        for target in &attack.targets {
+            if !projectile.is_empty()
+                && let Some(mob) = self.mobs.get(&target.object_id)
+            {
+                self.launch_projectile_from(projectile.clone(), summon_x, summon_y, mob.x, mob.y - 24.0, 6, Duration::ZERO, true);
+            }
+            if target.damage > 0 {
+                self.mark_mob_attacked(target.object_id);
+            }
+            self.schedule_mob_attack_impact(
+                target.object_id,
+                Arc::clone(&hit_effects),
+                attack.direction & 1 == 0,
+                Some(summon_x),
+                Some((
+                    openstory_protocol::MobDamage {
+                        object_id: target.object_id,
+                        damage: target.damage,
+                    },
+                    false,
+                    0.0,
+                )),
+                false,
+                hit_delay,
+            );
         }
     }
 
@@ -6816,6 +7090,7 @@ impl MapSceneRuntime {
                 self.pets
                     .get(&(local_character_id, slot))
                     .map(|pet| LootPetSnapshot {
+                        failed_drops: pet.failed_loot_drops.clone(),
                         slot,
                         unique_id: pet.unique_id,
                         x: pet.x,
@@ -6868,7 +7143,11 @@ impl MapSceneRuntime {
                 continue;
             }
 
+            pet.failed_loot_drops.retain(|id| self.drops.contains_key(id));
             let pickup_valid = decision.pickup.is_some_and(|object_id| {
+                if pet.failed_loot_drops.contains(&object_id) {
+                    return false;
+                }
                 let Some(drop) = self.drops.get(&object_id) else {
                     return false;
                 };
@@ -6906,6 +7185,9 @@ impl MapSceneRuntime {
             }
 
             let target = decision.target.and_then(|(object_id, _, _)| {
+                if pet.failed_loot_drops.contains(&object_id) {
+                    return None;
+                }
                 let drop = self.drops.get(&object_id)?;
                 let snapshot = LootDropSnapshot {
                     object_id,
@@ -6930,6 +7212,9 @@ impl MapSceneRuntime {
             });
             if decision.pickup.is_some() && !pickup_valid {
                 pet.loot_target = decision.pickup.and_then(|object_id| {
+                    if pet.failed_loot_drops.contains(&object_id) {
+                        return None;
+                    }
                     let drop = self.drops.get(&object_id)?;
                     let snapshot = LootDropSnapshot {
                         object_id,
@@ -6949,12 +7234,14 @@ impl MapSceneRuntime {
                         && pet_loot_target_in_range(player, drop.x, drop.y, target_range))
                     .then_some((drop.x, drop.y))
                 });
+                pet.loot_target_id = pet.loot_target.and(decision.pickup);
                 continue;
             }
             if target.is_some() {
                 pet.loot_excursion = true;
             }
             pet.loot_target = target;
+            pet.loot_target_id = target.and(decision.target.map(|(id, _, _)| id));
         }
         packets
     }
@@ -6969,6 +7256,8 @@ impl MapSceneRuntime {
             if !animation.frames.is_empty() {
                 self.character_effects.push(MapCharacterSkillEffect {
                     disease: None,
+                    held_skill_id: None,
+                    held_expiry: None,
                     remaining: Duration::ZERO,
                     character_id,
                     point_position: None,
@@ -6987,6 +7276,8 @@ impl MapSceneRuntime {
         if !frames.is_empty() {
             self.character_effects.push(MapCharacterSkillEffect {
                     disease: None,
+                held_skill_id: None,
+                held_expiry: None,
                 remaining: Duration::ZERO,
                 character_id: None,
                 point_position: Some((x, y)),
@@ -7000,9 +7291,47 @@ impl MapSceneRuntime {
         }
     }
 
+    fn show_point_character_skill_effect(&mut self, position: (f64, f64), animations: Vec<CharacterSkillEffectAnimation>, speed_factor: f32, delay: Duration, flip: bool) {
+        for animation in animations {
+            if !animation.frames.is_empty() {
+                self.character_effects.push(MapCharacterSkillEffect {
+                    disease: None, held_skill_id: None, held_expiry: None,
+                    remaining: delay, character_id: None, point_position: Some(position), z: animation.z,
+                    flip_with_facing: animation.flip_with_facing && flip, speed_factor,
+                    frames: animation.frames, frame_index: 0, elapsed: Duration::ZERO,
+                });
+            }
+        }
+    }
+
+    fn show_charged_skill_effect(&mut self, character_id: Option<i32>, skill_id: i32, frames: Vec<ProjectileFrameRuntime>) {
+        self.cancel_charged_skill_effect(character_id, skill_id);
+        if !frames.is_empty() {
+            self.character_effects.push(MapCharacterSkillEffect {
+                disease: None,
+                held_skill_id: Some(skill_id),
+                held_expiry: character_id.and_then(|_| Instant::now().checked_add(Duration::from_secs(15))),
+                remaining: Duration::ZERO,
+                character_id,
+                point_position: None,
+                z: 0,
+                flip_with_facing: true,
+                speed_factor: 1.0,
+                frames,
+                frame_index: 0,
+                elapsed: Duration::ZERO,
+            });
+        }
+    }
+
+    fn cancel_charged_skill_effect(&mut self, character_id: Option<i32>, skill_id: i32) {
+        self.character_effects.retain(|effect| effect.character_id != character_id || effect.held_skill_id != Some(skill_id));
+    }
+
     fn advance_character_effects(&mut self, updates: u8) {
         let delta = Duration::from_millis(8 * u64::from(updates));
         self.character_effects.retain_mut(|effect| {
+            if effect.held_expiry.is_some_and(|expiry| Instant::now() >= expiry) { return false; }
             if effect.character_id.is_some_and(|id| !self.remote_players.contains_key(&id)) { return false; }
             let active = delta.saturating_sub(effect.remaining);
             effect.remaining = effect.remaining.saturating_sub(delta);
@@ -7014,7 +7343,7 @@ impl MapSceneRuntime {
                 if effect.elapsed < delay { break; }
                 effect.elapsed -= delay;
                 if effect.frame_index+1 >= effect.frames.len() {
-                    if effect.disease.is_some() { effect.frame_index=0; } else { return false; }
+                    if effect.disease.is_some() || effect.held_skill_id.is_some() { effect.frame_index=0; } else { return false; }
                 } else { effect.frame_index+=1; }
             }
             true
@@ -7105,12 +7434,35 @@ impl MapSceneRuntime {
         cancel_if_target_missing: bool,
         delay: Duration,
     ) {
+        self.schedule_mob_attack_impact_with_knockback(
+            object_id, hit_effects, hit_effect_flip, attacker_x, damage,
+            cancel_if_target_missing, delay, false,
+        );
+    }
+
+    fn schedule_mob_attack_impact_with_knockback(
+        &mut self,
+        object_id: i32,
+        hit_effects: Arc<Vec<SkillHitEffectAnimation>>,
+        hit_effect_flip: bool,
+        attacker_x: Option<f64>,
+        damage: Option<(openstory_protocol::MobDamage, bool, f32)>,
+        cancel_if_target_missing: bool,
+        delay: Duration,
+        force_knockback: bool,
+    ) {
         let knockback_left = attacker_x
             .zip(self.mobs.get(&object_id))
             .map_or(hit_effect_flip, |(x, mob)| {
                 if mob.x == x { hit_effect_flip } else { mob.x < x }
             });
-        let hit_damage = damage.map(|(damage, _, _)| damage.damage);
+        let hit_damage = damage.map(|(damage, _, _)| {
+            if force_knockback && damage.damage > 0 {
+                self.mobs.get(&object_id).map_or(damage.damage, |mob| damage.damage.max(mob.traits.knockback))
+            } else {
+                damage.damage
+            }
+        });
         // Capture the head position before a server death/removal can discard
         // the mob. A delayed killing hit must still display its damage.
         let damage = damage.and_then(|(damage, critical, stack_offset)| {
@@ -7172,7 +7524,33 @@ impl MapSceneRuntime {
         self.show_mob_hit_effects(object_id, hit_effects, hit_effect_flip);
     }
 
+    fn queue_magnet_pulls(&mut self, targets: &[(i32, bool)]) {
+        let target_x = self.player.x + if self.facing_right { 30.0 } else { -30.0 };
+        for &(object_id, success) in targets {
+            if success
+                && self
+                    .mobs
+                    .get(&object_id)
+                    .is_some_and(|mob| !mob.traits.boss && mob.traits.can_move)
+            {
+                self.magnet_pulls.insert(
+                    object_id,
+                    MagnetPull {
+                        target_x,
+                        remaining: Duration::from_secs(3),
+                        report_ticks: 0,
+                    },
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn advance_mobs(&mut self, updates: u8) -> Vec<Vec<u8>> {
+        self.advance_mobs_with_owner(updates, None)
+    }
+
+    fn advance_mobs_with_owner(&mut self, updates: u8, owner: Option<i32>) -> Vec<Vec<u8>> {
         self.screen_shake.advance(updates);
         let elapsed = Duration::from_millis(8 * u64::from(updates));
         self.detached_mob_hit_effects
@@ -7212,9 +7590,17 @@ impl MapSceneRuntime {
         });
         self.activate_linked_mobs();
         let player_position = (self.player.x, self.player.y);
+        let puppet = self.summons.values().find(|summon| {
+            Some(summon.owner_id) == owner && client_cash_skills::is_puppet_skill(summon.skill_id)
+        }).map(|summon| (summon.x, summon.y));
         let footholds = self.footholds.as_ref();
         let mut packets = Vec::new();
         let mut poison_ticks = Vec::new();
+        self.magnet_pulls.retain(|_, pull| {
+            pull.remaining = pull.remaining.saturating_sub(elapsed);
+            !pull.remaining.is_zero()
+        });
+        let magnet_pulls = &mut self.magnet_pulls;
         self.mobs.retain(|object_id, mob| {
             if mob.combat.parent_object_id.is_some() { return true; }
             if mob.combat.self_destructing && mob.combat.pending_attack.is_none() {return false;}
@@ -7286,8 +7672,62 @@ impl MapSceneRuntime {
                     continue;
                 }
 
-                if mob.try_start_attack(*object_id, player_position, &mut packets) {
+                if let Some(pull) = magnet_pulls.get_mut(object_id) {
+                    let dx = pull.target_x - mob.x;
+                    if dx.abs() <= 20.0 || mob.traits.boss || !mob.traits.can_move {
+                        mob.body.horizontal_speed = 0.0;
+                        mob.set_motion(MobMotion::Stand);
+                        mob.refresh_server_stance();
+                        packets.push(mob_movement_packet(*object_id, mob, 0));
+                        magnet_pulls.remove(object_id);
+                    } else {
+                        mob.server_flip = dx > 0.0;
+                        mob.set_motion(MobMotion::Move);
+                        mob.refresh_server_stance();
+                        mob.body.horizontal_speed = dx.signum() * 4.0;
+                        if let Some(footholds) = footholds {
+                            mob.body.apply_force(0.0, 0.0);
+                            PhysicsEngine.move_body(footholds, &mut mob.body);
+                            mob.x = mob.body.x;
+                            mob.y = mob.body.y;
+                            mob.foothold = mob.body.foothold_id;
+                        } else {
+                            mob.body.previous_x = mob.body.x;
+                            mob.body.x += dx.clamp(-4.0, 4.0);
+                            mob.x = mob.body.x;
+                        }
+                        pull.report_ticks = pull.report_ticks.saturating_add(1);
+                        if !mob.control_acked || pull.report_ticks >= 10 {
+                            mob.control_acked = true;
+                            pull.report_ticks = 0;
+                            packets.push(mob_movement_packet(*object_id, mob, 0));
+                        }
+                        continue;
+                    }
+                }
+
+                let puppet_target = puppet.filter(|&(x, y)| {
+                    (mob.x - x).powi(2) + (mob.y - y).powi(2) < 177_777.0
+                });
+                let target = puppet_target.unwrap_or(player_position);
+                if mob.try_start_attack(*object_id, target, &mut packets) {
                     continue;
+                }
+                if let Some((x, y)) = puppet_target
+                    && mob.traits.can_move
+                    && matches!(mob.motion, MobMotion::Stand | MobMotion::Move)
+                {
+                    let moving = (x - mob.x).abs() > 25.0;
+                    let facing = x >= mob.x;
+                    if mob.server_flip != facing || (mob.motion == MobMotion::Move) != moving {
+                        mob.server_flip = facing;
+                        mob.set_motion(if moving { MobMotion::Move } else { MobMotion::Stand });
+                        mob.refresh_server_stance();
+                        mob.movement_dirty = true;
+                    }
+                    if mob.traits.can_fly {
+                        mob.fly_direction = if (y - mob.y).abs() <= 20.0 { 0 } else if y > mob.y { 1 } else { -1 };
+                    }
                 }
                 mob.ai_counter = mob.ai_counter.saturating_add(1);
                 if let Some(footholds) = footholds {
@@ -7400,9 +7840,18 @@ impl MapSceneRuntime {
                     _ => animation_ended && mob.ai_counter > 200,
                 };
                 if next {
-                    mob.choose_next_move();
-                    packets.push(mob_movement_packet(*object_id, mob, 0));
-                    mob.ai_counter = 0;
+                    if puppet_target.is_some() {
+                        if matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_) | MobMotion::Hit) {
+                            mob.set_motion(MobMotion::Stand);
+                            mob.refresh_server_stance();
+                            packets.push(mob_movement_packet(*object_id, mob, 0));
+                            mob.ai_counter = 0;
+                        }
+                    } else {
+                        mob.choose_next_move();
+                        packets.push(mob_movement_packet(*object_id, mob, 0));
+                        mob.ai_counter = 0;
+                    }
                 }
             }
             true
@@ -8395,6 +8844,7 @@ mod pet_pathing_tests {
             pet_pickup_attempt: None,
         };
         let pet = LootPetSnapshot {
+            failed_drops: HashSet::new(),
             slot: 0,
             unique_id: 1,
             x: 0.0,
@@ -8404,7 +8854,7 @@ mod pet_pathing_tests {
             let decisions = search_pet_drops(
                 player,
                 range,
-                &[pet],
+                std::slice::from_ref(&pet),
                 &[drop],
                 [true; 5],
                 &PetLootFilterSnapshot::default(),
@@ -8427,13 +8877,32 @@ mod pet_pathing_tests {
             pet_pickup_blocked: false,
             x, y: 0.0, picked_up: false, pickup_attempt: None, pet_pickup_attempt: None,
         };
-        let pet = LootPetSnapshot { slot: 0, unique_id: 1, x: 200.0, y: 0.0 };
+        let pet = LootPetSnapshot { failed_drops: HashSet::new(), slot: 0, unique_id: 1, x: 200.0, y: 0.0 };
         let decisions = search_pet_drops(
             (0.0, 0.0), 400.0, &[pet], &[drop(1, 200.0), drop(2, 240.0), drop(3, 50.0)],
             [true; 5], &PetLootFilterSnapshot::default(), Instant::now(),
         );
         assert_eq!(decisions[0].pickup, Some(1));
         assert_eq!(decisions[0].target, Some((2, 240.0, 0.0)));
+    }
+
+    #[test]
+    fn pet_skips_failed_drops_and_selects_another() {
+        let drop = |object_id, x| LootDropSnapshot {
+            object_id, item_id: 4_000_000, required_level: None, meso: false,
+            pet_pickup_blocked: false, x, y: 0.0, picked_up: false,
+            pickup_attempt: None, pet_pickup_attempt: None,
+        };
+        let pet = LootPetSnapshot {
+            failed_drops: HashSet::from([1]), slot: 0, unique_id: 1, x: 0.0, y: 0.0,
+        };
+        let search = |drops: &[LootDropSnapshot]| search_pet_drops(
+            (0.0, 0.0), 400.0, std::slice::from_ref(&pet), drops,
+            [true; 5], &PetLootFilterSnapshot::default(), Instant::now(),
+        );
+        assert_eq!(search(&[drop(1, 40.0), drop(2, 80.0)])[0].target, Some((2, 80.0, 0.0)));
+        assert_eq!(search(&[drop(1, 40.0)])[0].target, None);
+        assert_eq!(search(&[drop(1, 10.0)])[0].pickup, None);
     }
 
     #[test]
@@ -8465,6 +8934,8 @@ mod pet_pathing_tests {
             y: 0.0,
             body,
             loot_target: Some((100.0, -50.0)),
+            loot_target_id: None,
+            failed_loot_drops: HashSet::new(),
             loot_excursion: true,
             owner_was_climbing: false,
             follow_stuck_ticks: 0,
@@ -8486,7 +8957,7 @@ mod pet_pathing_tests {
     }
 
     #[test]
-    fn stalled_loot_approach_hops_toward_target() {
+    fn stalled_loot_approach_is_abandoned() {
         let tree = FootholdTree::new(vec![Foothold {
             id: 1, previous: 0, next: 0, layer: 0,
             x1: -200, y1: 0, x2: 200, y2: 0,
@@ -8495,12 +8966,13 @@ mod pet_pathing_tests {
         pet.body.on_ground = true;
         pet.body.foothold_id = 1;
         pet.loot_target = Some((100.0, 0.0));
+        pet.loot_target_id = Some(42);
         pet.loot_progress_target = pet.loot_target;
         pet.best_loot_distance = 100.0;
         pet.loot_stuck_ticks = 159;
         pet.follow_local((0.0, 0.0), 0.0, 0.0, 1, true, false, Some(&tree));
-        assert!(pet.body.vertical_speed < 0.0);
-        assert!(pet.body.horizontal_speed > 0.0);
+        assert_eq!(pet.loot_target, None);
+        assert!(pet.failed_loot_drops.contains(&42));
         assert_eq!(pet.loot_stuck_ticks, 0);
     }
 

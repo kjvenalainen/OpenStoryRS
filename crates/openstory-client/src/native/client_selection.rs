@@ -887,14 +887,14 @@ impl ClientApp {
         }
     }
 
-    pub(super) fn remember_experience_gain(&mut self, gain: i32, bonus: i32) {
+    pub(super) fn remember_experience_gain(&mut self, gain: i32, bonus: i64) {
         const EXPERIENCE_SYNC_WINDOW: Duration = Duration::from_secs(2);
 
         let Some(character_id) = self.active_character.as_ref().map(|character| character.id)
         else {
             return;
         };
-        let total_gain = i64::from(gain) + i64::from(bonus);
+        let total_gain = i64::from(gain) + bonus;
         if total_gain <= 0 {
             self.pending_experience_gain = None;
             self.pending_experience_update = None;

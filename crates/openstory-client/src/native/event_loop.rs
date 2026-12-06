@@ -320,6 +320,14 @@ impl ApplicationHandler for ClientApp {
                     return;
                 }
                 if let Some(cursor) = self.cursor
+                    && self.update_skill_book_scroll_drag(cursor)
+                {
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+                if let Some(cursor) = self.cursor
                     && self.update_skill_book_drag(cursor)
                     && let Some(window) = self.window.as_ref()
                 {
@@ -435,6 +443,12 @@ impl ApplicationHandler for ClientApp {
                 }
                 if let Some(drag) = self.dialog_window_drag.take() {
                     self.persist_dialog_window_position(drag.window);
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+                if self.skill_book_scroll_dragging.take().is_some() {
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }
@@ -1738,13 +1752,6 @@ impl ApplicationHandler for ClientApp {
                 } else if self.show_skill_book
                     && self.cursor.is_some_and(|cursor| {
                         self.dialog_window_hit_test(DialogWindow::SkillBook, cursor)
-                    })
-                    && cursor.is_some_and(|cursor| {
-                        (SKILL_BOOK_PANEL_X..SKILL_BOOK_PANEL_X + SKILL_BOOK_PANEL_WIDTH as f32)
-                            .contains(&cursor.x)
-                            && (SKILL_BOOK_PANEL_Y
-                                ..SKILL_BOOK_PANEL_Y + SKILL_BOOK_PANEL_HEIGHT as f32)
-                                .contains(&cursor.y)
                     })
                 {
                     let direction = if amount > 0.0 { -1_isize } else { 1 };

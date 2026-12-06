@@ -967,26 +967,42 @@ impl ClientApp {
                         gain,
                         in_chat,
                         bonus,
+                        wedding_bonus,
+                        party_bonus_rate: _,
+                        party_bonus,
+                        equip_bonus,
+                        internet_cafe_bonus,
+                        rainbow_week_bonus,
                     })) => {
-                        self.remember_experience_gain(gain, bonus);
-                        let sign = if gain < 0 { "-" } else { "+" };
+                        let total_bonus = i64::from(bonus)
+                            + i64::from(wedding_bonus)
+                            + i64::from(party_bonus)
+                            + i64::from(equip_bonus)
+                            + i64::from(internet_cafe_bonus)
+                            + i64::from(rainbow_week_bonus);
+                        let total_gain = i64::from(gain) + total_bonus;
+                        self.remember_experience_gain(gain, total_bonus);
+                        let sign = if total_gain < 0 { "-" } else { "+" };
                         if in_chat {
                             self.push_chat_line(
-                                format!("Gained experience: {sign}{}", gain.unsigned_abs()),
+                                format!("Gained experience: {sign}{}", total_gain.unsigned_abs()),
                                 [128, 190, 255],
                             );
                         }
                         self.show_status_message(
-                            format!("You have gained experience ({sign}{})", gain.unsigned_abs()),
+                            format!(
+                                "You have gained experience ({sign}{})",
+                                total_gain.unsigned_abs()
+                            ),
                             if white {
                                 [255, 255, 255]
                             } else {
                                 [255, 220, 44]
                             },
                         );
-                        if bonus > 0 {
+                        if total_bonus > 0 {
                             self.show_status_message(
-                                format!("+ Bonus EXP (+{bonus})"),
+                                format!("+ Bonus EXP (+{total_bonus})"),
                                 [255, 220, 44],
                             );
                         }
@@ -2009,6 +2025,14 @@ impl ClientApp {
             | openstory_protocol::OPCODE_ATTACKED_MAGIC => {
                 match openstory_protocol::parse_remote_character_attack(packet) {
                     Ok(attack) => {
+                        if is_release_charged_skill(attack.skill_id)
+                            && let Some(scene) = self.map_scene.as_mut()
+                        {
+                            scene.cancel_charged_skill_effect(
+                                Some(attack.attacker_id),
+                                attack.skill_id,
+                            );
+                        }
                         let attack_skill_id = attack.skill_id;
                         let local_id = self.active_character.as_ref().map(|character| character.id);
                         let remote_actor = self.map_scene.as_ref().and_then(|scene| {
@@ -2124,7 +2148,9 @@ impl ClientApp {
                         } else {
                             Vec::new()
                         };
-                        let projectile_frames = if Some(attack.attacker_id) != local_id {
+                        let projectile_frames = if Some(attack.attacker_id) != local_id
+                            && attack_shows_projectile(attack.skill_id)
+                        {
                             let skill_ball = if attack.skill_id > 0 {
                                 match self.load_skill_projectile_frames(
                                     attack.skill_id,
@@ -2225,13 +2251,37 @@ impl ClientApp {
                             if attack.skill_id > 0
                                 && let Some(scene) = self.map_scene.as_mut()
                             {
-                                scene.show_character_skill_effect(
-                                    Some(attack.attacker_id),
-                                    skill_use_effects,
-                                    animation_rate
-                                        .unwrap_or_else(|| projectile_speed_scale(attack.speed))
-                                        as f32,
-                                );
+                                let speed_factor = animation_rate
+                                    .unwrap_or_else(|| projectile_speed_scale(attack.speed))
+                                    as f32;
+                                if matches!(attack.skill_id, 3_111_003 | 3_211_003) {
+                                    if let Some((_, x, y, _)) =
+                                        scene.exploding_arrow_remote_primary(&attack)
+                                    {
+                                        let delay = hit_delays
+                                            .first()
+                                            .copied()
+                                            .unwrap_or_default()
+                                            .saturating_add(projectile_flight_duration(
+                                                source_x,
+                                                x,
+                                                attack.speed,
+                                            ));
+                                        scene.show_point_character_skill_effect(
+                                            (x, y),
+                                            skill_use_effects,
+                                            speed_factor,
+                                            delay,
+                                            !attack.to_left,
+                                        );
+                                    }
+                                } else {
+                                    scene.show_character_skill_effect(
+                                        Some(attack.attacker_id),
+                                        skill_use_effects,
+                                        speed_factor,
+                                    );
+                                }
                             }
                             self.audio.play_skill_use(
                                 &self.sound_archive,
@@ -2240,6 +2290,26 @@ impl ClientApp {
                             );
                         }
                         if Some(attack.attacker_id) != local_id {
+                            let knockback_chance = if is_power_knockback(attack.skill_id)
+                                || is_ninja_storm(attack.skill_id)
+                            {
+                                self.skill_archive
+                                    .root()
+                                    .resolve(&format!(
+                                        "{:03}.img/skill/{:07}/level/{}",
+                                        attack.skill_id / 10_000,
+                                        attack.skill_id,
+                                        attack.skill_level.max(1)
+                                    ))
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|level| integer_property(&level, "prop"))
+                                    .unwrap_or(0)
+                                    .clamp(0, 100) as f64
+                                    / 100.0
+                            } else {
+                                0.0
+                            };
                             if let Some(scene) = self.map_scene.as_mut() {
                                 scene.apply_remote_attack(
                                     attack,
@@ -2247,6 +2317,7 @@ impl ClientApp {
                                     skill_hit_effects,
                                     hit_delays,
                                     visual_stance,
+                                    knockback_chance,
                                 );
                             }
                             self.schedule_mob_hit_sounds(&mob_hit_sound_events);
@@ -2354,13 +2425,32 @@ impl ClientApp {
                             .as_ref()
                             .is_none_or(|character| character.id != effect.character_id) =>
                     {
-                        self.show_remote_skill_effect(
-                            effect.character_id,
-                            effect.skill_id,
-                            effect.level,
-                            effect.speed,
-                            effect.direction,
-                        );
+                        if is_release_charged_skill(effect.skill_id) {
+                            let frames = self
+                                .load_charged_skill_frames(effect.skill_id)
+                                .unwrap_or_default();
+                            if let Some(scene) = self.map_scene.as_mut()
+                                && let Some(player) =
+                                    scene.remote_players.get_mut(&effect.character_id)
+                            {
+                                if effect.direction >= 0 {
+                                    player.facing_left = effect.direction == 0;
+                                }
+                                scene.show_charged_skill_effect(
+                                    Some(effect.character_id),
+                                    effect.skill_id,
+                                    frames,
+                                );
+                            }
+                        } else {
+                            self.show_remote_skill_effect(
+                                effect.character_id,
+                                effect.skill_id,
+                                effect.level,
+                                effect.speed,
+                                effect.direction,
+                            );
+                        }
                     }
                     Ok(_) => {}
                     Err(error) => eprintln!("OpenStory: invalid foreign skill effect: {error}"),
@@ -2496,7 +2586,16 @@ impl ClientApp {
                     Err(error) => eprintln!("OpenStory: invalid chair cancel: {error}"),
                 }
             }
-            openstory_protocol::OPCODE_CANCEL_SKILL_EFFECT => {}
+            openstory_protocol::OPCODE_CANCEL_SKILL_EFFECT => {
+                match openstory_protocol::parse_cancel_skill_effect(packet) {
+                    Ok((character_id, skill_id)) => {
+                        if let Some(scene) = self.map_scene.as_mut() {
+                            scene.cancel_charged_skill_effect(Some(character_id), skill_id);
+                        }
+                    }
+                    Err(error) => eprintln!("OpenStory: invalid held skill cancellation: {error}"),
+                }
+            }
             openstory_protocol::OPCODE_NPC_DIALOGUE => {
                 match openstory_protocol::parse_npc_dialogue(packet) {
                     Ok(dialogue) => self.show_npc_dialogue(dialogue),
@@ -3134,9 +3233,11 @@ impl ClientApp {
             }
             openstory_protocol::OPCODE_SUMMON_ATTACK => {
                 match openstory_protocol::parse_summon_attack(packet) {
-                    // The original handler parses these targets but deliberately
-                    // leaves their damage presentation to mob HP updates.
-                    Ok(_attack) => {}
+                    Ok(attack) => {
+                        if let Some(scene) = self.map_scene.as_mut() {
+                            scene.apply_summon_attack(&attack);
+                        }
+                    }
                     Err(error) => eprintln!("OpenStoryRS: invalid summon attack: {error}"),
                 }
             }

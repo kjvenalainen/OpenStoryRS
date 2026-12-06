@@ -1,5 +1,138 @@
 use super::*;
 
+#[test]
+fn arrow_rain_and_eruption_do_not_show_weapon_projectiles() {
+    assert!(!attack_shows_projectile(3_111_004));
+    assert!(!attack_shows_projectile(3_211_004));
+    assert!(!attack_shows_projectile(4_121_008));
+    assert!(!attack_shows_projectile(3_101_003));
+    assert!(!attack_shows_projectile(3_201_003));
+    assert!(attack_shows_projectile(0));
+    assert!(attack_shows_projectile(3_101_005));
+}
+
+#[test]
+fn soul_arrow_projectiles_follow_active_buff_and_weapon() {
+    let now = Instant::now();
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::Second,
+        0x0001_0000_0000_0000,
+    );
+    for (skill, weapon) in [(3_101_004, 145), (3_201_004, 146), (13_101_003, 145)] {
+        let mut buffs = CharacterBuffs::default();
+        buffs.apply(key, 1, skill, 1_000, now);
+        assert_eq!(
+            soul_arrow_projectile_skill(&buffs, weapon, now),
+            Some(skill)
+        );
+        assert_eq!(soul_arrow_projectile_skill(&buffs, 147, now), None);
+        assert_eq!(
+            soul_arrow_projectile_skill(&buffs, weapon, now + Duration::from_secs(1)),
+            None
+        );
+        buffs.cancel_masks(0, key.flag);
+        assert_eq!(soul_arrow_projectile_skill(&buffs, weapon, now), None);
+    }
+}
+
+#[test]
+fn white_knight_charges_replace_each_other_and_charge_blow_cancels_them() {
+    let now = Instant::now();
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::Second,
+        BUFFSTAT_WK_CHARGE,
+    );
+    let mut buffs = CharacterBuffs::default();
+    for skill_id in [1_211_003, 1_211_007, 1_211_005] {
+        replace_white_knight_charge_buffs(&mut buffs, skill_id);
+        buffs.apply(key, 1, skill_id, 60_000, now);
+        assert_eq!(buffs.len(), 1);
+        assert_eq!(buffs.get_active(&key, now).unwrap().skill_id, skill_id);
+    }
+
+    // Cosmic consumes WK_CHARGE when Charge Blow hits; its cancel packet uses
+    // this same mask, so every White Knight charge source disappears together.
+    buffs.cancel_masks(0, BUFFSTAT_WK_CHARGE);
+    assert!(buffs.is_empty());
+}
+
+#[test]
+fn physical_attack_attributes_use_strength_for_mages() {
+    for job in [200, 210, 220, 230, 600, 700, 800] {
+        assert_eq!(physical_attack_attributes(job, 137, 4, 5, 80), (4, 5));
+    }
+    assert_eq!(physical_attack_attributes(300, 145, 4, 30, 80), (30, 4));
+    assert_eq!(physical_attack_attributes(400, 147, 4, 30, 80), (80, 30));
+    assert_eq!(physical_attack_attributes(500, 149, 4, 30, 80), (30, 4));
+}
+
+#[test]
+fn band_of_thieves_assigns_one_distinct_thief_per_target() {
+    let effects = Arc::new(
+        (0..=5)
+            .map(|z| SkillHitEffectAnimation {
+                pos: 0,
+                z,
+                frames: Vec::new(),
+            })
+            .collect::<Vec<_>>(),
+    );
+    for index in 0..4 {
+        let selected = MapSceneRuntime::target_hit_effects(4_211_004, &effects, index);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].z, 0);
+        assert_eq!(selected[1].z, index as i8 + 1);
+    }
+    assert!(Arc::ptr_eq(
+        &effects,
+        &MapSceneRuntime::target_hit_effects(1, &effects, 0)
+    ));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews skill screenshots"]
+fn band_of_thieves_uses_level_hit_animation() {
+    let archive =
+        NxArchive::open(Path::new(&std::env::var("OPENSTORY_DATA_DIR").unwrap()).join("Skill.nx"))
+            .unwrap();
+    for level in [1, 30] {
+        for two_handed in [false, true] {
+            let mut sprites = Vec::new();
+            let effects = append_skill_hit_effects(
+                &mut sprites,
+                &archive,
+                4_211_004,
+                level,
+                100,
+                two_handed,
+                &mut MapArtCache::default(),
+            )
+            .unwrap();
+            assert_eq!(effects.len(), 6);
+            let effects =
+                super::super::client_network::select_band_of_thieves(effects, 1, &mut 0x1234_5678);
+            assert_eq!(effects.len(), 2);
+            assert_eq!(effects[0].frames.len(), 3);
+            assert!(effects[1..].iter().all(|effect| effect.frames.len() == 7));
+            let indices = effects[1..]
+                .iter()
+                .flat_map(|effect| effect.frames[3].sprites.clone())
+                .collect::<HashSet<_>>();
+            let preview = sprites
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, sprite)| indices.contains(&index).then_some(sprite))
+                .collect::<Vec<_>>();
+            let image = compose_scene(&preview, 1024, 768);
+            let output = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../target/ui-previews/band-of-thieves-{level}-{two_handed}.png"
+            ));
+            std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+            write_png(&output, 1024, 768, &image).unwrap();
+        }
+    }
+}
+
 fn poison_mist_fixture() -> openstory_protocol::MapMistSpawn {
     openstory_protocol::MapMistSpawn {
         object_id: 42,
@@ -186,6 +319,28 @@ fn render_fire_arrow_directions_preview() {
 }
 
 #[test]
+fn bow_booster_changes_physical_attack_speed_until_cancelled_or_expired() {
+    let now = Instant::now();
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::Second,
+        0x0000_0800_0000_0000,
+    );
+    let mut buffs = CharacterBuffs::default();
+    assert_eq!(attack_speed_with_booster(6, &buffs, false, now), 6);
+    buffs.apply(key, -2, 3_101_002, 1_000, now);
+    assert_eq!(attack_speed_with_booster(6, &buffs, false, now), 4);
+    assert_eq!(attack_speed_with_booster(6, &buffs, true, now), 6);
+    assert_eq!(
+        attack_speed_with_booster(6, &buffs, false, now + Duration::from_secs(1)),
+        6
+    );
+    buffs.apply(key, -1, 3_201_002, 1_000, now);
+    assert_eq!(attack_speed_with_booster(6, &buffs, false, now), 5);
+    buffs.cancel_masks(0, 0x0000_0800_0000_0000);
+    assert_eq!(attack_speed_with_booster(6, &buffs, false, now), 6);
+}
+
+#[test]
 fn magic_cast_speed_uses_spell_booster_and_v83_cast_durations() {
     let now = Instant::now();
     let mut buffs = CharacterBuffs::default();
@@ -256,6 +411,165 @@ fn magic_cast_action_blocks_until_its_timed_animation_finishes() {
         }
         assert!((expected_ms..expected_ms + 8).contains(&elapsed_ms));
     }
+}
+
+#[test]
+fn warrior_finishers_require_combo_orbs_and_scale_with_the_server_values() {
+    let now = Instant::now();
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::Second,
+        0x0020_0000_0000_0000,
+    );
+    let mut buffs = CharacterBuffs::default();
+    for skill in 1_111_003..=1_111_006 {
+        assert!(is_combo_finisher(skill));
+        assert_eq!(combo_finisher_multiplier(skill, &buffs, now), None);
+        for (value, expected) in [
+            (1, None),
+            (2, Some(1.0)),
+            (3, Some(1.2)),
+            (4, Some(1.54)),
+            (5, Some(2.0)),
+            (6, Some(2.5)),
+            (11, Some(2.5)),
+        ] {
+            buffs.apply(key, value, 1_111_002, 1_000, now);
+            assert_eq!(combo_finisher_multiplier(skill, &buffs, now), expected);
+            assert_eq!(
+                combo_finisher_multiplier(skill, &buffs, now + Duration::from_secs(1)),
+                None
+            );
+        }
+        buffs.cancel_skill(1_111_002);
+    }
+    buffs.apply(key, 6, 2_311_006, 1_000, now);
+    assert_eq!(combo_finisher_multiplier(1_111_003, &buffs, now), None);
+    assert!(!is_combo_finisher(1_112_008));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Berserk damage at its HP threshold"]
+fn berserk_multiplies_damage_independently_of_weapon_attack() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let characters = archive("Character.nx");
+    let items = archive("Item.nx");
+    let skill_archive = archive("Skill.nx");
+    let mut character = ui_preview::preview_character();
+    character.stats.job = 132;
+    character.stats.max_hp = 1_000;
+    character.stats.hp = 501;
+    character.look.equips.clear();
+    character.look.weapon_id = 1_432_000;
+    character.look.equips.push((-11, character.look.weapon_id));
+    let skills = HashMap::from([(
+        1_320_006,
+        openstory_protocol::SkillEntry {
+            id: 1_320_006,
+            level: 30,
+            ..Default::default()
+        },
+    )]);
+    let buffs = CharacterBuffs::default();
+    for weapon_attack in [50, 100, 200] {
+        let forced = ForcedEquipmentStats {
+            weapon_attack: Some(weapon_attack),
+            ..Default::default()
+        };
+        character.stats.hp = 501;
+        let ordinary = basic_attack_stats(
+            &character,
+            None,
+            &characters,
+            &items,
+            &skill_archive,
+            &skills,
+            &buffs,
+            &forced,
+        )
+        .unwrap()
+        .unwrap();
+        character.stats.hp = 500;
+        let berserk = basic_attack_stats(
+            &character,
+            None,
+            &characters,
+            &items,
+            &skill_archive,
+            &skills,
+            &buffs,
+            &forced,
+        )
+        .unwrap()
+        .unwrap();
+        assert!((berserk.maximum_damage - ordinary.maximum_damage * 2.0).abs() <= 1.0);
+        assert!((berserk.minimum_damage - ordinary.minimum_damage * 2.0).abs() <= 1.0);
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/mage-default-cast.png"]
+fn mage_spells_without_action_use_shared_casting_pose() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_382_000;
+    look.equips.push((-11, look.weapon_id));
+    let mut sprites = Vec::new();
+    let frames = append_character_animations(
+        &mut sprites,
+        &characters,
+        &look,
+        128.0,
+        160.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let expected = magic_action_visual_stance("shoot1").unwrap();
+    for id in [
+        2_001_004, 2_001_005, 2_201_004, 2_201_005, 2_121_001, 2_221_001, 2_321_001, 2_121_003,
+        2_221_003,
+    ] {
+        assert_eq!(
+            character_skill_visual_stance(&skills, &look, id, 1),
+            Some(expected),
+            "{id}"
+        );
+    }
+    let selected = frames
+        .iter()
+        .filter(|frame| frame.motion == AvatarMotion::Attack(expected))
+        .collect::<Vec<_>>();
+    assert!(selected.len() >= 3);
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (column, frame) in selected.iter().take(5).enumerate() {
+        for sprite in &sprites[frame.sprites.clone()] {
+            let mut rect = sprite.rect;
+            rect.x += column as f32 * 160.0;
+            composite_sprite(
+                &mut canvas,
+                1024,
+                768,
+                &DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                },
+            );
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/mage-default-cast.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
 }
 
 #[test]
@@ -334,6 +648,7 @@ pub(super) fn scene_with_mob() -> MapSceneRuntime {
             foreground_start_index: 0,
             map_art_animations: Vec::new(),
             avatar_frames: Vec::new(),
+            shadow_partner_frames: HashMap::new(),
             minimap: None,
             portals: Vec::new(),
             regular_portal_frames: Vec::new(),
@@ -360,6 +675,7 @@ pub(super) fn scene_with_mob() -> MapSceneRuntime {
                 can_fly: false,
                 body_attack: false,
                 boss: false,
+                undead: false,
                 invincible: false,
                 fixed_damage: None,
                 only_normal_attack: false,
@@ -422,6 +738,103 @@ pub(super) fn scene_with_mob() -> MapSceneRuntime {
         },
     );
     scene
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews flash jump screenshot"]
+fn preview_flash_jump_effect() {
+    let archive =
+        NxArchive::open(Path::new(&std::env::var("OPENSTORY_DATA_DIR").unwrap()).join("Effect.nx"))
+            .unwrap();
+    let effect = archive
+        .root()
+        .resolve("BasicEff.img/SoulRush")
+        .unwrap()
+        .unwrap();
+    let mut sprites = Vec::new();
+    let frames = append_summon_frames_from_node(
+        &mut sprites,
+        &effect,
+        "effect:flash-jump",
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 6);
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for index in frame.sprites.clone() {
+            sprites[index].rect.x += -412.0 + frame_index as f32 * 150.0;
+            sprites[index].rect.y += 200.0 - GAMEPLAY_CAMERA_CENTER_Y;
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/flash-jump.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &compose_scene(&sprites, 1024, 768)).unwrap();
+}
+
+#[test]
+fn flash_jump_can_only_be_used_once_until_landing() {
+    let mut scene = scene_with_mob();
+    scene.player.on_ground = false;
+    assert!(scene.apply_use_movement(4_111_006, 0, false, true, false, false));
+    scene.player.horizontal_speed = 2.0;
+    scene.player.vertical_speed = 1.0;
+    assert!(!scene.apply_use_movement(4_111_006, 0, true, false, false, false));
+    assert_eq!(scene.player.horizontal_speed, 2.0);
+    assert_eq!(scene.player.vertical_speed, 1.0);
+    scene.reset_flash_jump_on_ground();
+    assert!(!scene.apply_use_movement(4_111_006, 0, true, false, false, false));
+    scene.player.on_ground = true;
+    scene.reset_flash_jump_on_ground();
+    assert!(!scene.apply_use_movement(4_111_006, 0, true, false, false, false));
+    scene.player.on_ground = false;
+    assert!(scene.apply_use_movement(4_111_006, 0, true, false, false, false));
+    assert_eq!(scene.player.horizontal_speed, -4.5);
+}
+
+#[test]
+fn flash_jump_landing_preserves_momentum_and_ground_traction_slows_it() {
+    for traction in [1.0, 0.2] {
+        for direction in [-1.0, 1.0] {
+            let mut scene = scene_with_mob();
+            scene.footholds = Some(
+                FootholdTree::new(vec![Foothold {
+                    id: 1,
+                    previous: 0,
+                    next: 0,
+                    layer: 1,
+                    x1: -1000,
+                    y1: 100,
+                    x2: 1000,
+                    y2: 100,
+                }])
+                .unwrap(),
+            );
+            scene.player.y = 50.0;
+            scene.player.vertical_speed = 1.0;
+            scene.player.traction = traction;
+            assert!(scene.apply_use_movement(
+                4_111_006,
+                0,
+                direction < 0.0,
+                direction > 0.0,
+                false,
+                false
+            ));
+            assert_eq!(scene.player.horizontal_speed, direction * 4.5);
+            for _ in 0..100 {
+                PhysicsEngine.move_body(scene.footholds.as_ref().unwrap(), &mut scene.player);
+                if scene.player.on_ground {
+                    break;
+                }
+            }
+            assert!(scene.player.on_ground);
+            assert!((scene.player.horizontal_speed - direction * 4.5).abs() < 1e-9);
+            PhysicsEngine.move_body(scene.footholds.as_ref().unwrap(), &mut scene.player);
+            assert!(scene.player.horizontal_speed * direction > 1.2);
+            assert!(scene.player.horizontal_speed * direction < 4.5);
+        }
+    }
 }
 
 #[test]
@@ -671,6 +1084,449 @@ fn controller_refresh_preserves_pending_first_hit() {
     scene.advance_mobs(10);
     assert_eq!(scene.damage_numbers.len(), 1);
     assert_eq!(scene.damage_numbers[0].digits, [1, 2, 3]);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/summon-facing.png"]
+fn golden_eagle_summon_facing_preview() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut sprites = Vec::new();
+    let frames = append_summon_animation(
+        &mut sprites,
+        &archive,
+        3_211_005,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert!(!frames.is_empty());
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for sprite in &sprites[frames[0].sprites.clone()] {
+        let mut original = DecodedSprite {
+            texture_key: sprite.texture_key.clone(),
+            rect: sprite.rect,
+            depth_order: sprite.depth_order,
+            texture_width: sprite.texture_width,
+            texture_height: sprite.texture_height,
+            pixels: sprite.pixels.clone(),
+        };
+        original.rect.x -= 220.0;
+        composite_sprite(&mut canvas, 1024, 768, &original);
+        let mut mirrored = DecodedSprite {
+            texture_key: sprite.texture_key.clone(),
+            rect: sprite.rect,
+            depth_order: sprite.depth_order,
+            texture_width: sprite.texture_width,
+            texture_height: sprite.texture_height,
+            pixels: sprite.pixels.clone(),
+        };
+        transform_action_sprites(
+            std::slice::from_mut(&mut mirrored),
+            (512.0, GAMEPLAY_CAMERA_CENTER_Y),
+            true,
+            0,
+        );
+        mirrored.rect.x += 220.0;
+        composite_sprite(&mut canvas, 1024, 768, &mirrored);
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/summon-facing.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+fn elemental_arrow_impact_effect_waits_at_target_position() {
+    let mut scene = scene_with_mob();
+    let frame = ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    };
+    let animation = CharacterSkillEffectAnimation {
+        z: 0,
+        flip_with_facing: true,
+        frames: vec![frame],
+    };
+    scene.show_point_character_skill_effect(
+        (120.0, 10.0),
+        vec![animation],
+        1.0,
+        Duration::from_millis(80),
+        true,
+    );
+    assert_eq!(
+        scene.character_effects[0].point_position,
+        Some((120.0, 10.0))
+    );
+    assert!(scene.character_effects[0].flip_with_facing);
+    scene.advance_character_effects(5);
+    assert_eq!(
+        scene.character_effects[0].remaining,
+        Duration::from_millis(40)
+    );
+    scene.advance_character_effects(5);
+    assert_eq!(scene.character_effects[0].remaining, Duration::ZERO);
+    scene.advance_character_effects(13);
+    assert!(scene.character_effects.is_empty());
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/elemental-arrow-impact.png"]
+fn elemental_arrow_impact_uses_authored_effects() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, skill_id) in [3_111_003, 3_211_003].into_iter().enumerate() {
+        assert!(is_exploding_archer_arrow(skill_id));
+        let mut sprites = Vec::new();
+        let effects = append_skill_use_effects(
+            &mut sprites,
+            &archive,
+            skill_id,
+            1,
+            100,
+            true,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        assert!(!effects.is_empty());
+        for (column, frame) in effects[0].frames.iter().skip(3).take(4).enumerate() {
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 225.0 - 350.0;
+                rect.y += row as f32 * 250.0 - 300.0;
+                composite_sprite(
+                    &mut canvas,
+                    1024,
+                    768,
+                    &DecodedSprite {
+                        texture_key: sprite.texture_key.clone(),
+                        rect,
+                        depth_order: sprite.depth_order,
+                        texture_width: sprite.texture_width,
+                        texture_height: sprite.texture_height,
+                        pixels: sprite.pixels.clone(),
+                    },
+                );
+            }
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/elemental-arrow-impact.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/arrow-bomb-impact.png"]
+fn arrow_bomb_explosion_preview() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut sprites = Vec::new();
+    let effects = append_skill_hit_effects(
+        &mut sprites,
+        &skills,
+        3_101_005,
+        1,
+        100,
+        true,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert!(!effects.is_empty());
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (column, frame) in effects[0].frames.iter().take(4).enumerate() {
+        for sprite in &sprites[frame.sprites.clone()] {
+            let mut rect = sprite.rect;
+            rect.x += column as f32 * 220.0 - 350.0;
+            rect.y -= 200.0;
+            composite_sprite(
+                &mut canvas,
+                1024,
+                768,
+                &DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                },
+            );
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/arrow-bomb-impact.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+fn arrow_bomb_uses_only_one_explosion_effect() {
+    let effects = Arc::new(vec![SkillHitEffectAnimation {
+        pos: 0,
+        z: 0,
+        frames: Vec::new(),
+    }]);
+    assert_eq!(
+        MapSceneRuntime::target_hit_effects(3_101_005, &effects, 0).len(),
+        1
+    );
+    assert!(MapSceneRuntime::target_hit_effects(3_101_005, &effects, 1).is_empty());
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Arrow Eruption texture cache isolation"]
+fn arrow_eruption_frames_remain_stable_across_mixed_cached_art() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mobs = NxArchive::open(Path::new(&dir).join("Mob.nx")).unwrap();
+    let mut cache = MapArtCache::default();
+    let mut expected = Vec::new();
+    let first =
+        append_skill_hit_effects(&mut expected, &skills, 3_211_004, 1, 100, true, &mut cache)
+            .unwrap();
+    assert!(!first.is_empty());
+    let mut mixed = Vec::new();
+    let _ = append_mob_attack_assets(&mut mixed, &mobs, 3_220_000, &mut cache).unwrap();
+    let _ =
+        append_skill_hit_effects(&mut mixed, &skills, 3_111_004, 1, 100, true, &mut cache).unwrap();
+    let mut actual = Vec::new();
+    let second =
+        append_skill_hit_effects(&mut actual, &skills, 3_211_004, 30, 100, true, &mut cache)
+            .unwrap();
+    assert_eq!(first[0].frames.len(), second[0].frames.len());
+    assert_eq!(expected.len(), actual.len());
+    for (a, b) in expected.iter().zip(&actual) {
+        assert_eq!(a.texture_key, b.texture_key);
+        assert_eq!(
+            (a.texture_width, a.texture_height),
+            (b.texture_width, b.texture_height)
+        );
+        assert_eq!(a.pixels, b.pixels);
+    }
+}
+
+#[test]
+fn arrow_bomb_uses_first_target_as_explosion_center() {
+    for skill in [3_101_005, 3_111_003, 3_211_003] {
+        assert!(is_exploding_archer_arrow(skill));
+        assert!(targeting_skill_range(skill, Some([-130, 130, -100, 100])).is_none());
+    }
+    let mut scene = scene_with_mob();
+    for (id, x, y) in [
+        (1, 120.0, 0.0),
+        (2, 230.0, 0.0),
+        (3, 280.0, 0.0),
+        (4, 120.0, -90.0),
+        (5, -60.0, 0.0),
+    ] {
+        let mut mob = scene_with_mob().mobs.remove(&1).unwrap();
+        mob.x = x;
+        mob.y = y;
+        scene.mobs.insert(id, mob);
+    }
+    scene.facing_right = true;
+    let targets = scene.exploding_arrow_targets(
+        6,
+        [-400, -5, -50, 50],
+        1.0,
+        0,
+        Some(300.0),
+        [-130, 130, -100, 100],
+    );
+    assert_eq!(targets[0].0, 1);
+    let mut ids = targets.iter().map(|target| target.0).collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 4]);
+    assert_eq!(
+        scene
+            .exploding_arrow_targets(
+                2,
+                [-400, -5, -50, 50],
+                1.0,
+                0,
+                Some(300.0),
+                [-130, 130, -100, 100]
+            )
+            .len(),
+        2
+    );
+    scene.facing_right = false;
+    assert_eq!(
+        scene.exploding_arrow_targets(
+            6,
+            [-400, -5, -50, 50],
+            1.0,
+            0,
+            Some(300.0),
+            [-130, 130, -100, 100]
+        )[0]
+        .0,
+        5
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks elemental arrow blast bounds"]
+fn elemental_arrow_blasts_use_level_specific_areas() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for skill_id in [3_101_005, 3_111_003, 3_211_003] {
+        for (level, half_width) in [(1, 130), (20, 150)] {
+            let skills = HashMap::from([(
+                skill_id,
+                openstory_protocol::SkillEntry {
+                    id: skill_id,
+                    level,
+                    ..Default::default()
+                },
+            )]);
+            let node = learned_skill_level(&archive, &skills, skill_id).unwrap();
+            assert_eq!(vector_path(&node, "lt"), Some((-half_width as f32, -100.0)));
+            assert_eq!(vector_path(&node, "rb"), Some((half_width as f32, 100.0)));
+        }
+    }
+}
+
+#[test]
+fn arrow_bomb_uses_normal_bow_and_crossbow_targeting_range() {
+    use openstory_protocol::AttackType::Ranged;
+    let authored_area = Some([-120, 0, -50, 50]);
+    let range = targeting_skill_range(3_101_005, authored_area);
+    assert_eq!(range, None);
+    assert_eq!(
+        targeting_skill_range(3_101_004, authored_area),
+        authored_area
+    );
+    for weapon in [145, 146] {
+        for bonus in [0, 100] {
+            assert_eq!(
+                stepped_target_reach(Ranged, weapon, 3_101_005, 6, range.is_some(), 1.0, bonus),
+                stepped_target_reach(Ranged, weapon, 0, 1, false, 1.0, bonus)
+            );
+        }
+    }
+    assert_eq!(
+        area_attack_range_parameters(6, range.is_some(), 1.5, 100),
+        (1.5, 100)
+    );
+}
+
+#[test]
+fn archer_area_projectiles_acquire_targets_in_front() {
+    use openstory_protocol::AttackType::Ranged;
+    let mut scene = scene_with_mob();
+    for skill in [3_101_005, 3_111_003, 3_211_003] {
+        let range = targeting_skill_range(skill, Some([-130, 130, -100, 100]));
+        assert_eq!(range, None);
+        for weapon in [145, 146] {
+            let reach = stepped_target_reach(Ranged, weapon, skill, 6, range.is_some(), 1.0, 0);
+            for facing_right in [false, true] {
+                scene.facing_right = facing_right;
+                let direction = if facing_right { 1.0 } else { -1.0 };
+                scene.mobs.get_mut(&1).unwrap().x = direction * 200.0;
+                assert_eq!(
+                    scene
+                        .nearest_attack_targets(6, [-400, -5, -50, 50], 1.0, 0, reach)
+                        .len(),
+                    1,
+                    "skill {skill}"
+                );
+                scene.mobs.get_mut(&1).unwrap().x = -direction * 100.0;
+                assert!(
+                    scene
+                        .nearest_attack_targets(6, [-400, -5, -50, 50], 1.0, 0, reach)
+                        .is_empty(),
+                    "skill {skill}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn arrow_rain_and_eruption_hit_both_sides_within_the_cast_area() {
+    use openstory_protocol::AttackType::Ranged;
+    for (skill, weapon) in [(3_111_004, 145), (3_211_004, 146)] {
+        let mut scene = scene_with_mob();
+        scene.mobs.get_mut(&1).unwrap().x = -120.0;
+        let mut other = scene_with_mob().mobs.remove(&1).unwrap();
+        other.x = 120.0;
+        scene.mobs.insert(2, other);
+        let mut outside = scene_with_mob().mobs.remove(&1).unwrap();
+        outside.x = 250.0;
+        scene.mobs.insert(3, outside);
+        let range = targeting_skill_range(skill, Some([-170, 170, -100, 100])).unwrap();
+        let reach = stepped_target_reach(Ranged, weapon, skill, 6, true, 1.0, 0);
+        assert_eq!(reach, None);
+        for facing_right in [false, true] {
+            scene.facing_right = facing_right;
+            let mut targets = scene
+                .nearest_attack_targets(6, range, 1.0, 0, reach)
+                .into_iter()
+                .map(|target| target.0)
+                .collect::<Vec<_>>();
+            targets.sort_unstable();
+            assert_eq!(
+                targets,
+                [1, 2],
+                "skill {skill}, facing_right {facing_right}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks authored Arrow Rain and Arrow Eruption areas"]
+fn arrow_rain_and_eruption_ranges_follow_skill_level() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for skill_id in [3_111_004, 3_211_004] {
+        for (level, half_width) in [(1, 170), (20, 190), (30, 210)] {
+            let skills = HashMap::from([(
+                skill_id,
+                openstory_protocol::SkillEntry {
+                    id: skill_id,
+                    level,
+                    ..Default::default()
+                },
+            )]);
+            let node = learned_skill_level(&archive, &skills, skill_id).unwrap();
+            assert_eq!(vector_path(&node, "lt"), Some((-half_width as f32, -100.0)));
+            assert_eq!(vector_path(&node, "rb"), Some((half_width as f32, 100.0)));
+        }
+    }
+}
+
+#[test]
+fn arrow_bomb_projectile_keeps_moving_forward_for_close_targets() {
+    for (facing_right, direction) in [(true, 1.0), (false, -1.0)] {
+        let player_x = 100.0;
+        for distance in [-100.0, 0.0, 20.0, 30.0] {
+            assert_eq!(
+                exploding_arrow_projectile_target(
+                    player_x,
+                    facing_right,
+                    player_x + direction * distance
+                ),
+                player_x + direction * 40.0
+            );
+        }
+        assert_eq!(
+            exploding_arrow_projectile_target(player_x, facing_right, player_x + direction * 200.0),
+            player_x + direction * 200.0
+        );
+    }
 }
 
 #[test]
@@ -944,13 +1800,22 @@ fn audit_v83_skill_assets() {
     let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
     let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
     let strings = NxArchive::open(Path::new(&data_dir).join("String.nx")).unwrap();
-    let jobs = [
-        0, 100, 110, 111, 112, 120, 121, 122, 130, 131, 132, 200, 210, 211, 212, 220, 221, 222,
-        230, 231, 232, 300, 310, 311, 312, 320, 321, 322, 400, 410, 411, 412, 420, 421, 422, 500,
-        510, 511, 512, 520, 521, 522, 1500, 1510, 1511,
-    ];
+    // Discover every job tree in the archive, including Cygnus, Aran, and
+    // special jobs, rather than silently omitting jobs from a fixed list.
+    let mut jobs: Vec<i32> = skills
+        .root()
+        .children()
+        .unwrap()
+        .into_iter()
+        .filter_map(|node| {
+            let name = node.name().ok()?;
+            name.strip_suffix(".img")?.parse().ok()
+        })
+        .collect();
+    jobs.sort_unstable();
+    jobs.dedup();
     let mut csv = String::from(
-        "skill_id,name,level,damage,mad,fixed,targets,hits,bullets,range,lt_x,lt_y,rb_x,rb_y,action,effect,hit,ball,position_rule_ground,position_rule_air,position_rule_climbing\n",
+        "skill_id,name,description,level,level_description,damage,mad,pad,mastery,fixed,targets,hits,bullets,range,time,x,y,prop,mp_cost,hp_cost,lt_x,lt_y,rb_x,rb_y,action,action_names,effect,hit,ball,summon,position_rule_ground,position_rule_air,position_rule_climbing\n",
     );
     let mut count = 0;
     for job in jobs {
@@ -971,18 +1836,38 @@ fn audit_v83_skill_assets() {
             let Some(levels) = skill.child("level").unwrap() else {
                 continue;
             };
-            let name = strings
+            let string_node = strings
                 .root()
                 .resolve(&format!("Skill.img/{id:07}"))
+                .unwrap();
+            let text = |key: &str| {
+                string_node
+                    .as_ref()
+                    .and_then(|node| string_property(node, key))
+                    .unwrap_or_default()
+                    .replace('"', "\"\"")
+            };
+            let name = text("name");
+            let description = text("desc");
+            let action_names = skill
+                .child("action")
                 .unwrap()
-                .and_then(|node| string_property(&node, "name"))
+                .and_then(|actions| actions.children().ok())
                 .unwrap_or_default()
+                .iter()
+                .filter_map(|action| match action.value().ok()? {
+                    NodeValue::String(value) => Some(value),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("|")
                 .replace('"', "\"\"");
             let present = |key| skill.child(key).unwrap().is_some();
             for level in levels.children().unwrap() {
                 let Ok(number) = level.name().unwrap().parse::<u16>() else {
                     continue;
                 };
+                let level_description = text(&format!("h{number}"));
                 let property = |key| {
                     integer_property(&level, key)
                         .map(|v| v.to_string())
@@ -995,11 +1880,14 @@ fn audit_v83_skill_assets() {
                 let (lx, ly) = point("lt");
                 let (rx, ry) = point("rb");
                 use openstory_core::combat::skill_position_allows_cast as allows;
-                csv.push_str(&format!("{id},\"{name}\",{number},{},{},{},{},{},{},{},{lx},{ly},{rx},{ry},{},{},{},{},{},{},{}\n",
-                    property("damage"), property("mad"), property("fixdamage"), property("mobCount"),
-                    property("attackCount"), property("bulletCount"), property("range"),
+                csv.push_str(&format!("{id},\"{name}\",\"{description}\",{number},\"{level_description}\",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{lx},{ly},{rx},{ry},{},\"{action_names}\",{},{},{},{},{},{},{}\n",
+                    property("damage"), property("mad"), property("pad"), property("mastery"),
+                    property("fixdamage"), property("mobCount"), property("attackCount"),
+                    property("bulletCount"), property("range"), property("time"), property("x"),
+                    property("y"), property("prop"), property("mpCon"), property("hpCon"),
                     present("action"), present("effect"), present("hit"), present("ball"),
-                    allows(id, true, false), allows(id, false, false), allows(id, false, true)));
+                    present("summon"), allows(id, true, false), allows(id, false, false),
+                    allows(id, false, true)));
                 count += 1;
             }
         }
@@ -1024,6 +1912,155 @@ fn single_skill_action_is_available_for_two_handed_weapons() {
             .as_deref(),
         Some("alert3")
     );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Dragon Fury's authored attack stance"]
+fn dragon_fury_uses_authored_swing_p2_animation() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let character_archive = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+
+    let mut saw_swing_p2 = false;
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, (skill_id, weapon_id)) in [(1_311_003, 1_430_000), (1_311_004, 1_440_000)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut look = fixture_look();
+        look.equips.retain(|(slot, _)| *slot != -11);
+        look.weapon_id = weapon_id;
+        look.equips.push((-11, weapon_id));
+        let action = character_skill_action_name(&skills, &look, skill_id, 1).unwrap();
+        if action.as_deref() == Some("swingP2") {
+            saw_swing_p2 = true;
+            assert_eq!(
+                character_skill_action_stance(&skills, &character_archive, &look, skill_id, 1,)
+                    .unwrap(),
+                Some(28),
+                "Dragon Fury ({skill_id}) must use its authored swingP2 stance"
+            );
+
+            let mut sprites = Vec::new();
+            let frames = append_character_animations(
+                &mut sprites,
+                &character_archive,
+                &look,
+                128.0,
+                160.0,
+                &mut MapArtCache::default(),
+            )
+            .unwrap();
+            assert!(
+                frames
+                    .iter()
+                    .any(|frame| frame.motion == AvatarMotion::Attack(28)),
+                "Character.nx must provide swingP2 frames for Dragon Fury ({skill_id})"
+            );
+            let selected = frames
+                .iter()
+                .filter(|frame| frame.motion == AvatarMotion::Attack(28))
+                .take(5)
+                .collect::<Vec<_>>();
+            for (column, frame) in selected.into_iter().enumerate() {
+                for sprite in &sprites[frame.sprites.clone()] {
+                    let mut rect = sprite.rect;
+                    rect.x += column as f32 * 150.0;
+                    rect.y += row as f32 * 150.0;
+                    let copy = DecodedSprite {
+                        texture_key: sprite.texture_key.clone(),
+                        rect,
+                        depth_order: sprite.depth_order,
+                        texture_width: sprite.texture_width,
+                        texture_height: sprite.texture_height,
+                        pixels: sprite.pixels.clone(),
+                    };
+                    composite_sprite(&mut canvas, 1024, 768, &copy);
+                }
+            }
+        }
+    }
+    assert!(
+        saw_swing_p2,
+        "Dragon Fury must select the authored swingP2 action"
+    );
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/dragon-fury-swing-p2.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; audits Explorer skill action mappings"]
+fn every_explorer_skill_action_has_a_visual_or_weapon_stance_mapping() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
+    let character_archive = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
+    let explorer_jobs = [
+        0, 100, 110, 111, 112, 120, 121, 122, 130, 131, 132, 200, 210, 211, 212, 220, 221, 222,
+        230, 231, 232, 300, 310, 311, 312, 320, 321, 322, 400, 410, 411, 412, 420, 421, 422, 430,
+        431, 432, 433, 434, 500, 510, 511, 512, 520, 521, 522,
+    ];
+    let mut actions = std::collections::BTreeSet::new();
+    for job in explorer_jobs {
+        let Some(tree) = skills
+            .root()
+            .resolve(&format!("{job:03}.img/skill"))
+            .unwrap()
+        else {
+            continue;
+        };
+        for skill in tree.children().unwrap() {
+            let Ok(skill_id) = skill.name().unwrap().parse::<i32>() else {
+                continue;
+            };
+            if skill_id / 10_000 != job {
+                continue;
+            }
+            let Some(action_node) = skill.child("action").unwrap() else {
+                continue;
+            };
+            for action in action_node.children().unwrap() {
+                if let Ok(NodeValue::String(action)) = action.value() {
+                    actions.insert(action);
+                }
+            }
+        }
+    }
+
+    let mut weapon_actions = std::collections::BTreeSet::new();
+    for weapon_id in [
+        1_300_000, 1_430_000, 1_450_000, 1_460_000, 1_370_000, 1_470_000, 1_490_000,
+    ] {
+        let mut look = openstory_protocol::CharacterLook::default();
+        look.weapon_id = weapon_id;
+        for (_, action) in character_weapon_attack_stances(&character_archive, &look).unwrap() {
+            weapon_actions.insert(*action);
+        }
+    }
+
+    for action in actions {
+        assert!(
+            explorer_action_visual_stance(&action).is_some()
+                || magic_action_visual_stance(&action).is_some()
+                || pirate_action_visual_stance(&action).is_some()
+                || weapon_actions.contains(action.as_str()),
+            "Explorer skill action {action:?} has no visual or weapon stance mapping"
+        );
+        let action_path = format!("00002000.img/{action}");
+        assert!(
+            character_archive
+                .root()
+                .resolve(&action_path)
+                .unwrap()
+                .is_some()
+                || weapon_actions.contains(action.as_str()),
+            "Explorer skill action {action:?} has no corresponding Character.nx frames"
+        );
+    }
 }
 
 #[test]
@@ -1057,6 +2094,308 @@ fn special_action_rotation_transforms_pixels_and_bounds() {
         (1, 2)
     );
     assert_eq!(&*sprites[0].pixels, &[1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+#[test]
+fn charged_effect_cancellation_only_removes_the_matching_player_and_skill() {
+    let mut scene = scene_with_mob();
+    let frame = ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    };
+    scene.show_charged_skill_effect(None, 3_221_001, vec![frame.clone()]);
+    scene.show_charged_skill_effect(Some(2), 3_221_001, vec![frame.clone()]);
+    scene.show_charged_skill_effect(Some(3), 3_221_001, vec![frame]);
+    scene.cancel_charged_skill_effect(Some(2), 3_221_001);
+    assert_eq!(scene.character_effects.len(), 2);
+    assert!(
+        scene
+            .character_effects
+            .iter()
+            .any(|effect| effect.character_id.is_none())
+    );
+    assert!(
+        scene
+            .character_effects
+            .iter()
+            .any(|effect| effect.character_id == Some(3))
+    );
+    scene.cancel_charged_skill_effect(None, 3_221_001);
+    assert_eq!(scene.character_effects.len(), 1);
+}
+
+#[test]
+fn piercing_arrow_uses_one_impact_for_each_successive_target() {
+    let effects = Arc::new(
+        (0..6)
+            .map(|z| SkillHitEffectAnimation {
+                pos: 0,
+                z,
+                frames: Vec::new(),
+            })
+            .collect::<Vec<_>>(),
+    );
+    for index in 0..8 {
+        let selected = MapSceneRuntime::target_hit_effects(3_221_001, &effects, index);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].z, index.min(5) as i8);
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/piercing-arrow-hits.png"]
+fn piercing_arrow_loads_every_ordered_impact_animation() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut sprites = Vec::new();
+    let effects = append_skill_hit_effects(
+        &mut sprites,
+        &archive,
+        3_221_001,
+        1,
+        120,
+        true,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert_eq!(effects.len(), 6);
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, effect) in effects.iter().enumerate() {
+        for (column, frame) in effect.frames.iter().take(4).enumerate() {
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 225.0 - 350.0;
+                rect.y += row as f32 * 105.0 - 440.0;
+                composite_sprite(
+                    &mut canvas,
+                    1024,
+                    768,
+                    &DecodedSprite {
+                        texture_key: sprite.texture_key.clone(),
+                        rect,
+                        depth_order: sprite.depth_order,
+                        texture_width: sprite.texture_width,
+                        texture_height: sprite.texture_height,
+                        pixels: sprite.pixels.clone(),
+                    },
+                );
+            }
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/piercing-arrow-hits.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/summon-impact.png"]
+fn summon_impact_and_projectile_art_are_available() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let attackers = [
+        2_121_005, 2_221_005, 2_311_006, 2_321_003, 3_111_005, 3_121_006, 3_211_005, 3_221_005,
+        5_211_001, 5_211_002, 5_220_002,
+    ];
+    let canvas_height = attackers.len() as u32 * 170;
+    let mut canvas = vec![32_u8; 1024 * canvas_height as usize * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, id) in attackers.into_iter().enumerate() {
+        let mut sprites = Vec::new();
+        let mut cache = MapArtCache::default();
+        let hits = append_skill_hit_effects(&mut sprites, &archive, id, 1, 100, false, &mut cache)
+            .unwrap();
+        assert!(!hits.is_empty(), "missing hit artwork for {id}");
+        let attack =
+            append_summon_attack_animation(&mut sprites, &archive, id, &mut cache).unwrap();
+        assert!(!attack.is_empty(), "missing attack animation for {id}");
+        for (column, frame) in hits[0].frames.iter().take(4).enumerate() {
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 230.0 - 380.0;
+                rect.y += row as f32 * 170.0 - 350.0;
+                composite_sprite(
+                    &mut canvas,
+                    1024,
+                    canvas_height,
+                    &DecodedSprite {
+                        texture_key: sprite.texture_key.clone(),
+                        rect,
+                        depth_order: sprite.depth_order,
+                        texture_width: sprite.texture_width,
+                        texture_height: sprite.texture_height,
+                        pixels: sprite.pixels.clone(),
+                    },
+                );
+            }
+        }
+        if id == 5_211_001 {
+            let frames =
+                append_summon_projectile_animation(&mut sprites, &archive, id, &mut cache).unwrap();
+            assert!(!frames.is_empty());
+            for sprite in &sprites[frames[0].sprites.clone()] {
+                assert!(sprite.rect.x.abs() < 200.0 && sprite.rect.y.abs() < 200.0);
+            }
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/summon-impact.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, canvas_height, &canvas).unwrap();
+}
+
+#[test]
+fn grenade_targets_the_landing_area_and_longer_holds_throw_further() {
+    let mut scene = scene_with_mob();
+    scene.facing_right = true;
+    let short = scene.grenade_landing(0);
+    let long = scene.grenade_landing(1_000);
+    assert!(long.0 > short.0);
+    assert_eq!(scene.grenade_landing(5_000), long);
+    let area = [-50, 50, -50, 20];
+    assert_eq!(scene.nearest_targets_at_point(3, short, area).len(), 1);
+    assert!(scene.nearest_targets_at_point(3, long, area).is_empty());
+    scene.facing_right = false;
+    assert!(scene.grenade_landing(1_000).0 < scene.player.x);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/grenade-blast.png"]
+fn grenade_blast_uses_authored_special_animation() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let path = "520.img/skill/5201002/special";
+    let node = archive.root().resolve(path).unwrap().unwrap();
+    let mut sprites = Vec::new();
+    let frames =
+        append_summon_frames_from_node(&mut sprites, &node, path, &mut MapArtCache::default())
+            .unwrap();
+    assert!(frames.len() > 1);
+    let mut selected = Vec::new();
+    for frame in frames.iter().take(4) {
+        for sprite in &sprites[frame.sprites.clone()] {
+            selected.push(DecodedSprite {
+                texture_key: sprite.texture_key.clone(),
+                rect: sprite.rect,
+                depth_order: sprite.depth_order,
+                texture_width: sprite.texture_width,
+                texture_height: sprite.texture_height,
+                pixels: sprite.pixels.clone(),
+            });
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/grenade-blast.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &compose_scene(&selected, 1024, 768)).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/charged-skills.png"]
+fn charged_explorer_skills_load_their_held_effects() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, id) in [2_121_001, 3_221_001, 5_101_004, 5_201_002]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(is_release_charged_skill(id));
+        let path = format!("{:03}.img/skill/{id:07}/keydown", id / 10_000);
+        let node = archive.root().resolve(&path).unwrap().unwrap();
+        let mut sprites = Vec::new();
+        let frames =
+            append_summon_frames_from_node(&mut sprites, &node, &path, &mut MapArtCache::default())
+                .unwrap();
+        assert!(!frames.is_empty());
+        for (column, frame) in frames.iter().take(4).enumerate() {
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 240.0 - 380.0;
+                rect.y += row as f32 * 175.0 - 350.0;
+                composite_sprite(
+                    &mut canvas,
+                    1024,
+                    768,
+                    &DecodedSprite {
+                        texture_key: sprite.texture_key.clone(),
+                        rect,
+                        depth_order: sprite.depth_order,
+                        texture_width: sprite.texture_width,
+                        texture_height: sprite.texture_height,
+                        pixels: sprite.pixels.clone(),
+                    },
+                );
+            }
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/charged-skills.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/rapid-fire.png"]
+fn rapid_fire_uses_its_authored_action_and_held_effects() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_492_000;
+    look.equips.push((-11, look.weapon_id));
+    let mut sprites = Vec::new();
+    let mut cache = MapArtCache::default();
+    let frames = append_character_animations(
+        &mut sprites,
+        &characters,
+        &look,
+        512.0,
+        GAMEPLAY_CAMERA_CENTER_Y,
+        &mut cache,
+    )
+    .unwrap();
+    let visual = character_skill_visual_stance(&skills, &look, 5_221_004, 1).unwrap();
+    assert_eq!(Some(visual), pirate_action_visual_stance("rapidfire"));
+    let body = frames
+        .iter()
+        .find(|frame| frame.motion == AvatarMotion::Attack(visual))
+        .unwrap();
+    let body_range = body.sprites.clone();
+    let effects =
+        append_skill_use_effects(&mut sprites, &skills, 5_221_004, 1, 120, true, &mut cache)
+            .unwrap();
+    assert_eq!(effects.len(), 2);
+    assert!(effects[0].z < 0);
+    assert!(!effects[1].frames.is_empty());
+    let mut selected = Vec::new();
+    for range in [
+        effects[0].frames[0].sprites.clone(),
+        body_range,
+        effects[1].frames[0].sprites.clone(),
+    ] {
+        selected.extend(sprites[range].iter().map(|sprite| DecodedSprite {
+            texture_key: sprite.texture_key.clone(),
+            rect: sprite.rect,
+            depth_order: sprite.depth_order,
+            texture_width: sprite.texture_width,
+            texture_height: sprite.texture_height,
+            pixels: sprite.pixels.clone(),
+        }));
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/rapid-fire.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &compose_scene(&selected, 1024, 768)).unwrap();
 }
 
 #[test]
@@ -1434,6 +2773,7 @@ fn remote_magic_damage_ignores_critical_display_flags() {
         Vec::new(),
         vec![Duration::ZERO],
         None,
+        0.0,
     );
     scene.advance_mobs(1);
 
@@ -1597,6 +2937,8 @@ fn lucky_seven_and_triple_throw_use_luck_and_total_attack() {
         fixed_damage: None,
         accuracy: 100,
         critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
     };
     for id in [4_001_344, 4_121_007, 14_001_004] {
         apply_special_skill_damage_range(&mut attack, id);
@@ -1668,6 +3010,8 @@ fn elemental_damage_uses_v83_mob_resistance_data() {
         fixed_damage: None,
         accuracy: 100,
         critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
     };
     assert_eq!(basic_attack_damage(&mut scene, attack, mob), (150, false));
     attack.element = Some(b'I');
@@ -1700,6 +3044,8 @@ fn damage_roll_preserves_critical_for_local_presentation() {
         fixed_damage: None,
         accuracy: 100,
         critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
     };
     assert_eq!(basic_attack_damage(&mut scene, attack, mob), (100, false));
     attack.critical = 1.0;
@@ -1717,6 +3063,41 @@ fn damage_roll_preserves_critical_for_local_presentation() {
         basic_attack_damage(&mut scene, attack, mob),
         (99_999, false)
     );
+}
+
+#[test]
+fn minimum_critical_damage_bonus_only_raises_the_low_end() {
+    let mut baseline_scene = scene_with_mob();
+    let baseline_mob = baseline_scene.mobs[&1].traits;
+    let mut boosted_scene = scene_with_mob();
+    let boosted_mob = boosted_scene.mobs[&1].traits;
+    let mut baseline = BasicAttackStats {
+        is_skill: false,
+        weapon_type: 145,
+        attack_type: openstory_protocol::AttackType::Ranged,
+        projectile_id: None,
+        attack_class: 0,
+        speed: 6,
+        level: 1,
+        minimum_damage: 100.0,
+        maximum_damage: 200.0,
+        magic_total: 0,
+        total_intelligence: 100,
+        total_luck: 0,
+        total_weapon_attack: 0,
+        magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 1.0,
+        fixed_damage: None,
+        accuracy: 100,
+        critical: 1.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
+    };
+    let baseline_damage = basic_attack_damage(&mut baseline_scene, baseline, baseline_mob).0;
+    baseline.critical_minimum_multiplier += 0.15;
+    let boosted_damage = basic_attack_damage(&mut boosted_scene, baseline, boosted_mob).0;
+    assert!(boosted_damage > baseline_damage);
 }
 
 #[test]
@@ -1744,6 +3125,8 @@ fn physical_skill_percentage_applies_after_monster_defense() {
         fixed_damage: None,
         accuracy: 100,
         critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
     };
     let (damage, _) = basic_attack_damage(&mut scene, attack, mob);
     assert!((176..=180).contains(&damage));
@@ -1771,6 +3154,8 @@ fn mob_damage_and_hit_rate_use_upstream_v83_formulas() {
         fixed_damage: None,
         accuracy: 100,
         critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
     };
     let mut scene = scene_with_mob();
     scene.attack_random_state = 1;
@@ -1794,6 +3179,41 @@ fn mob_damage_and_hit_rate_use_upstream_v83_formulas() {
     scene.attack_random_state = 0x1234_5678;
     attack.accuracy = 10_000;
     assert!(basic_attack_damage(&mut scene, attack, mob).0 > 0);
+}
+
+#[test]
+fn shadow_web_sends_a_positive_hit_for_the_server_status_roll() {
+    let scene = scene_with_mob();
+    let mob = scene.mobs[&1].traits;
+    for skill in [4_111_003, 14_111_001, 4_121_003, 4_221_003, 5_221_009] {
+        assert_eq!(shadow_web_packet_damage(skill, true, mob, 0), 1);
+        assert_eq!(shadow_web_packet_damage(skill, false, mob, 0), 0);
+        assert_eq!(
+            shadow_web_packet_damage(
+                skill,
+                true,
+                MobTraits {
+                    invincible: true,
+                    ..mob
+                },
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            shadow_web_packet_damage(
+                skill,
+                true,
+                MobTraits {
+                    only_normal_attack: true,
+                    ..mob
+                },
+                0
+            ),
+            0
+        );
+    }
+    assert_eq!(shadow_web_packet_damage(0, true, mob, 0), 0);
 }
 
 #[test]
@@ -2339,4 +3759,814 @@ fn toy_trojan_box_loads_linked_reactor_art_and_hit_states() {
     assert!(assets.hits.contains_key(&0));
     assert_eq!(sprites[assets.idle.sprites.start].texture_width, 49);
     assert_eq!(sprites[assets.idle.sprites.start].texture_height, 36);
+}
+
+#[test]
+fn final_attack_skills_match_their_weapon_families() {
+    for (weapon, expected) in [
+        (130, &[1_100_002, 1_200_002, 11_101_002][..]),
+        (140, &[1_100_002, 1_200_002, 11_101_002][..]),
+        (131, &[1_100_003][..]),
+        (141, &[1_100_003][..]),
+        (132, &[1_200_003][..]),
+        (142, &[1_200_003][..]),
+        (143, &[1_300_002][..]),
+        (144, &[1_300_003][..]),
+        (145, &[3_100_001, 13_101_002][..]),
+        (146, &[3_200_001][..]),
+    ] {
+        assert_eq!(final_attack_skill_candidates(weapon), expected);
+        assert!(expected.iter().all(|id| is_final_attack_skill(*id)));
+    }
+    assert!(final_attack_skill_candidates(147).is_empty());
+    assert!(!is_final_attack_skill(1_000_000));
+}
+
+#[test]
+fn warrior_final_attack_only_follows_power_strike_and_slash_blast() {
+    for final_id in [
+        1_100_002, 1_100_003, 1_200_002, 1_200_003, 1_300_002, 1_300_003, 11_101_002,
+    ] {
+        assert!(final_attack_can_follow(final_id, 1_001_004, 1, false));
+        assert!(final_attack_can_follow(final_id, 1_001_005, 6, true));
+        for skill_id in [0, 1_100_004, 1_100_005, 1_111_008, final_id] {
+            assert!(!final_attack_can_follow(final_id, skill_id, 1, false));
+        }
+    }
+}
+
+#[test]
+fn archer_final_attack_only_follows_first_job_skills_and_arrow_bomb_for_bows() {
+    for final_id in [3_100_001, 3_200_001] {
+        for skill_id in [3_001_004, 3_001_005] {
+            assert!(final_attack_can_follow(final_id, skill_id, 1, false));
+        }
+        for skill_id in [0, 3_100_005, 3_111_004, 3_211_004, final_id] {
+            assert!(!final_attack_can_follow(final_id, skill_id, 1, false));
+        }
+    }
+    assert!(final_attack_can_follow(3_100_001, 3_101_005, 6, true));
+    assert!(!final_attack_can_follow(3_200_001, 3_101_005, 6, true));
+}
+
+#[test]
+fn power_knockback_pushes_low_damage_hits_but_not_misses() {
+    let mut scene = scene_with_mob();
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.control_mode = 1;
+    mob.traits.knockback = 100;
+    mob.animations.insert(
+        MobMotion::Hit,
+        vec![MobFrameRuntime {
+            delay: Duration::from_millis(100),
+            head_offset: None,
+            sprites: Vec::new(),
+        }],
+    );
+    for (damage, expected) in [(0, MobMotion::Stand), (1, MobMotion::Hit)] {
+        scene.schedule_mob_attack_impact_with_knockback(
+            1,
+            Arc::new(Vec::new()),
+            false,
+            Some(0.0),
+            Some((
+                openstory_protocol::MobDamage {
+                    object_id: 1,
+                    damage,
+                },
+                false,
+                0.0,
+            )),
+            false,
+            Duration::from_millis(8),
+            true,
+        );
+        scene.advance_mobs(1);
+        assert_eq!(scene.mobs[&1].motion, expected);
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn thrust_increases_movement_and_displayed_speed() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let characters = archive("Character.nx");
+    let items = archive("Item.nx");
+    let skill_archive = archive("Skill.nx");
+    let buffs = CharacterBuffs::default();
+    let forced = ForcedEquipmentStats::default();
+    let mut character = ui_preview::preview_character();
+    character.look.equips.clear();
+    let mut skills = HashMap::new();
+    for (job, skill_id) in [(311, 3_110_000), (321, 3_210_000)] {
+        character.stats.job = job;
+        let movement = |skills: &HashMap<i32, openstory_protocol::SkillEntry>| {
+            player_movement_forces(
+                &character,
+                &characters,
+                &skill_archive,
+                skills,
+                &buffs,
+                &forced,
+                false,
+            )
+        };
+        assert_eq!(movement(&skills).2, 1.0);
+        skills.insert(
+            skill_id,
+            openstory_protocol::SkillEntry {
+                id: skill_id,
+                level: 5,
+                ..Default::default()
+            },
+        );
+        let (walk, _, speed) = movement(&skills);
+        assert!((speed - 1.1).abs() < 1e-9);
+        assert!(walk > movement(&HashMap::new()).0);
+        let detail = status_detail_combat_values(
+            &character,
+            None,
+            &characters,
+            &items,
+            &skill_archive,
+            &skills,
+            &buffs,
+            &forced,
+        );
+        assert_eq!(detail.speed, 110);
+        skills.clear();
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks critical-hit descriptions"]
+fn explorer_critical_skills_use_level_chance_and_damage() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (id, weapon, level, chance, multiplier) in [
+        (3_000_001, 145, 1, 0.12, 1.05),
+        (3_000_001, 145, 20, 0.40, 2.00),
+        (4_100_001, 147, 10, 0.30, 1.40),
+    ] {
+        let skills = HashMap::from([(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level,
+                ..Default::default()
+            },
+        )]);
+        let (actual_chance, actual_multiplier) = physical_critical_stats(&archive, &skills, weapon);
+        assert!((actual_chance - chance).abs() < 1e-9);
+        assert!((actual_multiplier - multiplier).abs() < 1e-9);
+    }
+    let id = 5_110_000;
+    let skills = HashMap::from([(
+        id,
+        openstory_protocol::SkillEntry {
+            id,
+            level: 20,
+            ..Default::default()
+        },
+    )]);
+    assert_eq!(stun_mastery_stats(&archive, &skills, 511), Some((0.6, 1.6)));
+    assert_eq!(stun_mastery_stats(&archive, &skills, 521), None);
+}
+
+#[test]
+fn sharp_eyes_adds_both_critical_rate_and_damage() {
+    let mut chance = 0.4;
+    let mut multiplier = 2.0;
+    apply_sharp_eyes(&mut chance, &mut multiplier, Some((15 << 8) | 140));
+    assert!((chance - 0.55).abs() < 1e-9);
+    assert!((multiplier - 2.4).abs() < 1e-9);
+    apply_sharp_eyes(&mut chance, &mut multiplier, None);
+    assert!((chance - 0.55).abs() < 1e-9);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Shadow Partner attack and skill percentages"]
+fn shadow_partner_uses_authored_percentages_for_each_attack_kind() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let id = SKILL_SHADOW_PARTNER;
+    let mut skills = HashMap::new();
+    for (level, attack, skill) in [(1, 20, 21), (10, 49, 24), (20, 70, 34), (30, 80, 50)] {
+        skills.insert(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            shadow_partner_damage_percent(&archive, &skills, id, false),
+            Some(attack)
+        );
+        assert_eq!(
+            shadow_partner_damage_percent(&archive, &skills, id, true),
+            Some(skill)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Explorer weapon expert bonuses"]
+fn bow_and_crossbow_experts_use_absolute_authored_mastery_and_attack() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (job, weapon, id) in [(312, 145, 3_120_005), (322, 146, 3_220_004)] {
+        let mut skills = HashMap::new();
+        for (level, mastery, attack) in [(1, 0.65, 0), (10, 0.70, 3), (30, 0.90, 10)] {
+            let _level_data = archive
+                .root()
+                .resolve(&format!(
+                    "{:03}.img/skill/{id:07}/level/{level}",
+                    id / 10_000
+                ))
+                .unwrap()
+                .unwrap();
+            skills.insert(
+                id,
+                openstory_protocol::SkillEntry {
+                    id,
+                    level,
+                    ..Default::default()
+                },
+            );
+            let (actual_mastery, actual_attack) =
+                weapon_expert_bonus(&archive, &skills, job, weapon).unwrap();
+            assert!((actual_mastery - mastery).abs() < 0.000_001);
+            assert_eq!(actual_attack, attack);
+            let expected_minimum_critical_bonus = if id == 3_120_005 {
+                level as f64 / 30.0 * 0.15
+            } else {
+                0.0
+            };
+            assert!(
+                (bow_expert_minimum_critical_bonus(&archive, &skills, job)
+                    - expected_minimum_critical_bonus)
+                    .abs()
+                    < 0.000_001
+            );
+        }
+        assert!(
+            weapon_expert_bonus(
+                &archive,
+                &skills,
+                job,
+                if weapon == 145 { 146 } else { 145 }
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks the summoned Beholder mastery bonus"]
+fn beholder_adds_its_authored_mastery_only_while_summoned() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let id = 1_321_007;
+    let now = Instant::now();
+    for (level, expected_bonus) in [(1, 0.05), (10, 0.20)] {
+        let mut buffs = CharacterBuffs::default();
+        let skills = HashMap::from([(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(
+            beholder_mastery_bonus(&archive, &skills, 132, &buffs, now),
+            0.0,
+            "Beholder's bonus is inactive before its summon buff"
+        );
+        buffs.apply(
+            character_buff_key(
+                openstory_protocol::BuffMaskGroup::Second,
+                0x0020_0000_0000_0000,
+            ),
+            1,
+            id,
+            60_000,
+            now,
+        );
+        assert!(
+            (beholder_mastery_bonus(&archive, &skills, 132, &buffs, now) - expected_bonus).abs()
+                < 0.000_001
+        );
+        assert!(
+            (add_mastery_bonus(0.60, expected_bonus) - (0.60 + expected_bonus)).abs() < 0.000_001,
+            "Beholder mastery adds to weapon mastery"
+        );
+        assert_eq!(
+            beholder_mastery_bonus(&archive, &skills, 131, &buffs, now),
+            0.0,
+            "the mastery bonus is Dark Knight only"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Explorer accuracy and avoidability passives"]
+fn explorer_accuracy_and_avoidability_passives_use_their_level_data() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (id, job, expected) in [
+        (3_000_000, 312, (10, 0)),
+        (4_000_000, 412, (10, 10)),
+        (5_000_000, 522, (10, 10)),
+    ] {
+        let skills = HashMap::from([(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level: 10,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(
+            explorer_passive_accuracy_and_avoidability(&archive, &skills, job),
+            expected
+        );
+        assert_eq!(
+            explorer_passive_accuracy_and_avoidability(&archive, &skills, 112),
+            (0, 0)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks mage amplification"]
+fn mage_element_amplification_changes_mp_cost_and_magic_damage() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (job, id) in [(211, 2_110_001), (221, 2_210_001)] {
+        let skills = HashMap::from([(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level: 10,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(elemental_amplification(&archive, &skills, job), (150, 119));
+        assert_eq!(elemental_amplification(&archive, &skills, 231), (100, 100));
+        let mut skill = preview_skill_entry();
+        skill.mp_cost = 11;
+        assert_eq!(
+            effective_skill_mp_cost(&skill, 150, &CharacterBuffs::default()),
+            16
+        );
+    }
+}
+
+#[test]
+fn energy_charge_updates_replace_old_gauge_and_reset() {
+    let now = Instant::now();
+    let mut buffs = CharacterBuffs::default();
+    update_energy_charge(&mut buffs, 102, now);
+    assert!(!energy_charge_active(&buffs, now));
+    update_energy_charge(&mut buffs, 10_000, now);
+    assert!(energy_charge_active(&buffs, now));
+    assert_eq!(buffs.len(), 1);
+    update_energy_charge(&mut buffs, 0, now);
+    assert!(!energy_charge_active(&buffs, now));
+    assert!(buffs.is_empty());
+    for id in [5_111_002, 5_111_004, 5_121_002] {
+        assert!(requires_full_energy(id));
+    }
+    assert!(!requires_full_energy(5_111_001));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Energy Charge level data"]
+fn full_energy_charge_applies_its_attack_accuracy_and_avoidability() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let skills = HashMap::from([(
+        SKILL_ENERGY_CHARGE,
+        openstory_protocol::SkillEntry {
+            id: SKILL_ENERGY_CHARGE,
+            level: 20,
+            ..Default::default()
+        },
+    )]);
+    let mut buffs = CharacterBuffs::default();
+    let now = Instant::now();
+    update_energy_charge(&mut buffs, 9_999, now);
+    assert_eq!(
+        energy_charge_bonuses(&archive, &skills, 511, &buffs, now),
+        (0, 0, 0)
+    );
+    update_energy_charge(&mut buffs, 10_000, now);
+    assert_eq!(
+        energy_charge_bonuses(&archive, &skills, 511, &buffs, now),
+        (15, 10, 10)
+    );
+    assert_eq!(
+        energy_charge_bonuses(&archive, &skills, 521, &buffs, now),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/explorer-actions.png"]
+fn explorer_custom_actions_use_authored_body_frames() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let character_archive = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let cases = [
+        (1_121_006, "rush2", 1_402_000),
+        (4_211_002, "assaulter", 1_332_000),
+        (4_201_005, "savage", 1_332_000),
+        (4_221_001, "assassination", 1_332_000),
+        (1_101_007, "alert2", 1_402_000),
+        (4_121_008, "ninjastorm", 1_472_000),
+        (4_121_004, "alert3", 1_472_000),
+    ];
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, (skill, action, weapon)) in cases.into_iter().enumerate() {
+        let mut look = fixture_look();
+        look.equips.retain(|(slot, _)| *slot != -11);
+        look.weapon_id = weapon;
+        look.equips.push((-11, weapon));
+        let mut sprites = Vec::new();
+        let frames = append_character_animations(
+            &mut sprites,
+            &character_archive,
+            &look,
+            128.0,
+            160.0,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        let visual = character_skill_visual_stance(&skills, &look, skill, 1).unwrap();
+        assert_eq!(
+            Some(visual),
+            explorer_action_visual_stance(action).or_else(|| magic_action_visual_stance(action))
+        );
+        let selected = frames
+            .iter()
+            .filter(|frame| frame.motion == AvatarMotion::Attack(visual))
+            .collect::<Vec<_>>();
+        assert!(selected.len() >= 2, "missing authored frames for {action}");
+        for (column, frame) in selected.iter().take(5).enumerate() {
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 120.0;
+                rect.y += row as f32 * 85.0;
+                let copy = DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                };
+                composite_sprite(&mut canvas, 1024, 768, &copy);
+            }
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/explorer-actions.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/archer-area-hits.png"]
+fn preview_archer_area_hit_animations() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, id) in [3_111_004, 3_211_004, 3_111_003, 3_211_003]
+        .into_iter()
+        .enumerate()
+    {
+        let mut sprites = Vec::new();
+        let effects = append_skill_hit_effects(
+            &mut sprites,
+            &archive,
+            id,
+            1,
+            100,
+            true,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        assert!(!effects.is_empty(), "missing hit effect {id}");
+        for (column, frame) in effects[0].frames.iter().take(4).enumerate() {
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 230.0 - 350.0;
+                rect.y += row as f32 * 175.0 - 300.0;
+                let copy = DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                };
+                composite_sprite(&mut canvas, 1024, 768, &copy);
+            }
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/archer-area-hits.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+fn heal_targets_only_undead_even_when_living_monsters_are_closer() {
+    let mut scene = scene_with_mob();
+    scene.mobs.clear();
+    for id in 1..=20 {
+        let mut mob = scene_with_mob().mobs.remove(&1).unwrap();
+        mob.x = f64::from(id * 3);
+        mob.body.x = mob.x;
+        mob.traits.undead = id == 20;
+        scene.mobs.insert(id, mob);
+    }
+    let targets = scene.nearest_undead_heal_targets(6, [-250, 250, -150, 100]);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].0, 20);
+    scene.mobs.get_mut(&20).unwrap().dying = true;
+    assert!(
+        scene
+            .nearest_undead_heal_targets(6, [-250, 250, -150, 100])
+            .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Heal damage cap"]
+fn heal_undead_damage_uses_the_server_cap_and_skill_level() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let first = archive
+        .root()
+        .resolve("230.img/skill/2301002/level/1")
+        .unwrap()
+        .unwrap();
+    let last = archive
+        .root()
+        .resolve("230.img/skill/2301002/level/30")
+        .unwrap()
+        .unwrap();
+    let first_hp = integer_property(&first, "hp").unwrap();
+    let last_hp = integer_property(&last, "hp").unwrap();
+    assert!(first_hp > 0 && last_hp > first_hp);
+    let base = ((200.0_f64 * 4.8 + 30.0 * 4.0) * 300.0 / 1000.0).round() as i32;
+    assert_eq!(
+        heal_undead_max_damage(200, 30, 300, first_hp),
+        base * first_hp as i32 / 100
+    );
+    assert!(
+        heal_undead_max_damage(200, 30, 300, last_hp)
+            > heal_undead_max_damage(200, 30, 300, first_hp)
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/heal-undead-hit.png"]
+fn heal_undead_uses_authored_hit_animation() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut sprites = Vec::new();
+    let effects = append_skill_hit_effects(
+        &mut sprites,
+        &archive,
+        SKILL_HEAL,
+        1,
+        30,
+        false,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert!(!effects.is_empty());
+    let frames = effects
+        .iter()
+        .flat_map(|effect| &effect.frames)
+        .filter(|frame| !frame.sprites.is_empty())
+        .collect::<Vec<_>>();
+    let frame = frames[frames.len() / 2];
+    let selected = sprites
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, sprite)| frame.sprites.contains(&index).then_some(sprite))
+        .collect::<Vec<_>>();
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/heal-undead-hit.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &compose_scene(&selected, 1024, 768)).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks unarmed Heal stats"]
+fn unarmed_heal_uses_equipment_and_buffed_stats() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut character = ui_preview::preview_character();
+    character.look.equips.clear();
+    character.look.weapon_id = 0;
+    character.stats.intelligence = 100;
+    character.stats.luck = 30;
+    let mut equip = openstory_protocol::EquipInventoryData::default();
+    equip.stats[2] = 10;
+    equip.stats[3] = 5;
+    equip.stats[7] = 20;
+    let mut inventory = openstory_protocol::InventorySnapshot::default();
+    inventory.items.push(openstory_protocol::InventoryItem {
+        inventory_type: openstory_protocol::InventoryType::Equipped,
+        slot: 1,
+        equip: Some(equip),
+        ..Default::default()
+    });
+    let now = Instant::now();
+    let mut buffs = CharacterBuffs::default();
+    buffs.apply(
+        character_buff_key(openstory_protocol::BuffMaskGroup::Second, 0x8),
+        10,
+        2_321_000,
+        10000,
+        now,
+    );
+    buffs.apply(
+        character_buff_key(
+            openstory_protocol::BuffMaskGroup::Second,
+            0x0000_0004_0000_0000,
+        ),
+        5,
+        2_101_001,
+        10000,
+        now,
+    );
+    let attack = unarmed_heal_attack_stats(
+        &character,
+        Some(&inventory),
+        &characters,
+        &skills,
+        &HashMap::new(),
+        &buffs,
+        &ForcedEquipmentStats::default(),
+    );
+    assert_eq!(
+        (
+            attack.total_intelligence,
+            attack.total_luck,
+            attack.magic_total
+        ),
+        (121, 38, 135)
+    );
+    assert!(
+        heal_undead_max_damage(
+            attack.total_intelligence,
+            attack.total_luck,
+            attack.magic_total,
+            100
+        ) > 0
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks undead mob metadata"]
+fn undead_mob_trait_is_loaded_from_nx() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Mob.nx")).unwrap();
+    let id = archive
+        .root()
+        .children()
+        .unwrap()
+        .into_iter()
+        .find_map(|mob| {
+            let name = mob.name().ok()?;
+            let id = name.strip_suffix(".img")?.parse::<i32>().ok()?;
+            let info = mob.child("info").ok()??;
+            (integer_property(&info, "undead").unwrap_or(0) != 0).then_some(id)
+        })
+        .expect("local NX archive contains undead monsters");
+    let (_, _, _, traits, _) =
+        append_mob_animations(&mut Vec::new(), &archive, id, &mut MapArtCache::default()).unwrap();
+    assert!(traits.undead, "undead flag lost for mob {id}");
+}
+
+#[test]
+fn combo_orb_animation_tracks_count_and_loops() {
+    let art = (0..6)
+        .map(|index| ProjectileFrameRuntime {
+            delay: Duration::from_millis(300),
+            sprites: vec![(
+                index,
+                SpriteRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 42.0,
+                    height: 42.0,
+                    blend_mode: BlendMode::Alpha,
+                },
+            )],
+        })
+        .collect::<Vec<_>>();
+    assert!(combo_orb_frames(&art, 0).is_empty());
+    for count in [1, 5, 10] {
+        let frames = combo_orb_frames(&art, count);
+        assert_eq!(frames.len(), 24);
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.sprites.len() == count as usize)
+        );
+        assert_ne!(frames[0].sprites[0].1.x, frames[6].sprites[0].1.x);
+    }
+    assert_eq!(combo_orb_frames(&art, 100)[0].sprites.len(), 10);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/combo-orbs.png"]
+fn preview_crusader_combo_orbs() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skill = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let character = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let mut orb_sprites = Vec::new();
+    let path = "111.img/skill/1111002/state";
+    let node = skill.root().resolve(path).unwrap().unwrap();
+    let assets =
+        append_summon_frames_from_node(&mut orb_sprites, &node, path, &mut MapArtCache::default())
+            .unwrap();
+    let draws = orb_sprites
+        .iter()
+        .enumerate()
+        .map(|(i, sprite)| (i, sprite.rect))
+        .collect::<Vec<_>>();
+    let art = projectile_frames_runtime(assets, &draws);
+    let mut avatar = Vec::new();
+    let avatars = append_character_animations(
+        &mut avatar,
+        &character,
+        &fixture_look(),
+        512.0,
+        GAMEPLAY_CAMERA_CENTER_Y,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let standing = avatars
+        .iter()
+        .find(|frame| frame.motion == AvatarMotion::Stand)
+        .unwrap();
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (column, count) in [1, 3, 5, 10].into_iter().enumerate() {
+        for (row, phase) in [0, 6, 12].into_iter().enumerate() {
+            let offset_x = column as f32 * 240.0 - 360.0;
+            let offset_y = row as f32 * 180.0 - 350.0;
+            for sprite in &avatar[standing.sprites.clone()] {
+                let mut copy = DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect: sprite.rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                };
+                copy.rect.x += offset_x;
+                copy.rect.y += offset_y;
+                composite_sprite(&mut canvas, 1024, 768, &copy);
+            }
+            for (index, rect) in &combo_orb_frames(&art, count)[phase].sprites {
+                let sprite = &orb_sprites[*index];
+                let mut copy = DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect: *rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                };
+                copy.rect.x += offset_x;
+                copy.rect.y += offset_y;
+                composite_sprite(&mut canvas, 1024, 768, &copy);
+            }
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/combo-orbs.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
 }

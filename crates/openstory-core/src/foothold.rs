@@ -513,8 +513,11 @@ impl FootholdTree {
         &self,
         start: (f64, f64),
         end: (f64, f64),
+        layer: u8,
     ) -> Option<f64> {
-        self.first_wall_crossing(start, end, |wall| !self.is_hanging_platform_edge(wall))
+        self.first_wall_crossing(start, end, |wall| {
+            wall.layer == layer && !self.is_hanging_platform_edge(wall)
+        })
     }
 
     /// Check the body span at the point where the path meets an eligible wall.

@@ -245,6 +245,9 @@ impl ClientApp {
         &mut self,
         update: openstory_protocol::ForeignCharacterBuffUpdate,
     ) {
+        if let Some(combo) = update.combo {
+            self.show_combo_orbs(Some(update.character_id), i32::from(combo));
+        }
         let mount = update.mount_item_id.map(|item_id| {
             self.load_remote_mount(item_id).unwrap_or_else(|error| {
                 eprintln!("OpenStoryRS: could not load remote mount {item_id}: {error}");
@@ -272,6 +275,9 @@ impl ClientApp {
         &mut self,
         update: openstory_protocol::ForeignCharacterBuffCancel,
     ) {
+        if update.second_mask & BUFFSTAT_COMBO != 0 {
+            self.show_combo_orbs(Some(update.character_id), 0);
+        }
         if let Some(scene) = self.map_scene.as_mut() {
             scene.character_effects.retain(|effect| {
                 if effect.character_id != Some(update.character_id) {
@@ -2962,6 +2968,8 @@ impl ClientApp {
     }
 
     pub(super) fn spawn_summon(&mut self, spawn: openstory_protocol::MapSummonSpawn) {
+        let attack_spec =
+            summon_attack_spec(&self.skill_archive, spawn.skill_id, spawn.skill_level);
         if let Some(summon) = self
             .map_scene
             .as_mut()
@@ -2984,6 +2992,7 @@ impl ClientApp {
                 PhysicsMode::Fixated
             };
             summon.attacks = spawn.attacks;
+            summon.attack_spec = attack_spec;
             return;
         }
         let frames = match self.load_summon_frames(spawn.skill_id) {
@@ -3003,6 +3012,22 @@ impl ClientApp {
             );
             return;
         }
+        let attack_frames = self
+            .load_summon_attack_frames(spawn.skill_id)
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "OpenStory: could not load summon attack art for {}: {error}",
+                    spawn.skill_id
+                );
+                Vec::new()
+            });
+        let attack_hit_effects = Arc::new(
+            self.load_skill_hit_effects(spawn.skill_id, spawn.skill_level.max(1) as u8, 1, false)
+                .unwrap_or_default(),
+        );
+        let attack_projectile = self
+            .load_summon_projectile_frames(spawn.skill_id)
+            .unwrap_or_default();
         let mut body = PhysicsBody::new(f64::from(spawn.x), f64::from(spawn.y));
         body.mode = if matches!(spawn.movement_type, 1 | 3) {
             PhysicsMode::Normal
@@ -3022,6 +3047,15 @@ impl ClientApp {
                     stance: spawn.stance,
                     movement_type: spawn.movement_type,
                     attacks: spawn.attacks,
+                    puppet_hit_cooldown: Duration::ZERO,
+                    attack_frames,
+                    attack_hit_effects,
+                    attack_projectile,
+                    attack_spec,
+                    attack_cooldown: Duration::ZERO,
+                    movement_ticks: 0,
+                    last_sent_movement: None,
+                    attack_playing: false,
                     frames,
                     frame_index: 0,
                     elapsed: Duration::ZERO,
@@ -3197,6 +3231,8 @@ impl ClientApp {
                 owner_was_climbing: false,
                 follow_stuck_ticks: 0,
                 best_follow_distance: f64::INFINITY,
+                loot_target_id: None,
+                failed_loot_drops: HashSet::new(),
                 loot_progress_target: None,
                 best_loot_distance: f64::INFINITY,
                 loot_stuck_ticks: 0,
@@ -4091,7 +4127,12 @@ impl ClientApp {
                 .iter()
                 .any(|frame| frame.motion == AvatarMotion::Attack(*value))
         });
-        if let Some(stance) = visual.or(stance) {
+        if let Some(stance) = visual.or(stance).filter(|_| {
+            !matches!(
+                avatar_motion_for_stance(player.stance),
+                AvatarMotion::Ladder | AvatarMotion::Rope
+            )
+        }) {
             let speed = if speed != 0 { speed } else { current_speed };
             let default_rate = projectile_speed_scale(speed);
             player.attack_animation_rate = if skill_id == SKILL_HEAL {
@@ -4183,6 +4224,80 @@ impl ClientApp {
         }
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
+        }
+    }
+}
+
+impl ClientApp {
+    pub(super) fn show_combo_orbs(&mut self, character_id: Option<i32>, count: i32) {
+        if let Some(scene) = self.map_scene.as_mut() {
+            scene.cancel_charged_skill_effect(character_id, SKILL_CRUSADER_COMBO);
+        }
+        if count <= 0 || self.map_scene.is_none() {
+            return;
+        }
+        let advanced = character_id.is_none()
+            && self
+                .skills
+                .get(&1_120_003)
+                .is_some_and(|skill| skill.level > 0);
+        let key = (126, i8::from(advanced));
+        let art = if let Some(cached) = self.character_effect_cache.get(&key) {
+            cached
+                .first()
+                .map(|animation| animation.frames.clone())
+                .unwrap_or_default()
+        } else {
+            let skill_id = if advanced {
+                1_120_003
+            } else {
+                SKILL_CRUSADER_COMBO
+            };
+            let path = format!("{:03}.img/skill/{skill_id:07}/state", skill_id / 10_000);
+            let loaded = (|| -> Result<Vec<ProjectileFrameRuntime>, String> {
+                let node = self
+                    .skill_archive
+                    .root()
+                    .resolve(&path)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("missing combo orb art: {path}"))?;
+                let mut sprites = Vec::new();
+                let assets = append_summon_frames_from_node(
+                    &mut sprites,
+                    &node,
+                    &path,
+                    &mut self.remote_art_cache,
+                )?;
+                let draws = self.upload_dynamic_sprites(sprites)?;
+                Ok(projectile_frames_runtime(assets, &draws))
+            })();
+            let art = match loaded {
+                Ok(art) => art,
+                Err(error) => {
+                    eprintln!("OpenStoryRS: could not load combo orbs: {error}");
+                    return;
+                }
+            };
+            self.character_effect_cache.insert(
+                key,
+                vec![CharacterSkillEffectAnimation {
+                    z: 0,
+                    flip_with_facing: false,
+                    frames: art.clone(),
+                }],
+            );
+            art
+        };
+        let frames = combo_orb_frames(&art, count);
+        if let Some(scene) = self.map_scene.as_mut() {
+            scene.show_charged_skill_effect(character_id, SKILL_CRUSADER_COMBO, frames);
+            if let Some(effect) = scene.character_effects.last_mut()
+                && effect.character_id == character_id
+                && effect.held_skill_id == Some(SKILL_CRUSADER_COMBO)
+            {
+                effect.held_expiry = None;
+                effect.flip_with_facing = false;
+            }
         }
     }
 }

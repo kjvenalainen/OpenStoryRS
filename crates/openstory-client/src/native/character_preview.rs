@@ -4,7 +4,7 @@ const PIRATE_ACTIONS: &[&str] = &[
     "edrain", "shockwave", "dragonstrike", "fist", "eorb", "demolition",
     "snatch", "doublefire", "backstep", "octopus", "fireburner", "coolingeffect",
     "homing", "airstrike", "cannon", "torpedo", "wave", "alert2", "alert3",
-    "alert4", "alert5", "fake", "recovery", "timeleap", "triplefire",
+    "alert4", "alert5", "fake", "recovery", "timeleap", "triplefire", "rapidfire",
 ];
 
 fn pirate_action_visual_stance(action: &str) -> Option<u8> {
@@ -33,6 +33,7 @@ const MAGIC_ACTIONS: &[&str] = &[
     "magic5",
     "flamegear",
     "firestrike",
+    "alert5",
 ];
 
 fn magic_action_visual_stance(action: &str) -> Option<u8> {
@@ -41,6 +42,40 @@ fn magic_action_visual_stance(action: &str) -> Option<u8> {
         .position(|name| *name == action)
         .and_then(|index| u8::try_from(index).ok())
         .map(|index| 100 + index)
+}
+
+// Explorer actions that are authored as body sequences rather than ordinary
+// weapon stances. These IDs are visual-only and never enter attack packets.
+const EXPLORER_ACTIONS: &[&str] = &[
+    "assassination",
+    "assaulter",
+    "avenger",
+    "savage",
+    "ninjastorm",
+    "showdown",
+    "rush",
+    "rush2",
+    "brandish1",
+    "brandish2",
+    "blast",
+    "sanctuary",
+    "smokeshell",
+    "darksight",
+    "prone2",
+    "holyshield",
+    "resurrection",
+    "bamboo",
+    "pyramid",
+    "float",
+    "alert",
+];
+
+fn explorer_action_visual_stance(action: &str) -> Option<u8> {
+    EXPLORER_ACTIONS
+        .iter()
+        .position(|name| *name == action)
+        .and_then(|index| u8::try_from(index).ok())
+        .map(|index| 128 + index)
 }
 
 fn transform_action_sprites(
@@ -161,8 +196,14 @@ fn append_character_animations(
     {
         let pirate = character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149));
         let actions = if pirate { PIRATE_ACTIONS } else { MAGIC_ACTIONS };
-        for &action in actions {
-            let Some(visual_stance) = (if pirate { pirate_action_visual_stance(action) } else { magic_action_visual_stance(action) }) else {
+        for &action in actions.iter().chain(EXPLORER_ACTIONS.iter()) {
+            let Some(visual_stance) = explorer_action_visual_stance(action).or_else(|| {
+                if pirate {
+                    pirate_action_visual_stance(action)
+                } else {
+                    magic_action_visual_stance(action)
+                }
+            }) else {
                 continue;
             };
             let path = format!("000020{:02}.img/{action}", look.skin);

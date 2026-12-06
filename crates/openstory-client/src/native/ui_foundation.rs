@@ -8,6 +8,9 @@ pub(super) const LOGICAL_WIDTH: f32 = 1024.0;
 pub(super) const LOGICAL_HEIGHT: f32 = 768.0;
 pub(super) const SKILL_MACRO_BUTTON: UiRect = UiRect::new(122.0, 265.0, 48.0, 18.0);
 pub(super) const SKILL_CLOSE_BUTTON: UiRect = super::ui_dialog::inventory_close(175.0);
+pub(super) const SKILL_BOOK_SCROLLBAR: UiRect = UiRect::new(152.0, 99.0, 15.0, 155.0);
+const SCROLLBAR_END_CAP: f32 = 13.0;
+const SCROLLBAR_THUMB_HEIGHT: f32 = 25.0;
 pub(super) const REVIVE_BUTTON: UiRect = UiRect::new(482.0, 425.0, 66.0, 27.0);
 
 pub(super) const STATUS_CLOSE_BUTTON: UiRect =
@@ -219,6 +222,30 @@ pub(super) fn scroll_fraction(offset: usize, total: usize, visible: usize) -> f3
     } else {
         offset.min(maximum) as f32 / maximum as f32
     }
+}
+
+pub(super) fn scrollbar_thumb_top(track_height: f32, fraction: f32) -> f32 {
+    SCROLLBAR_END_CAP
+        + ((track_height - 2.0 * SCROLLBAR_END_CAP - SCROLLBAR_THUMB_HEIGHT).max(0.0)
+            * fraction.clamp(0.0, 1.0))
+}
+
+pub(super) fn scrollbar_offset_from_position(
+    pointer_y: f32,
+    track_y: f32,
+    grab_offset: f32,
+    track_height: f32,
+    total: usize,
+    visible: usize,
+) -> usize {
+    let maximum = total.saturating_sub(visible);
+    let travel = (track_height - 2.0 * SCROLLBAR_END_CAP - SCROLLBAR_THUMB_HEIGHT).max(0.0);
+    if maximum == 0 || travel == 0.0 {
+        return 0;
+    }
+    let thumb_top =
+        (pointer_y - track_y - grab_offset).clamp(SCROLLBAR_END_CAP, SCROLLBAR_END_CAP + travel);
+    (((thumb_top - SCROLLBAR_END_CAP) / travel) * maximum as f32).round() as usize
 }
 
 pub(super) fn snap(value: f32) -> f32 {
@@ -616,6 +643,29 @@ mod tests {
         assert_eq!(scroll_fraction(3, 12, 6), 0.5);
         assert_eq!(scroll_fraction(usize::MAX, 12, 6), 1.0);
     }
+
+    #[test]
+    fn scrollbar_drag_maps_track_endpoints_to_scroll_endpoints() {
+        let top = 99.0 + scrollbar_thumb_top(155.0, 0.0) + 12.5;
+        let middle = 99.0 + scrollbar_thumb_top(155.0, 0.5) + 12.5;
+        let bottom = 99.0 + scrollbar_thumb_top(155.0, 1.0) + 12.5;
+        assert_eq!(
+            scrollbar_offset_from_position(top, 99.0, 12.5, 155.0, 104, 4),
+            0
+        );
+        assert_eq!(
+            scrollbar_offset_from_position(middle, 99.0, 12.5, 155.0, 104, 4),
+            50
+        );
+        assert_eq!(
+            scrollbar_offset_from_position(bottom, 99.0, 12.5, 155.0, 104, 4),
+            100
+        );
+        assert_eq!(
+            scrollbar_offset_from_position(bottom, 99.0, 12.5, 155.0, 4, 4),
+            0
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -649,7 +699,7 @@ pub(super) fn draw_scrollbar(
         ("next0", track_height - 13),
         (
             "thumb0",
-            13 + ((track_height - 51) as f32 * fraction.clamp(0.0, 1.0)).round() as usize,
+            scrollbar_thumb_top(track_height as f32, fraction).round() as usize,
         ),
     ] {
         let _ = super::composite_nx_ui_bitmap(

@@ -191,10 +191,12 @@ smoothed server positions. NPC spawn, controller, and removal packets draw art f
 `Npc.nx`, including linked NPC definitions and animated stand, move, and say states
 selected by server `NPC_ACTION` packets. Mob spawn,
 controller, movement, and kill packets update map entities using `Mob.nx` stance art.
-Summon spawn, movement, stance, and removal packets load and animate stand/fly frames
-from `Skill.nx`, falling back to skill effect frames when needed; summons are ordered
-with map actors by depth. Non-stationary summons use shared foothold physics between
-server movement updates. Remote `SKILL_EFFECT` and skill-type `SHOW_FOREIGN_EFFECT` packets
+Summon spawn, movement, stance, and removal packets load stand/fly frames from
+`Skill.nx`, falling back to skill effect frames when needed; summons are ordered with map
+actors by depth. Owned following summons move with the player and report their position to
+the server. Attacking summons use their NX attack animation, range, target count, and hit
+timing, and report their damage to the server; remote summon attacks animate and display
+their reported damage. The interval between attacks and following movement are approximations. Remote `SKILL_EFFECT` and skill-type `SHOW_FOREIGN_EFFECT` packets
 play NX-authored skill-use effects, update remote facing and attack stance, and use the
 legacy teleport effect for supported teleport skills. `SHOW_FOREIGN_EFFECT` level-up and
 monster-card events play their matching `Effect.nx/BasicEff.img` animations over the local
@@ -367,7 +369,9 @@ stance, matching the legacy client; ranged attacks use the standard projectile r
 Bow, crossbow, claw, and gun attacks select a compatible projectile stack, add any NX
 attack bonus it provides, use the v83 ranged packet and range, and animate the projectile.
 Remote ranged attacks also animate their server-reported projectile; the server owns ammo
-consumption. Incoming attack broadcasts animate remote characters with weapon-specific NX
+consumption. Fighter, Page, Spearman, Hunter, and Crossbowman Final Attack
+can follow a damaging non-area skill when the matching weapon is equipped, using the learned NX chance
+and damage. Dawn Warrior and Wind Archer Final Attack also require their active buff. Incoming attack broadcasts animate remote characters with weapon-specific NX
 stances and show normal, critical, or miss feedback above mobs. `DAMAGE_PLAYER` packets
 show bounded damage/miss indicators and server-directed recoil above remote characters;
 `LEFT_KNOCK_BACK` applies the v83 leftward movement impulse to the local player.
@@ -427,15 +431,22 @@ used, and attack skills use their NX damage type, scaling, hit count, and target
 attack request path. Using a keybound timed buff toggles automatic recasting, including
 weapon charges, Magic Guard, Soul Arrow, and other class buffs. Using it again disables
 recasting while the current buff lasts until it expires or is canceled; holding the key does
-not repeatedly toggle it. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
+not repeatedly toggle it. Cleric Heal sends its healing cast and a separate magic attack
+against nearby undead, using the authored hit effect; its damage is bounded by Cosmic's
+Heal formula. Skill use checks the legacy job, weapon, HP, MP, and ammunition costs
 before sending a request; v83 `ADD_COOLDOWN` updates block casts until the server-provided
 cooldown expires. Inventory consumption remains server-authoritative. Attack target
 selection uses the skill level's NX hit rectangle and
 horizontal range multiplier for both mobs and reactors. Skill hit animations follow the NX
 character-level, skill-level, and weapon-hand variants and attach to each mob in the attack
 broadcast. Local casts also play the selected NX use effect and skill action, including
-level and weapon-hand variants. Projectile skills load their root or per-level `ball` frames
-from `Skill.nx` for local and remote attacks, and fly toward each reported target; ordinary
+level and weapon-hand variants. Explorer-specific body actions such as Rush, Assaulter,
+Savage Blow, and Assassinate use their authored sequences. Ninja Ambush uses the
+server's area-status cast, and Ninja Storm uses a close-range attack without throwing a
+basic star. Arrow Rain and Arrow Eruption use their own hit effects without an extra basic
+weapon projectile. Projectile skills load
+their root or per-level `ball` frames from `Skill.nx` for local and remote attacks, and fly
+toward each reported target; ordinary
 ranged attacks continue to use the equipped ammo art. Learned Eye of Amazon and Keen Eyes
 extend matching bow, crossbow, and claw attack ranges from their NX level values. Close skills
 that use the regular weapon action and lack a custom hit rectangle use the equipped weapon's
@@ -448,7 +459,8 @@ weapon sound when they use the regular weapon action. Teleport uses its learned 
 stops at foothold walls; airborne horizontal teleports aim over a reachable side platform and
 continue the character's jump or fall. Mage attack ranges are centered around the character's
 torso, and Thunder Bolt targets twice its NX horizontal range and 1.5 times its vertical range.
-Flash Jump applies its aerial movement locally.
+Flash Jump plays a movement effect and carries its momentum onto the ground, where traction
+gradually slows the character. It can be used once in the air and resets upon landing.
 Using a skill or mastery book now parses the v83 result and shows a success or failure
 message; learned skill levels still come from the server's skill update.
 Press J to open the available/active/completed quest log; its state
@@ -463,8 +475,18 @@ A quest with non-scripted selectable rewards offers an item chooser during its N
 turn-in, and the selected reward is sent to the server. Quests marked with `startscript` or `endscript` use the corresponding
 scripted v83 action and the existing server-driven NPC dialogue. Use the mouse wheel to scroll
 longer dialogue or lists of choices. A quest must be explicitly confirmed before forfeiting it.
-Server quest-clear packets play the completion sound and NX light-pillar effect. Learned weapon mastery, Angel's Blessing, and Berserk contribute
-their NX values to local attacks. `GIVE_BUFF` and `CANCEL_BUFF` use bounded v83 mask
+Server quest-clear packets play the completion sound and NX light-pillar effect. Learned
+weapon mastery, Bow Expert, Marksman Boost, Angel's Blessing, and Berserk contribute their
+NX values to local attacks. Explorer accuracy and avoidability passives, critical skills,
+Sharp Eyes, Stun Mastery, and mage Element Amplification also use their level or buff values.
+Guardian and Shadow Shifter can block incoming hits, while Achilles damage reduction is
+applied by the server and predicted for local feedback.
+Energy Charge tracks the server's gauge, applies its full-charge stat bonuses, and gates
+Energy Blast, Energy Drain, and Energy Orb until the gauge is full. The Thief Taunt skills
+send the targeted status attack expected by the server. Monster Magnet includes a
+bounded target list in its skill request and pulls successful targets once the server
+assigns monster control. Its search area and pull speed are approximate.
+`GIVE_BUFF` and `CANCEL_BUFF` use bounded v83 mask
 decoding, retain timed statuses, and apply Maple Warrior, Weapon Attack, Accuracy, and
 Hyper Body HP/MP effects to local combat and HUD values. Booster combines with equipped
 weapon speed for local attacks and remote attack animations. Player ailments now show in the

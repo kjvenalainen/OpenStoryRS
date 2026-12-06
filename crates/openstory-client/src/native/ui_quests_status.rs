@@ -2438,17 +2438,39 @@ fn render_status_detail_panel(
     };
     let weapon_defense = forced_stats
         .weapon_defense
-        .map_or_else(|| equipment_stat(8), i32::from);
+        .map_or_else(
+            || {
+                (equipment_stat(8)
+                    + i32::from(character_buff_value(
+                        active_buffs,
+                        openstory_protocol::BuffMaskGroup::Second,
+                        0x0000_0002_0000_0000,
+                    )))
+                .clamp(0, 999)
+            },
+            i32::from,
+        );
     let magic_defense = forced_stats
         .magic_defense
-        .map_or_else(|| equipment_stat(9), i32::from);
-    let avoidability = forced_stats.avoidability.map_or_else(
-        || {
-            equipment_stat(11)
-                .saturating_add(i32::from(character.stats.luck) / 2)
-                .saturating_add(i32::from(character.stats.dexterity) / 4)
-        },
-        i32::from,
+        .map_or_else(
+            || {
+                (equipment_stat(9)
+                    + i32::from(character_buff_value(
+                        active_buffs,
+                        openstory_protocol::BuffMaskGroup::Second,
+                        0x0000_0008_0000_0000,
+                    )))
+                .clamp(0, 999)
+            },
+            i32::from,
+        );
+    let avoidability = player_avoidability(
+        character,
+        inventory,
+        skill_archive,
+        skills,
+        active_buffs,
+        forced_stats,
     );
     let hands = equipment_stat(12);
     let rows = [

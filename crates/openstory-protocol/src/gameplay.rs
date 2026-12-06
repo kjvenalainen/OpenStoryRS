@@ -784,6 +784,16 @@ pub struct PlayerAttackPacket {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MesoExplosionTarget {
+    pub object_id: i32,
+    pub current_x: i16,
+    pub current_y: i16,
+    pub next_x: i16,
+    pub next_y: i16,
+    pub damage_lines: Vec<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteCharacterSpawn {
     pub id: i32,
     pub name: String,
@@ -798,6 +808,7 @@ pub struct RemoteCharacterSpawn {
     pub stance: u8,
     /// Mount item ID sent in the v83 foreign-character spawn body, or zero when unmounted.
     pub riding_mount: i32,
+    pub combo: Option<u8>,
     pub pets: Vec<MapPetSpawn>,
     pub mini_room: Option<CharacterMiniRoom>,
 }
@@ -1473,6 +1484,7 @@ pub struct ForeignCharacterBuffUpdate {
     pub hidden: Option<bool>,
     /// Present for Monster Riding's custom foreign-buff payload.
     pub mount_item_id: Option<i32>,
+    pub combo: Option<i16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1508,6 +1520,7 @@ pub fn parse_foreign_character_buff(
             character_id,
             hidden: None,
             mount_item_id: Some(mount_item_id),
+            combo: None,
         });
     }
     for bit in 0..64 {
@@ -1515,9 +1528,13 @@ pub fn parse_foreign_character_buff(
             packet.read_i16()?;
         }
     }
+    let mut combo = None;
     for bit in 0..64 {
         if second_mask & (1_u64 << bit) != 0 {
-            packet.read_i16()?;
+            let value = packet.read_i16()?;
+            if bit == 53 {
+                combo = Some(value);
+            }
         }
     }
     packet.skip(packet.remaining())?;
@@ -1525,6 +1542,7 @@ pub fn parse_foreign_character_buff(
         character_id,
         hidden: (second_mask & DARK_SIGHT != 0).then_some(true),
         mount_item_id: None,
+        combo,
     })
 }
 
@@ -2381,9 +2399,55 @@ pub fn move_pet(pet_id: i32, movement: PlayerMovement) -> Vec<u8> {
     packet.into_bytes()
 }
 
+/// Reports an owned summon's position and one absolute movement fragment.
+pub fn move_summon(object_id: i32, movement: PlayerMovement) -> Vec<u8> {
+    let mut packet = PacketWriter::new(0x00af);
+    packet.write_i32(object_id);
+    packet.write_point_i16(movement.last_x, movement.last_y);
+    packet.write_u8(1);
+    packet.write_u8(0);
+    packet.write_point_i16(movement.x, movement.y);
+    packet.write_point_i16(0, 0);
+    packet.write_u16(movement.foothold);
+    packet.write_u8(movement.stance);
+    packet.write_i16(movement.duration);
+    packet.into_bytes()
+}
+
 #[cfg(test)]
 mod pet_movement_packet_tests {
     use super::*;
+
+    #[test]
+    fn summon_movement_matches_channel_handler_layout() {
+        let movement = PlayerMovement {
+            x: 12,
+            y: -7,
+            last_x: 2,
+            last_y: 3,
+            foothold: 9,
+            stance: 4,
+            duration: 80,
+        };
+        let bytes = move_summon(123, movement);
+        let mut reader = PacketReader::new(&bytes);
+        assert_eq!(reader.read_u16().unwrap(), 0xaf);
+        assert_eq!(reader.read_i32().unwrap(), 123);
+        assert_eq!(reader.read_point_i16().unwrap(), (2, 3));
+        let fragments = parse_movements(&mut reader).unwrap();
+        assert_eq!(fragments.len(), 1);
+        assert_eq!(
+            (
+                fragments[0].x,
+                fragments[0].y,
+                fragments[0].foothold,
+                fragments[0].stance,
+                fragments[0].duration
+            ),
+            (12, -7, 9, 4, 80)
+        );
+        assert!(reader.is_empty());
+    }
 
     #[test]
     fn pet_movement_matches_channel_handler_layout() {
@@ -2825,9 +2889,7 @@ pub fn parse_summon_skill(bytes: &[u8]) -> Result<SummonSkillUpdate, PacketError
     })
 }
 
-/// Parses the summon attack notification. The legacy client reads each target
-/// and damage tuple but deliberately leaves damage presentation to mob HP
-/// updates, so callers should treat this as a validated no-op event.
+/// Parses the summon attack notification and its bounded damage tuples.
 pub fn parse_summon_attack(bytes: &[u8]) -> Result<SummonAttack, PacketError> {
     let mut packet = PacketReader::new(bytes);
     expect_opcode(&mut packet, OPCODE_SUMMON_ATTACK)?;
@@ -3539,11 +3601,14 @@ pub fn parse_remote_character_spawn(bytes: &[u8]) -> Result<RemoteCharacterSpawn
 
     let morphed = packet.read_i32()? == 2;
     let buff_mask = packet.read_u32()?;
-    if morphed {
+    let combo = if morphed {
         packet.skip(2)?;
+        None
     } else if buff_mask & 0x0020_0000 != 0 {
-        packet.skip(1)?;
-    }
+        Some(packet.read_u8()?)
+    } else {
+        None
+    };
     packet.skip(4)?; // Second foreign buff mask.
     packet.skip(43)?;
     let riding_mount = packet.read_i32()?;
@@ -3589,6 +3654,7 @@ pub fn parse_remote_character_spawn(bytes: &[u8]) -> Result<RemoteCharacterSpawn
         y,
         stance,
         riding_mount,
+        combo,
         pets,
         mini_room,
     })
@@ -4113,6 +4179,13 @@ pub fn parse_foreign_skill_effect(bytes: &[u8]) -> Result<ForeignSkillEffect, Pa
     Ok(effect)
 }
 
+/// Reads the character and skill whose held effect has ended.
+pub fn parse_cancel_skill_effect(bytes: &[u8]) -> Result<(i32, i32), PacketError> {
+    let mut packet = PacketReader::new(bytes);
+    expect_opcode(&mut packet, OPCODE_CANCEL_SKILL_EFFECT)?;
+    Ok((packet.read_i32()?, packet.read_i32()?))
+}
+
 /// Parses the v83 server-authoritative grenade blast position and skill.
 pub fn parse_grenade_effect(bytes: &[u8]) -> Result<GrenadeEffect, PacketError> {
     let mut packet = PacketReader::new(bytes);
@@ -4315,7 +4388,19 @@ pub fn build_player_attack_packet(attack: &PlayerAttackPacket) -> Result<Vec<u8>
     packet.write_u8(0);
     packet.write_u8(((target_count as u8) << 4) | attack.hit_count);
     packet.write_i32(attack.skill_id);
-    if attack.charge > 0 {
+    // Cosmic reads this field based on the skill, including zero-charge casts.
+    if matches!(
+        attack.skill_id,
+        2_121_001
+            | 2_221_001
+            | 2_321_001
+            | 5_101_004
+            | 5_201_002
+            | 15_101_003
+            | 14_111_006
+            | 22_121_000
+            | 22_151_001
+    ) {
         packet.write_i32(attack.charge);
     }
     write_zeros(&mut packet, 8);
@@ -4331,7 +4416,13 @@ pub fn build_player_attack_packet(attack: &PlayerAttackPacket) -> Result<Vec<u8>
         write_zeros(&mut packet, 7);
         if matches!(
             attack.skill_id,
-            SKILL_RAPID_FIRE | SKILL_PIERCE | SKILL_PIERCE_ARROW | SKILL_RAPID_FIRE_CROSSBOW
+            SKILL_RAPID_FIRE
+                | SKILL_PIERCE
+                | SKILL_PIERCE_ARROW
+                | SKILL_RAPID_FIRE_CROSSBOW
+                | 3_121_004
+                | 3_221_001
+                | 13_111_002
         ) {
             write_zeros(&mut packet, 4);
         }
@@ -4345,12 +4436,178 @@ pub fn build_player_attack_packet(attack: &PlayerAttackPacket) -> Result<Vec<u8>
         for damage in &target.damage_lines {
             packet.write_i32(*damage);
         }
-        if attack.skill_id != SKILL_RAPID_FIRE {
-            write_zeros(&mut packet, 4);
-        }
+        // Cosmic's damage parser skips this field for every attack, including Rapid Fire.
+        write_zeros(&mut packet, 4);
     }
 
     Ok(packet.into_bytes())
+}
+
+/// Builds the v83 Meso Explosion attack packet. Unlike ordinary attacks, each
+/// target carries its own damage-line count and the packet lists the meso drop
+/// object IDs consumed by the cast.
+pub fn build_meso_explosion_packet(
+    attack: &PlayerAttackPacket,
+    targets: &[MesoExplosionTarget],
+    exploded_meso_ids: &[i32],
+    delay: i16,
+) -> Result<Vec<u8>, PacketError> {
+    if attack.skill_id != SKILL_MESO_EXPLOSION || targets.len() > 15 || exploded_meso_ids.len() > 20
+    {
+        return Err(PacketError::InvalidAttackCounts {
+            targets: targets.len(),
+            hits: exploded_meso_ids.len(),
+        });
+    }
+    for target in targets {
+        if target.damage_lines.len() > 20 {
+            return Err(PacketError::InvalidAttackCounts {
+                targets: targets.len(),
+                hits: target.damage_lines.len(),
+            });
+        }
+        if let Some(damage) = target.damage_lines.iter().find(|damage| **damage < 0) {
+            return Err(PacketError::InvalidAttackDamage(*damage));
+        }
+    }
+
+    let mut packet = PacketWriter::new(OPCODE_CLOSE_ATTACK);
+    packet.write_u8(0);
+    packet.write_u8(((targets.len() as u8) << 4) | 1);
+    packet.write_i32(attack.skill_id);
+    write_zeros(&mut packet, 8);
+    packet.write_u8(attack.display);
+    packet.write_bool(attack.to_left);
+    packet.write_u8(attack.stance);
+    packet.write_u8(0);
+    packet.write_i8(attack.speed);
+    write_zeros(&mut packet, 4);
+    // The six bytes above are the Meso Explosion preamble consumed after stance.
+
+    for target in targets {
+        packet.write_i32(target.object_id);
+        write_zeros(&mut packet, 4);
+        packet.write_point_i16(target.current_x, target.current_y);
+        packet.write_point_i16(target.next_x, target.next_y);
+        packet.write_u8(target.damage_lines.len() as u8);
+        for damage in &target.damage_lines {
+            packet.write_i32(*damage);
+        }
+        write_zeros(&mut packet, 4);
+    }
+
+    write_zeros(&mut packet, 4);
+    packet.write_u8(exploded_meso_ids.len() as u8);
+    for object_id in exploded_meso_ids {
+        packet.write_i32(*object_id);
+        packet.write_u8(0);
+    }
+    packet.write_i16(delay);
+    Ok(packet.into_bytes())
+}
+
+#[cfg(test)]
+mod meso_explosion_packet_tests {
+    use super::*;
+
+    #[test]
+    fn held_skill_cancellation_requires_character_and_skill_ids() {
+        let mut packet = PacketWriter::new(OPCODE_CANCEL_SKILL_EFFECT);
+        packet.write_i32(123);
+        packet.write_i32(3_221_001);
+        let bytes = packet.into_bytes();
+        assert_eq!(parse_cancel_skill_effect(&bytes).unwrap(), (123, 3_221_001));
+        for end in 0..bytes.len() {
+            assert!(parse_cancel_skill_effect(&bytes[..end]).is_err());
+        }
+    }
+
+    #[test]
+    fn explorer_special_attacks_include_server_required_fields() {
+        for (skill_id, attack_type, charged, ranged_extra) in [
+            (2_121_001, AttackType::Magic, true, false),
+            (2_221_001, AttackType::Magic, true, false),
+            (2_321_001, AttackType::Magic, true, false),
+            (5_101_004, AttackType::Close, true, false),
+            (5_201_002, AttackType::Ranged, true, false),
+            (3_121_004, AttackType::Ranged, false, true),
+            (3_221_001, AttackType::Ranged, false, true),
+            (5_221_004, AttackType::Ranged, false, true),
+        ] {
+            let attack = PlayerAttackPacket {
+                attack_type,
+                hit_count: 1,
+                skill_id,
+                charge: 0,
+                display: 7,
+                to_left: false,
+                stance: 8,
+                speed: 6,
+                targets: vec![AttackDamageTarget {
+                    object_id: 1234,
+                    damage_lines: vec![567],
+                }],
+            };
+            let bytes = build_player_attack_packet(&attack).unwrap();
+            let mut packet = PacketReader::new(&bytes);
+            packet.skip(4).unwrap();
+            assert_eq!(packet.read_i32().unwrap(), skill_id);
+            if charged {
+                assert_eq!(packet.read_i32().unwrap(), 0);
+            }
+            packet.skip(8).unwrap();
+            assert_eq!(packet.read_u8().unwrap(), 7);
+            packet.skip(2).unwrap();
+            if attack_type == AttackType::Ranged {
+                packet.skip(11 + if ranged_extra { 4 } else { 0 }).unwrap();
+            } else {
+                packet.skip(6).unwrap();
+            }
+            assert_eq!(packet.read_i32().unwrap(), 1234);
+            packet.skip(14).unwrap();
+            assert_eq!(packet.read_i32().unwrap(), 567);
+            packet.skip(4).unwrap();
+            assert_eq!(packet.remaining(), 0);
+        }
+    }
+
+    #[test]
+    fn target_records_follow_the_six_byte_preamble() {
+        let attack = PlayerAttackPacket {
+            attack_type: AttackType::Close,
+            hit_count: 1,
+            skill_id: SKILL_MESO_EXPLOSION,
+            charge: 0,
+            display: 0,
+            to_left: false,
+            stance: 0,
+            speed: 6,
+            targets: vec![],
+        };
+        let target = MesoExplosionTarget {
+            object_id: 1234,
+            current_x: 1,
+            current_y: 2,
+            next_x: 3,
+            next_y: 4,
+            damage_lines: vec![567, 890],
+        };
+        let bytes = build_meso_explosion_packet(&attack, &[target], &[4321], 7).unwrap();
+        let mut packet = PacketReader::new(&bytes);
+        packet.skip(3).unwrap();
+        assert_eq!(packet.read_u8().unwrap(), 0x11);
+        packet.skip(4 + 8 + 3 + 6).unwrap();
+        assert_eq!(packet.read_i32().unwrap(), 1234);
+        packet.skip(4 + 8).unwrap();
+        assert_eq!(packet.read_u8().unwrap(), 2);
+        assert_eq!(packet.read_i32().unwrap(), 567);
+        assert_eq!(packet.read_i32().unwrap(), 890);
+        packet.skip(8).unwrap();
+        assert_eq!(packet.read_u8().unwrap(), 1);
+        assert_eq!(packet.read_i32().unwrap(), 4321);
+        packet.skip(1).unwrap();
+        assert_eq!(packet.read_i16().unwrap(), 7);
+    }
 }
 
 fn write_zeros(packet: &mut PacketWriter, count: usize) {
@@ -4576,6 +4833,18 @@ pub fn move_player(movement: PlayerMovement) -> Vec<u8> {
     packet.into_bytes()
 }
 
+/// Builds the absolute, duration-free movement fragment used by Assaulter.
+pub fn move_player_assaulter(movement: PlayerMovement) -> Vec<u8> {
+    let mut packet = PacketWriter::new(OPCODE_MOVE_PLAYER);
+    packet.write_bytes(&[0; 9]);
+    packet.write_u8(1);
+    packet.write_u8(7); // Assaulter instant reposition.
+    packet.write_point_i16(movement.x, movement.y);
+    packet.write_point_i16(movement.last_x, movement.last_y);
+    packet.write_u8(movement.stance);
+    packet.into_bytes()
+}
+
 /// Parses a movement-fragment count and its command-specific v83 layouts.
 ///
 /// Unknown commands fail the entire parse because their unrecognized payload size
@@ -4647,7 +4916,7 @@ mod summon_packet_tests {
     use super::*;
 
     #[test]
-    fn parses_summon_attack_target_tuples_as_a_validated_noop() {
+    fn parses_summon_attack_target_tuples() {
         let mut packet = PacketWriter::new(OPCODE_SUMMON_ATTACK);
         packet.write_i32(17);
         packet.write_i32(29);
@@ -5062,6 +5331,26 @@ mod boss_positive_spawn_effect_tests {
                 assert!(spawn.parent_object_id.is_none());
                 assert!(spawn.is_new_spawn);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod combo_foreign_tests {
+    use super::*;
+
+    #[test]
+    fn foreign_combo_value_is_bounded_and_keeps_other_values_aligned() {
+        let mut packet = PacketWriter::new(OPCODE_GIVE_FOREIGN_BUFF);
+        packet.write_i32(42);
+        packet.write_i64(0);
+        packet.write_i64((1_i64 << 53) | (1_i64 << 54));
+        packet.write_i16(4);
+        packet.write_i16(99);
+        let bytes = packet.into_bytes();
+        assert_eq!(parse_foreign_character_buff(&bytes).unwrap().combo, Some(4));
+        for length in 0..bytes.len() {
+            assert!(parse_foreign_character_buff(&bytes[..length]).is_err());
         }
     }
 }

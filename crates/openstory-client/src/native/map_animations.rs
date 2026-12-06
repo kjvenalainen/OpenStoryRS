@@ -356,6 +356,39 @@ fn append_summon_animation(
     Ok(Vec::new())
 }
 
+fn append_summon_attack_animation(
+    sprites: &mut Vec<DecodedSprite>,
+    archive: &NxArchive,
+    skill_id: i32,
+    cache: &mut MapArtCache,
+) -> Result<Vec<ProjectileFrameAsset>, String> {
+    let path = format!(
+        "{:03}.img/skill/{skill_id}/summon/attack1",
+        skill_id / 10_000
+    );
+    let Some(node) = archive
+        .root()
+        .resolve(&path)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(Vec::new());
+    };
+    append_summon_frames_from_node(sprites, &node, &format!("skill:{path}"), cache)
+}
+
+fn append_summon_projectile_animation(
+    sprites: &mut Vec<DecodedSprite>,
+    archive: &NxArchive,
+    skill_id: i32,
+    cache: &mut MapArtCache,
+) -> Result<Vec<ProjectileFrameAsset>, String> {
+    let path = format!("{:03}.img/skill/{skill_id:07}/summon/attack1/info/ball", skill_id / 10_000);
+    let Some(node) = archive.root().resolve(&path).map_err(|error| error.to_string())? else {
+        return Ok(Vec::new());
+    };
+    append_animation_frames_from_node_at(sprites, &node, &format!("summon-ball:{path}"), 0.0, 0.0, cache)
+}
+
 fn append_shadow_partner_animations(
     sprites: &mut Vec<DecodedSprite>,
     skill_archive: &NxArchive,
@@ -864,6 +897,16 @@ fn append_skill_use_effects(
         }
     }
 
+    // Rapid Fire has no ordinary effect: its muzzle flash and background are
+    // authored as separate held-key layers.
+    if skill_id == 5_221_004 {
+        for name in ["keydown0", "keydown"] {
+            if let Some(effect) = skill.child(name).map_err(|error| error.to_string())? {
+                sources.push((format!("skill:{skill_path}/{name}"), effect));
+            }
+        }
+    }
+
     let mut animations = Vec::new();
     for (path, source) in sources {
         let z = integer_property(&source, "z")
@@ -942,6 +985,37 @@ fn append_skill_hit_effects(
     };
 
     let mut selected = None;
+    // Band of Thieves and Piercing Arrow have indexed impact sequences, not
+    // one- and two-handed variants. Selection happens for each target.
+    if matches!(skill_id, 4_211_004 | 3_221_001) {
+        let mut animations = Vec::new();
+        if let Some(hit) = base_hit.as_ref() {
+            for index in 0..=5 {
+                let Some(source) = hit
+                    .child(&index.to_string())
+                    .map_err(|error| error.to_string())?
+                else {
+                    continue;
+                };
+                let pos = integer_property(&source, "pos")
+                    .unwrap_or(0)
+                    .clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8;
+                let z = integer_property(&source, "z")
+                    .unwrap_or(0)
+                    .clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8;
+                let frames = append_summon_frames_from_node(
+                    sprites,
+                    &source,
+                    &format!("skill:{skill_path}/hit/{index}"),
+                    cache,
+                )?;
+                if !frames.is_empty() {
+                    animations.push(SkillHitEffectAsset { pos, z, frames });
+                }
+            }
+        }
+        return Ok(animations);
+    }
     if let Some(char_levels) = skill
         .child("CharLevel")
         .map_err(|error| error.to_string())?
@@ -1137,6 +1211,12 @@ fn character_skill_action_name(
                     NodeValue::String(action) => Some(action),
                     _ => None,
                 })
+        })
+        .or_else(|| {
+            (skill_id == 5_221_004)
+                .then(|| skill.child("prepare").ok().flatten())
+                .flatten()
+                .and_then(|prepare| string_property(&prepare, "action"))
         });
     Ok(action)
 }
@@ -1147,13 +1227,23 @@ fn character_skill_visual_stance(
     skill_id: i32,
     skill_level: u8,
 ) -> Option<u8> {
-    let action = character_skill_action_name(archive, look, skill_id, skill_level).ok()??;
+    let action = character_skill_action_name(archive, look, skill_id, skill_level).ok()?;
+    let Some(action) = action else {
+        // These Explorer spells omit an action in Skill.nx. Use the shared
+        // casting pose, which is also authored for Fire Arrow and similar spells.
+        return matches!(skill_id, 2_001_004 | 2_001_005 | 2_201_004 | 2_201_005
+            | 2_121_001 | 2_221_001 | 2_321_001 | 2_121_003 | 2_221_003)
+            .then(|| magic_action_visual_stance("shoot1"))
+            .flatten();
+    };
+    if let Some(stance) = explorer_action_visual_stance(&action) {
+        return Some(stance);
+    }
     if character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149)) {
         pirate_action_visual_stance(&action)
-    } else if matches!(skill_id / 10_000, 200..=232 | 1200..=1212) {
-        magic_action_visual_stance(&action)
     } else {
-        None
+        // Shared actions such as alert2/3/4 are used by buffs across jobs.
+        magic_action_visual_stance(&action)
     }
 }
 
@@ -1173,6 +1263,9 @@ fn character_skill_action_stance(
         return Ok(None);
     };
     let action = character_skill_action_name(archive, look, skill_id, skill_level)?;
+    if skill_id == 4_211_004 && action.is_none() {
+        return Ok(None);
+    }
     let stances = character_weapon_attack_stances(character_archive, look)?;
     let action_stance = action.as_deref().and_then(|action| {
         stances
@@ -1988,6 +2081,7 @@ fn append_mob_animations(
             .and_then(|node| integer_property(node, "boss"))
             .unwrap_or(0)
             != 0,
+        undead: info.as_ref().and_then(|node| integer_property(node, "undead")).unwrap_or(0) != 0,
         invincible: info.as_ref().and_then(|node| integer_property(node,"invincible")).unwrap_or(0) != 0,
         fixed_damage: info.as_ref().and_then(|node| integer_property(node,"fixedDamage").or_else(|| integer_property(node,"fixDamage"))).filter(|damage| *damage > 0).map(|damage| damage.min(999999) as i32),
         only_normal_attack: info.as_ref().and_then(|node| integer_property(node,"onlyNormalAttack")).unwrap_or(0) != 0,

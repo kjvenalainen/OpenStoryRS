@@ -628,6 +628,8 @@ fn monster_immunity_limits_only_the_matching_attack_type() {
         fixed_damage: Some(100),
         accuracy: 100,
         critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
     };
     assert_eq!(basic_attack_damage(&mut scene, attack, traits), (1, false));
     attack.magic_damage = true;
@@ -682,7 +684,6 @@ fn monster_attacks_require_the_server_reported_mp_cost() {
 fn mob_magic_damage_uses_mdef_instead_of_wdef_and_preserves_misses() {
     let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
     let characters = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
-    let skills = NxArchive::open(Path::new(&data_dir).join("Skill.nx")).unwrap();
     let mut character = preview_character();
     character.look.equips.clear();
     let buffs = CharacterBuffs::default();
@@ -692,17 +693,7 @@ fn mob_magic_damage_uses_mdef_instead_of_wdef_and_preserves_misses() {
         ..Default::default()
     };
     let damage = |magic, power| {
-        calculate_player_mob_damage(
-            magic,
-            &character,
-            None,
-            power,
-            &characters,
-            &skills,
-            &HashMap::new(),
-            &buffs,
-            &forced,
-        )
+        calculate_player_mob_damage(magic, &character, None, power, &characters, &buffs, &forced)
     };
     assert_eq!(damage(true, 100), 100);
     assert_eq!(damage(false, 100), 51);
@@ -729,6 +720,41 @@ fn delayed_mob_cast_effects_do_not_advance_animation_during_the_delay() {
     );
     scene.advance_mobs(2);
     assert!(scene.mobs[&1].hit_effects.is_empty());
+}
+
+#[test]
+fn threaten_marks_mob_as_debuffed_until_status_cancellation() {
+    let mut scene = scene_with_mob();
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x3,
+        entries: vec![
+            openstory_protocol::MobStatusEntry {
+                group,
+                flag: 0x1,
+                value: -10,
+                skill_id: 1_201_006,
+                duration: 10_000,
+            },
+            openstory_protocol::MobStatusEntry {
+                group,
+                flag: 0x2,
+                value: -10,
+                skill_id: 1_201_006,
+                duration: 10_000,
+            },
+        ],
+    });
+    assert_eq!(scene.mobs[&1].status_tint(), [1.0, 0.55, 0.55]);
+
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x3,
+    });
+    assert_eq!(scene.mobs[&1].status_tint(), [1.0, 1.0, 1.0]);
 }
 
 #[test]
@@ -781,4 +807,477 @@ fn multi_area_attacks_use_the_same_option_mask_for_warning_and_damage_zones() {
     scene.player.x = 100.0 + f64::from(i16::from(selected) - 2) * 80.0;
     let hit = scene.check_mob_touch(Duration::from_millis(400), false, false, 1, 0);
     assert!(hit.is_some());
+}
+
+#[test]
+fn owned_puppet_draws_controlled_attack_and_reports_damage_once() {
+    let mut scene = attacking_scene();
+    scene.player.x = -1000.0;
+    scene.summons.insert(
+        99,
+        MapSummonRuntime {
+            owner_id: 42,
+            skill_id: 3_111_002,
+            skill_level: 1,
+            x: 100.0,
+            y: 0.0,
+            body: PhysicsBody::new(100.0, 0.0),
+            stance: 0,
+            movement_type: 0,
+            attacks: false,
+            puppet_hit_cooldown: Duration::ZERO,
+            attack_frames: Vec::new(),
+            attack_hit_effects: Arc::new(Vec::new()),
+            attack_projectile: Vec::new(),
+            attack_spec: None,
+            attack_cooldown: Duration::ZERO,
+            movement_ticks: 0,
+            last_sent_movement: None,
+            attack_playing: false,
+            frames: Vec::new(),
+            frame_index: 0,
+            elapsed: Duration::ZERO,
+        },
+    );
+    scene.advance_mobs_with_owner(1, Some(42));
+    assert!(matches!(scene.mobs[&1].motion, MobMotion::Attack(1)));
+    assert!(
+        scene
+            .puppet_damage_packets(Duration::from_millis(399), Some(42))
+            .is_empty()
+    );
+    assert!(
+        scene
+            .puppet_damage_packets(Duration::from_millis(400), Some(7))
+            .is_empty()
+    );
+    let packets = scene.puppet_damage_packets(Duration::from_millis(400), Some(42));
+    assert_eq!(packets.len(), 1);
+    assert_eq!(
+        packets[0],
+        openstory_protocol::damage_summon_packet(99, 100, scene.mobs[&1].mob_id)
+    );
+    assert!(
+        scene
+            .puppet_damage_packets(Duration::from_millis(1), Some(42))
+            .is_empty()
+    );
+    scene.check_mob_touch(Duration::from_millis(400), false, false, 1, 0);
+    scene.summons.remove(&99);
+    assert!(
+        scene
+            .puppet_damage_packets(Duration::from_secs(1), Some(42))
+            .is_empty()
+    );
+}
+
+#[test]
+fn owned_summon_attacks_targets_once_per_cooldown_and_remote_attacks_animate() {
+    let mut scene = scene_with_mob();
+    let frame = ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    };
+    scene.summons.insert(
+        99,
+        MapSummonRuntime {
+            owner_id: 42,
+            skill_id: 3_111_005,
+            skill_level: 1,
+            x: 0.0,
+            y: 0.0,
+            body: PhysicsBody::new(0.0, 0.0),
+            stance: 0,
+            movement_type: 0,
+            attacks: true,
+            puppet_hit_cooldown: Duration::ZERO,
+            attack_frames: vec![frame.clone(), frame.clone()],
+            attack_hit_effects: Arc::new(vec![SkillHitEffectAnimation {
+                pos: 0,
+                z: 0,
+                frames: vec![frame.clone()],
+            }]),
+            attack_projectile: vec![frame.clone()],
+            attack_spec: Some(SummonAttackSpec {
+                bounds: Some([-200.0, 200.0, -150.0, 150.0]),
+                radius: Some(270.0),
+                target_count: 1,
+                hit_delay: Duration::from_millis(100),
+                power: 100,
+                magic: false,
+                mastery: 0,
+                element: None,
+            }),
+            attack_cooldown: Duration::ZERO,
+            movement_ticks: 0,
+            last_sent_movement: None,
+            attack_playing: false,
+            frames: vec![frame],
+            frame_index: 0,
+            elapsed: Duration::ZERO,
+        },
+    );
+    let stats = BasicAttackStats {
+        is_skill: false,
+        weapon_type: 145,
+        attack_type: openstory_protocol::AttackType::Ranged,
+        projectile_id: None,
+        attack_class: 0,
+        speed: 6,
+        level: 100,
+        minimum_damage: 100.0,
+        maximum_damage: 200.0,
+        magic_total: 0,
+        total_intelligence: 0,
+        total_luck: 0,
+        total_weapon_attack: 50,
+        magic_damage: false,
+        element: None,
+        skill_damage_multiplier: 1.0,
+        fixed_damage: None,
+        accuracy: 1000,
+        critical: 0.0,
+        critical_minimum_multiplier: 1.5,
+        critical_multiplier: 1.5,
+    };
+    assert!(
+        scene
+            .advance_owned_summon_attacks(Duration::from_millis(8), 7, 100, 123, stats)
+            .is_empty()
+    );
+    let packets = scene.advance_owned_summon_attacks(Duration::from_millis(8), 42, 100, 123, stats);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(&packets[0][..2], &[0xb0, 0]);
+    assert!(scene.summons[&99].attack_playing);
+    assert_eq!(scene.pending_mob_attack_impacts.len(), 1);
+    assert_eq!(scene.pending_mob_attack_impacts[0].hit_effects.len(), 1);
+    assert_eq!(scene.projectiles.len(), 1);
+    assert!(
+        scene
+            .advance_owned_summon_attacks(Duration::from_millis(8), 42, 100, 123, stats)
+            .is_empty()
+    );
+    scene.advance_summons(25);
+    assert!(!scene.summons[&99].attack_playing);
+    assert!(
+        scene
+            .advance_owned_summon_attacks(Duration::from_millis(1300), 42, 100, 123, stats)
+            .is_empty()
+    );
+    assert_eq!(
+        scene
+            .advance_owned_summon_attacks(Duration::from_millis(200), 42, 100, 123, stats)
+            .len(),
+        1
+    );
+    scene.summons.get_mut(&99).unwrap().attack_playing = false;
+    scene.apply_summon_attack(&openstory_protocol::SummonAttack {
+        owner_id: 7,
+        summon_object_id: 99,
+        character_level: 100,
+        direction: 0,
+        targets: vec![],
+    });
+    assert!(!scene.summons[&99].attack_playing);
+    scene.apply_summon_attack(&openstory_protocol::SummonAttack {
+        owner_id: 42,
+        summon_object_id: 99,
+        character_level: 100,
+        direction: 0,
+        targets: vec![],
+    });
+    assert!(scene.summons[&99].attack_playing);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks unarmed summon damage stats"]
+fn summoned_monsters_keep_attack_stats_when_owner_has_no_weapon() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let characters = archive("Character.nx");
+    let items = archive("Item.nx");
+    let skills_archive = archive("Skill.nx");
+    let mut character = ui_preview::preview_character();
+    character.look.weapon_id = 0;
+    character.look.equips.clear();
+    character.stats.job = 311;
+    character.stats.strength = 40;
+    character.stats.dexterity = 100;
+    let skills = HashMap::new();
+    let buffs = CharacterBuffs::default();
+    let forced = ForcedEquipmentStats::default();
+    assert!(
+        basic_attack_stats(
+            &character,
+            None,
+            &characters,
+            &items,
+            &skills_archive,
+            &skills,
+            &buffs,
+            &forced
+        )
+        .unwrap()
+        .is_none()
+    );
+    let summon = basic_attack_stats_inner(
+        &character,
+        None,
+        &characters,
+        &items,
+        &skills_archive,
+        &skills,
+        &buffs,
+        &forced,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(summon.weapon_type, 130);
+    assert_eq!(summon.total_weapon_attack, 14);
+    assert!(summon.maximum_damage > 0.0);
+    assert!(summon.magic_total > 0);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks summon attack metadata"]
+fn attacking_summon_metadata_excludes_puppets_and_reads_authored_ranges() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let attackers = [
+        2_121_005, // Elquines
+        2_221_005, // Ifrit
+        2_311_006, // Summon Dragon
+        2_321_003, // Bahamut
+        3_111_005, // Silver Hawk
+        3_121_006, // Phoenix
+        3_211_005, // Golden Eagle
+        3_221_005, // Frostprey
+        5_211_001, // Octopus
+        5_211_002, // Gaviota
+        5_220_002, // Wrath of the Octopi
+    ];
+    for id in attackers {
+        let spec = summon_attack_spec(&archive, id, 1).expect("attacking summon");
+        assert!(spec.radius.is_some() || spec.bounds.is_some(), "{id}");
+        assert!(spec.power > 0, "{id}");
+        let mut sprites = Vec::new();
+        let frames =
+            append_summon_attack_animation(&mut sprites, &archive, id, &mut MapArtCache::default())
+                .unwrap();
+        assert!(!frames.is_empty(), "missing attack animation for {id}");
+        let mut idle_sprites = Vec::new();
+        let idle =
+            append_summon_animation(&mut idle_sprites, &archive, id, &mut MapArtCache::default())
+                .unwrap();
+        assert!(!idle.is_empty(), "missing idle animation for {id}");
+        let ball_path = format!(
+            "{:03}.img/skill/{id:07}/summon/attack1/info/ball",
+            id / 10_000
+        );
+        if archive.root().resolve(&ball_path).unwrap().is_some() {
+            let frames = append_summon_projectile_animation(
+                &mut sprites,
+                &archive,
+                id,
+                &mut MapArtCache::default(),
+            )
+            .unwrap();
+            assert!(!frames.is_empty(), "missing projectile animation for {id}");
+        }
+    }
+    for id in [1_321_007, 3_111_002, 3_211_002] {
+        let mut sprites = Vec::new();
+        let frames =
+            append_summon_animation(&mut sprites, &archive, id, &mut MapArtCache::default())
+                .unwrap();
+        assert!(!frames.is_empty(), "missing idle animation for {id}");
+        assert!(summon_attack_spec(&archive, id, 1).is_none(), "{id}");
+    }
+}
+
+#[test]
+fn owned_following_summons_move_and_report_while_puppets_stay_put() {
+    let mut scene = scene_with_mob();
+    let create = |movement_type, owner_id| MapSummonRuntime {
+        owner_id,
+        skill_id: 3_111_005,
+        skill_level: 1,
+        x: -300.0,
+        y: 0.0,
+        body: PhysicsBody::new(-300.0, 0.0),
+        stance: 0,
+        movement_type,
+        attacks: true,
+        puppet_hit_cooldown: Duration::ZERO,
+        attack_frames: Vec::new(),
+        attack_hit_effects: Arc::new(Vec::new()),
+        attack_projectile: Vec::new(),
+        attack_spec: None,
+        attack_cooldown: Duration::ZERO,
+        movement_ticks: 0,
+        last_sent_movement: None,
+        attack_playing: false,
+        frames: Vec::new(),
+        frame_index: 0,
+        elapsed: Duration::ZERO,
+    };
+    scene.summons.insert(1, create(3, 42));
+    scene.summons.insert(2, create(0, 42));
+    scene.summons.insert(3, create(3, 7));
+    let packets = scene.advance_owned_summon_follow(10, 42);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(&packets[0][..2], &[0xaf, 0]);
+    assert!(scene.summons[&1].x > -300.0);
+    assert_eq!(scene.summons[&1].stance, 0, "right-facing owner");
+    assert_eq!(scene.summons[&2].x, -300.0);
+    assert_eq!(scene.summons[&3].x, -300.0);
+
+    // A turn while the summon is already near its follow point still updates
+    // its facing stance and gets sent with the next movement update.
+    scene.facing_right = false;
+    scene.summons.get_mut(&1).unwrap().x = scene.player.x + 40.0;
+    scene.summons.get_mut(&1).unwrap().movement_ticks = 0;
+    scene.summons.get_mut(&1).unwrap().last_sent_movement = None;
+    let _ = scene.advance_owned_summon_follow(10, 42);
+    assert_eq!(scene.summons[&1].stance, 1, "left-facing owner");
+
+    scene.summons.get_mut(&1).unwrap().start_attack(1);
+    assert_eq!(scene.summons[&1].stance, 0, "right-facing attack");
+    scene.summons.get_mut(&1).unwrap().start_attack(0);
+    assert_eq!(scene.summons[&1].stance, 1, "left-facing attack");
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Achilles server damage"]
+fn achilles_damage_is_reduced_once_by_the_server() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut character = preview_character();
+    character.look.equips.clear();
+    let buffs = CharacterBuffs::default();
+    let forced = ForcedEquipmentStats::default();
+    for (job, id) in [(112, 1_120_004), (122, 1_220_005), (132, 1_320_005)] {
+        character.stats.job = job;
+        for (level, expected) in [(1, 995), (10, 950), (30, 850)] {
+            let skills = HashMap::from([(
+                id,
+                openstory_protocol::SkillEntry {
+                    id,
+                    level,
+                    ..Default::default()
+                },
+            )]);
+            let sent = calculate_player_mob_damage(
+                false,
+                &character,
+                None,
+                1000,
+                &characters,
+                &buffs,
+                &forced,
+            );
+            assert_eq!(sent, 1000);
+            assert_eq!(
+                server_achilles_damage(sent, &character, &archive, &skills),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn monster_magnet_waits_for_control_and_pulls_only_successful_targets() {
+    let mut scene = scene_with_mob();
+    scene.mobs.get_mut(&1).unwrap().traits.can_move = true;
+    scene.queue_magnet_pulls(&[(1, false)]);
+    assert!(scene.magnet_pulls.is_empty());
+    scene.queue_magnet_pulls(&[(1, true)]);
+    assert!(scene.magnet_pulls.contains_key(&1));
+    assert!(scene.advance_mobs(5).is_empty());
+    assert_eq!(scene.mobs[&1].x, 100.0);
+    scene.mobs.get_mut(&1).unwrap().control_mode = 1;
+    let packets = scene.advance_mobs(5);
+    assert!(!packets.is_empty());
+    assert!(scene.mobs[&1].x < 100.0);
+    scene.advance_mobs(30);
+    assert!(!scene.magnet_pulls.contains_key(&1));
+    assert!((scene.mobs[&1].x - 30.0).abs() <= 20.0);
+}
+
+#[test]
+fn monster_magnet_moves_controlled_mobs_on_a_foothold() {
+    let mut scene = scene_with_mob();
+    scene.footholds = Some(
+        FootholdTree::new(vec![Foothold {
+            id: 1,
+            previous: 0,
+            next: 0,
+            layer: 1,
+            x1: -300,
+            y1: 0,
+            x2: 300,
+            y2: 0,
+        }])
+        .unwrap(),
+    );
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.traits.can_move = true;
+    mob.control_mode = 1;
+    mob.body.on_ground = true;
+    mob.body.foothold_id = 1;
+    scene.queue_magnet_pulls(&[(1, true)]);
+    let packets = scene.advance_mobs(20);
+    assert!(!packets.is_empty());
+    assert!(
+        scene.mobs[&1].x < 100.0,
+        "magnet did not move the controlled mob"
+    );
+    assert!(scene.mobs[&1].y.abs() < 2.0);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Guardian and Shadow Shifter"]
+fn explorer_defensive_passives_use_their_own_chance_and_shield_requirement() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut character = preview_character();
+    character.look.equips.clear();
+    for (job, id, expected) in [(112, 1_120_005, 0.15), (122, 1_220_006, 0.15)] {
+        character.stats.job = job;
+        let skills = HashMap::from([(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level: 30,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(
+            defensive_passive_chance(&character, &archive, &skills),
+            None
+        );
+        character.look.equips.push((-10, 1_090_000));
+        assert_eq!(
+            defensive_passive_chance(&character, &archive, &skills),
+            Some((expected, false))
+        );
+        character.look.equips.clear();
+    }
+    for (job, id, expected) in [(412, 4_120_002, 0.30), (422, 4_220_002, 0.40)] {
+        character.stats.job = job;
+        let skills = HashMap::from([(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level: 30,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(
+            defensive_passive_chance(&character, &archive, &skills),
+            Some((expected, true))
+        );
+    }
 }

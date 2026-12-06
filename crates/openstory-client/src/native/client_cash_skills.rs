@@ -6,8 +6,16 @@ fn is_known_maintained_buff(skill_id: i32) -> bool {
     matches!(
         skill_id,
         1_001
+            | 1_004
             | 1_005
+            | 1_010
             | 1_011
+            | 1_013
+            | 1_014
+            | 1_017
+            | 1_018
+            | 1_019
+            | 1_031
             | 10_001_001
             | 10_001_005
             | 10_001_011
@@ -29,8 +37,12 @@ fn is_known_maintained_buff(skill_id: i32) -> bool {
             | 4_101_003
             | 4_201_002
             | 5_101_006
+            | 5_001_005
             | 5_201_003
+            | 5_201_005
             | 11_101_001
+            | 11_101_002
+            | 13_101_002
             | 12_101_004
             | 13_101_001
             | 14_101_002
@@ -86,6 +98,7 @@ fn is_known_maintained_buff(skill_id: i32) -> bool {
                 | 5_121_003
                 | 5_121_009
                 | 5_221_000
+                | 5_221_006
                 | 5_221_010
                 | 11_111_001
                 | 11_111_007
@@ -141,8 +154,13 @@ fn is_stat_buff_skill_stats(stats: &openstory_assets::NxNode) -> bool {
     has_positive_stat
 }
 
+pub(super) fn is_puppet_skill(skill_id: i32) -> bool {
+    matches!(skill_id, 3_111_002 | 3_211_002 | 13_111_004)
+}
+
 fn is_toggleable_buff_skill(skill_id: i32, stats: &openstory_assets::NxNode) -> bool {
-    integer_property(stats, "time").is_some_and(|time| time > 0)
+    !is_puppet_skill(skill_id)
+        && integer_property(stats, "time").is_some_and(|time| time > 0)
         && (is_known_maintained_buff(skill_id) || is_stat_buff_skill_stats(stats))
 }
 
@@ -154,6 +172,16 @@ pub(super) fn held_skill_is_toggleable_buff(
     let Some(stats) = learned_skill_level(archive, skills, skill_id) else {
         return false;
     };
+    let skill_path = format!("{:03}.img/skill/{skill_id:07}", skill_id / 10_000);
+    if archive
+        .root()
+        .resolve(&skill_path)
+        .ok()
+        .flatten()
+        .is_some_and(|skill| skill.child("summon").ok().flatten().is_some())
+    {
+        return false;
+    }
     let is_buff = is_toggleable_buff_skill(skill_id, &stats);
     if !is_buff {
         return false;
@@ -189,13 +217,56 @@ fn skill_has_attack_damage(
     has_hit_effect: bool,
 ) -> bool {
     // Several v83 buffs carry `damage` or `mad` as buff parameters.
-    if is_known_maintained_buff(skill_id) {
+    if is_known_maintained_buff(skill_id) || is_puppet_skill(skill_id) {
         return false;
     }
     is_known_attack_skill(skill_id)
         || damage > 0
         || fixed > 0
         || (mad > 0 && (!stat_buff || has_hit_effect))
+}
+
+// Cosmic applies these monster statuses from the ordinary skill-use request.
+// Shadow Web also has attack-side behavior and is handled separately.
+fn is_server_monster_status_cast(skill_id: i32) -> bool {
+    matches!(
+        skill_id,
+        1_201_006
+            | 1_111_007
+            | 1_211_009
+            | 1_311_007
+            | 2_101_003
+            | 2_201_003
+            | 2_111_004
+            | 2_211_004
+            | 2_311_001
+            | 2_311_005
+            | 4_121_004
+            | 4_221_004
+    )
+}
+
+fn skill_cast_is_attack(
+    skill_id: i32,
+    stats: &openstory_assets::NxNode,
+    stat_buff: bool,
+    has_hit_effect: bool,
+    has_summon: bool,
+    targeted_status: bool,
+    money_attack: bool,
+) -> bool {
+    !has_summon
+        && !is_puppet_skill(skill_id)
+        && !is_server_monster_status_cast(skill_id)
+        && (skill_has_attack_damage(
+            skill_id,
+            skill_damage_value(skill_id, stats),
+            integer_property(stats, "mad").unwrap_or(0),
+            integer_property(stats, "fixdamage").unwrap_or(0),
+            stat_buff,
+            has_hit_effect,
+        ) || targeted_status
+            || money_attack)
 }
 
 fn skill_has_targeted_status_effect(
@@ -218,6 +289,15 @@ fn skill_has_targeted_status_effect(
 fn skill_has_money_attack_effect(stats: &openstory_assets::NxNode) -> bool {
     integer_property(stats, "moneyCon").is_some_and(|cost| cost > 0)
         && stats.child("hit").ok().flatten().is_some()
+}
+
+fn skill_attack_range_override(skill_id: i32) -> Option<[i16; 4]> {
+    // These v83 attack areas are omitted or too broad in the supplied NX.
+    match skill_id {
+        4_201_005 => Some([-77, 0, -62, -6]),
+        SKILL_ASSAULTER => Some([-118, 0, -120, 0]),
+        _ => None,
+    }
 }
 
 pub(super) fn skill_points_for_book(
@@ -1275,8 +1355,11 @@ impl ClientApp {
                     .ok()
                     .flatten()
                     .or_else(|| level_nodes.first().cloned());
-                let stat_buff = stats.as_ref().is_some_and(|stats| is_toggleable_buff_skill(id, stats));
+                let stat_buff = stats
+                    .as_ref()
+                    .is_some_and(|stats| is_toggleable_buff_skill(id, stats));
                 let has_hit_effect = node.child("hit").ok().flatten().is_some();
+                let has_summon = node.child("summon").ok().flatten().is_some();
                 let (
                     attack,
                     magic_damage,
@@ -1314,34 +1397,37 @@ impl ClientApp {
                                 _ => None,
                             }
                         };
-                        let attack_range = read_point("lt")
-                            .zip(read_point("rb"))
-                            .filter(|((left, top), (right, bottom))| {
-                                *left != 0 || *top != 0 || *right != 0 || *bottom != 0
-                            })
-                            .map(|((left, top), (right, bottom))| {
-                                [left, right, top, bottom].map(|value| {
-                                    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                        let attack_range = skill_attack_range_override(id).or_else(|| {
+                            read_point("lt")
+                                .zip(read_point("rb"))
+                                .filter(|((left, top), (right, bottom))| {
+                                    *left != 0 || *top != 0 || *right != 0 || *bottom != 0
                                 })
-                            });
-                        let targeted_status = skill_has_targeted_status_effect(
-                            &stats,
-                            damage,
-                            mad,
-                            fixed,
-                            mob_count,
-                            attack_range.is_some(),
-                        );
+                                .map(|((left, top), (right, bottom))| {
+                                    [left, right, top, bottom].map(|value| {
+                                        value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                                    })
+                                })
+                        });
+                        let targeted_status = is_status_projectile_skill(id)
+                            || skill_has_targeted_status_effect(
+                                &stats,
+                                damage,
+                                mad,
+                                fixed,
+                                mob_count,
+                                attack_range.is_some(),
+                            );
                         let money_attack = skill_has_money_attack_effect(&stats);
-                        let attack = skill_has_attack_damage(
+                        let attack = skill_cast_is_attack(
                             id,
-                            damage,
-                            mad,
-                            fixed,
+                            &stats,
                             stat_buff,
                             has_hit_effect,
-                        ) || targeted_status
-                            || money_attack;
+                            has_summon,
+                            targeted_status,
+                            money_attack,
+                        );
                         let horizontal_range_multiplier = if attack {
                             number_property(&stats, "range")
                                 .filter(|range| range.is_finite())
@@ -1355,7 +1441,10 @@ impl ClientApp {
                         let hp_cost = integer_property(&stats, "hpCon")
                             .map(|value| value.clamp(0, i64::from(u16::MAX)) as u16)
                             .unwrap_or(0);
-                        let bullet_cost = if targeted_status || money_attack {
+                        let bullet_cost = if (targeted_status && id != 5_221_009)
+                            || money_attack
+                            || is_ninja_storm(id)
+                        {
                             0
                         } else {
                             integer_property(&stats, "bulletConsume")
@@ -1742,7 +1831,16 @@ mod cash_shop_preview_input_tests {
 
 #[cfg(test)]
 mod stat_buff_classification_tests {
-    use super::skill_has_attack_damage;
+    use super::{is_puppet_skill, skill_has_attack_damage};
+
+    #[test]
+    fn puppet_skills_are_summons_not_attacks() {
+        for id in [3_111_002, 3_211_002, 13_111_004] {
+            assert!(is_puppet_skill(id));
+            assert!(!skill_has_attack_damage(id, 100, 0, 0, false, false));
+        }
+        assert!(!is_puppet_skill(3_101_002));
+    }
 
     #[test]
     #[ignore = "requires OPENSTORY_DATA_DIR"]
@@ -1776,28 +1874,33 @@ mod stat_buff_classification_tests {
         use super::*;
         let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
         let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
-        let held = [2_101_001, 3_101_004, 2_201_003, 4_001_344]
-            .into_iter()
-            .map(|id| {
-                (
+        let held = [
+            2_101_001, 3_101_002, 3_201_002, 3_101_004, 2_201_003, 4_001_344,
+        ]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                openstory_protocol::SkillEntry {
                     id,
-                    openstory_protocol::SkillEntry {
-                        id,
-                        level: 1,
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect::<HashMap<_, _>>();
+                    level: 1,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect::<HashMap<_, _>>();
         assert!(held_skill_is_toggleable_buff(&archive, &held, 2_101_001));
+        assert!(held_skill_is_toggleable_buff(&archive, &held, 3_101_002));
+        assert!(held_skill_is_toggleable_buff(&archive, &held, 3_201_002));
         assert!(held_skill_is_toggleable_buff(&archive, &held, 3_101_004));
         assert!(!held_skill_is_toggleable_buff(&archive, &held, 2_201_003));
         assert!(!held_skill_is_toggleable_buff(&archive, &held, 4_001_344));
         for id in [
             1_101_007, 1_111_002, 1_211_003, 1_301_007, 1_121_000, 1_121_002, 2_001_002, 2_101_001,
-            2_311_003, 2_121_004, 3_101_004, 3_121_002, 4_001_003, 4_111_002, 4_211_005, 5_101_006,
-            5_111_005, 5_121_009, 5_201_003, 11_111_001, 12_001_001, 13_101_003, 14_111_000,
-            15_101_006,
+            2_311_003, 2_121_004, 3_101_002, 3_201_002, 3_101_004, 3_121_002, 4_001_003, 4_111_002,
+            4_211_005, 5_101_006, 5_111_005, 5_121_009, 5_201_003, 11_111_001, 12_001_001,
+            13_101_003, 14_111_000, 15_101_006, 11_101_002, 13_101_002, 1_004, 1_010, 1_013, 1_014,
+            1_017, 1_018, 1_019, 1_031, 5_001_005, 5_201_005, 5_221_006,
         ] {
             let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
             let skill = archive
@@ -1818,6 +1921,18 @@ mod stat_buff_classification_tests {
                     skill.child("hit").unwrap().is_some()
                 ),
                 "buff {id} is classified as attack"
+            );
+            let held = HashMap::from([(
+                id,
+                openstory_protocol::SkillEntry {
+                    id,
+                    level: 1,
+                    ..Default::default()
+                },
+            )]);
+            assert!(
+                held_skill_is_toggleable_buff(&archive, &held, id),
+                "buff {id}"
             );
         }
         for id in [
@@ -1862,10 +1977,195 @@ mod stat_buff_classification_tests {
 
     #[test]
     fn magic_attack_buff_is_not_classified_as_an_attack() {
-        assert!(!skill_has_attack_damage(15_101_006, 101, 11, 0, true, false));
+        assert!(!skill_has_attack_damage(
+            15_101_006, 101, 11, 0, true, false
+        ));
         assert!(!skill_has_attack_damage(2_101_001, 0, 20, 0, true, false));
         assert!(skill_has_attack_damage(2_101_001, 0, 20, 0, false, false));
         assert!(skill_has_attack_damage(2_101_001, 100, 20, 0, true, false));
         assert!(skill_has_attack_damage(2_201_004, 0, 13, 0, true, true));
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; compares Explorer buff routing with server skillType"]
+    fn explorer_server_buff_skill_types_are_held_as_buffs() {
+        use super::*;
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let explorer_jobs = [
+            0, 100, 110, 111, 112, 120, 121, 122, 130, 131, 132, 200, 210, 211, 212, 220, 221, 222,
+            230, 231, 232, 300, 310, 311, 312, 320, 321, 322, 400, 410, 411, 412, 420, 421, 422,
+            430, 431, 432, 433, 434, 500, 510, 511, 512, 520, 521, 522,
+        ];
+        let mut checked = 0;
+        for job in explorer_jobs {
+            let Some(tree) = archive
+                .root()
+                .resolve(&format!("{job:03}.img/skill"))
+                .unwrap()
+            else {
+                continue;
+            };
+            for skill in tree.children().unwrap() {
+                let Ok(skill_id) = skill.name().unwrap().parse::<i32>() else {
+                    continue;
+                };
+                if skill_id / 10_000 != job || integer_property(&skill, "skillType") != Some(2) {
+                    continue;
+                }
+                let Some(level) = skill.resolve("level/1").unwrap() else {
+                    continue;
+                };
+                if integer_property(&level, "time").is_none_or(|time| time <= 0)
+                    || skill.child("summon").unwrap().is_some()
+                    || is_puppet_skill(skill_id)
+                {
+                    continue;
+                }
+                let learned = HashMap::from([(
+                    skill_id,
+                    openstory_protocol::SkillEntry {
+                        id: skill_id,
+                        level: 1,
+                        ..Default::default()
+                    },
+                )]);
+                assert!(
+                    held_skill_is_toggleable_buff(&archive, &learned, skill_id),
+                    "server classifies skill {skill_id} as a timed buff, but the client does not"
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked > 0,
+            "NX should expose server-classified Explorer buffs"
+        );
+    }
+}
+
+#[cfg(test)]
+mod summon_cast_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks real summon and spell metadata"]
+    fn summon_skills_cast_as_summons_even_when_they_have_magic_damage() {
+        let data = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(Path::new(&data).join("Skill.nx")).unwrap();
+        for id in [
+            2_121_005, 2_221_005, 2_311_006, 2_321_003, 3_111_005, 3_121_006, 3_211_005, 3_221_005,
+            5_211_001, 5_211_002, 5_220_002,
+        ] {
+            let skill = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let stats = skill.resolve("level/1").unwrap().unwrap();
+            let has_summon = skill.child("summon").unwrap().is_some();
+            let has_hit = skill.child("hit").unwrap().is_some();
+            assert!(has_summon, "{id}");
+            assert!(
+                !skill_cast_is_attack(
+                    id,
+                    &stats,
+                    is_toggleable_buff_skill(id, &stats),
+                    has_hit,
+                    has_summon,
+                    false,
+                    false
+                ),
+                "{id}"
+            );
+            let skills = HashMap::from([(
+                id,
+                openstory_protocol::SkillEntry {
+                    id,
+                    level: 1,
+                    ..Default::default()
+                },
+            )]);
+            assert!(
+                !held_skill_is_toggleable_buff(&archive, &skills, id),
+                "{id}"
+            );
+        }
+        let id = 2_001_004;
+        let skill = archive
+            .root()
+            .resolve(&format!("200.img/skill/{id:07}"))
+            .unwrap()
+            .unwrap();
+        let stats = skill.resolve("level/1").unwrap().unwrap();
+        assert!(skill_cast_is_attack(
+            id,
+            &stats,
+            false,
+            skill.child("hit").unwrap().is_some(),
+            false,
+            false,
+            false
+        ));
+    }
+}
+
+#[cfg(test)]
+mod taunt_cast_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks Taunt classification"]
+    fn taunt_is_a_status_attack_despite_missing_damage_and_chance() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+        for id in [4_121_003, 4_221_003] {
+            let skill = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let level = skill.resolve("level/1").unwrap().unwrap();
+            assert_eq!(integer_property(&level, "damage"), None);
+            assert_eq!(integer_property(&level, "prop"), None);
+            assert!(skill_cast_is_attack(
+                id,
+                &level,
+                false,
+                true,
+                false,
+                is_taunt_skill(id),
+                false
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod monster_status_cast_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks Explorer monster status cast routing"]
+    fn server_area_debuffs_use_skill_casts() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+        for id in [
+            1_201_006, 1_111_007, 1_211_009, 1_311_007, 2_101_003, 2_201_003, 2_111_004, 2_211_004,
+            2_311_001, 2_311_005, 4_121_004, 4_221_004,
+        ] {
+            let path = format!("{:03}.img/skill/{id:07}/level/1", id / 10_000);
+            let level = archive.root().resolve(&path).unwrap().unwrap();
+            assert!(is_server_monster_status_cast(id));
+            assert!(
+                !skill_cast_is_attack(id, &level, false, true, false, true, false),
+                "{id}"
+            );
+        }
+        assert!(!is_server_monster_status_cast(4_111_003));
+        assert!(!is_server_monster_status_cast(4_121_003));
     }
 }

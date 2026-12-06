@@ -263,7 +263,8 @@ impl PhysicsEngine {
         let end_x = body.x + body.horizontal_speed;
         let target_y = body.y + body.vertical_speed;
         let mut limit = self.horizontal_limit(tree, body, end_x, true);
-        if let Some(wall) = tree.first_movement_wall_crossing(start, (end_x, target_y))
+        if let Some(wall) =
+            tree.first_movement_wall_crossing(start, (end_x, target_y), body.foothold_layer)
             && limit
                 .is_none_or(|linked_limit| (wall - body.x).abs() < (linked_limit - body.x).abs())
         {
@@ -614,6 +615,26 @@ mod tests {
 
             assert_eq!(body.x, 10.0);
             assert_eq!(body.horizontal_speed, 0.0);
+        }
+    }
+
+    #[test]
+    fn airborne_movement_ignores_walls_on_other_layers() {
+        for direction in [-1.0, 1.0] {
+            let ground = floor(1, 0, 0, -100, 100, 100, 100);
+            let mut unrelated_wall = floor(2, 0, 0, 0, 20, 0, 100);
+            unrelated_wall.layer = ground.layer + 1;
+            let tree = FootholdTree::new(vec![ground, unrelated_wall]).unwrap();
+            let mut body = PhysicsBody::new(-direction * 2.0, 95.0);
+            body.horizontal_speed = direction * 4.0;
+
+            PhysicsEngine.move_body(&tree, &mut body);
+
+            assert!(
+                body.x * direction > 0.0,
+                "movement stopped at another layer's wall"
+            );
+            assert_ne!(body.horizontal_speed, 0.0);
         }
     }
 
