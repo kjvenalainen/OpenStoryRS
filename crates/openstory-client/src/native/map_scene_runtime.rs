@@ -3482,6 +3482,7 @@ impl MapSceneRuntime {
         };
         let percent = update.percentage.clamp(0, 100) as u8;
         mob.hp_percent = Some(percent);
+        mob.hp_updated_at = Some(Instant::now());
         mob.hp_bar_remaining = Duration::from_secs(2);
         mob.traits.boss.then_some((mob.mob_id, percent))
     }
@@ -3894,6 +3895,7 @@ impl MapSceneRuntime {
             mob.combat.self_destructing = false;
             mob.hit_effects.clear();
             mob.hp_percent = None;
+            mob.hp_updated_at = None;
             mob.hp_bar_remaining = Duration::ZERO;
             mob.nameplate_remaining = Duration::ZERO;
             mob.jump_origin_foothold = None;

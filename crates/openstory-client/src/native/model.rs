@@ -230,7 +230,11 @@ struct SkillUiEntry {
 
 struct PendingFinalAttack {
     source_skill_id: i32,
-    skill: SkillUiEntry,
+    source_skill: Option<SkillUiEntry>,
+    target_count: usize,
+    has_area_range: bool,
+    mortal_id: i32,
+    requested_at: Instant,
     map_id: i32,
     facing_right: bool,
     weapon_type: i32,
@@ -3581,6 +3585,7 @@ struct MapMobRuntime {
     fade_remaining: Option<Duration>,
     fade_in_remaining: Option<Duration>,
     hp_percent: Option<u8>,
+    hp_updated_at: Option<Instant>,
     hp_bar_remaining: Duration,
     statuses: HashSet<(openstory_protocol::MobStatusMaskGroup, u32)>,
     control_acked: bool,

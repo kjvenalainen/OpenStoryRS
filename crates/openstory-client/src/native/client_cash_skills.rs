@@ -1475,11 +1475,6 @@ impl ClientApp {
                             attack_range,
                             if targeted_status {
                                 Some(0)
-                            } else if id == 3_221_007 {
-                                // Snipe has no damage field in v83 NX. Cosmic
-                                // determines its damage server-side; use the
-                                // client's displayed damage cap for the hit.
-                                Some(99_999)
                             } else if money_attack {
                                 integer_property(&stats, "moneyCon")
                                     .and_then(|cost| i32::try_from(cost.saturating_mul(10)).ok())

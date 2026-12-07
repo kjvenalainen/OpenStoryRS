@@ -1417,6 +1417,19 @@ impl ClientApp {
         if scene.attack_stance.is_some() {
             return;
         }
+        let target = pending.target_ids.first().and_then(|id| scene.mobs.get(id));
+        if pending.mortal_id != 0
+            && target.is_some_and(|mob| {
+                mortal_blow_in_range(scene, mob)
+                    && !mob.traits.boss
+                    && mob
+                        .hp_updated_at
+                        .is_none_or(|updated| updated < pending.requested_at)
+            })
+            && pending.requested_at.elapsed() < Duration::from_secs(3)
+        {
+            return;
+        }
         let pending = self.pending_final_attack.take().unwrap();
         if self
             .active_character
@@ -1427,11 +1440,81 @@ impl ClientApp {
         {
             return;
         }
-        self.try_local_attack_inner(
-            Some(&pending.skill),
-            Some(&pending.target_ids),
-            pending.source_skill_id,
-        );
+        let mortal_level = (pending.mortal_id != 0)
+            .then(|| learned_skill_level(&self.skill_archive, &self.skills, pending.mortal_id))
+            .flatten();
+        let mut selected = None;
+        if let Some(level) = mortal_level {
+            let threshold = integer_property(&level, "x").unwrap_or(0).clamp(0, 100) as u8;
+            let chance = integer_property(&level, "y").unwrap_or(0).clamp(0, 100) as f64 / 100.0;
+            let scene = self.map_scene.as_mut().unwrap();
+            let eligible = pending
+                .target_ids
+                .first()
+                .and_then(|id| scene.mobs.get(id))
+                .is_some_and(|mob| {
+                    mortal_blow_in_range(scene, mob)
+                        && mortal_blow_target_eligible(
+                            mob.traits.boss,
+                            mob.hp_percent,
+                            mob.hp_updated_at
+                                .is_some_and(|time| time >= pending.requested_at),
+                            threshold,
+                        )
+                });
+            if eligible && scene.next_attack_random() < chance {
+                selected = self.skill_ui_entry_by_id(pending.mortal_id);
+            }
+        }
+        if selected.is_none()
+            && let Some(source) = pending.source_skill.as_ref()
+        {
+            for &id in final_attack_skill_candidates(pending.weapon_type) {
+                if !final_attack_can_follow(
+                    id,
+                    pending.source_skill_id,
+                    pending.target_count,
+                    pending.has_area_range,
+                ) {
+                    continue;
+                }
+                if matches!(id, 11_101_002 | 13_101_002)
+                    && !self
+                        .active_buffs
+                        .values()
+                        .any(|buff| buff.skill_id == id && buff.is_active_at(Instant::now()))
+                {
+                    continue;
+                }
+                let Some(level) = learned_skill_level(&self.skill_archive, &self.skills, id) else {
+                    continue;
+                };
+                let chance =
+                    integer_property(&level, "prop").unwrap_or(0).clamp(0, 100) as f64 / 100.0;
+                if self.map_scene.as_mut().unwrap().next_attack_random() < chance {
+                    let mut followup = source.clone();
+                    followup.id = id;
+                    followup.level = self.skills.get(&id).map_or(0, |entry| entry.level);
+                    followup.damage_multiplier =
+                        integer_property(&level, "damage").unwrap_or(100).max(0) as f64 / 100.0;
+                    selected = Some(followup);
+                }
+                break;
+            }
+        }
+        if let Some(mut followup) = selected {
+            followup.attack_count = 1;
+            followup.bullet_count = 1;
+            if matches!(followup.id, 3_110_001 | 3_210_001) {
+                followup.mob_count = 1;
+            }
+            followup.fixed_damage = None;
+            self.try_local_attack_inner(
+                Some(&followup),
+                Some(&pending.target_ids),
+                pending.source_skill_id,
+            );
+        }
     }
 
     /// Heal heals players through USE_SKILL, but Cosmic expects a separate
@@ -1598,6 +1681,7 @@ impl ClientApp {
         source_skill_id: i32,
     ) {
         let skill_id = skill.map_or(0, |skill| skill.id);
+        let mortal_followup = final_targets.is_some() && matches!(skill_id, 3_110_001 | 3_210_001);
         if skill_id == 4_211_006 {
             if let Some(skill) = skill {
                 self.try_local_meso_explosion(skill);
@@ -1655,44 +1739,20 @@ impl ClientApp {
                 return;
             }
         };
-        // Bow and crossbow attacks at point-blank range normally become a
-        // melee swing. Mortal Blow can replace that swing with a skill shot.
-        let mut point_blank_swing = false;
-        if skill.is_none()
+        let point_blank_swing = skill.is_none()
             && final_targets.is_none()
             && attack_stats.attack_type == openstory_protocol::AttackType::Ranged
             && matches!(attack_stats.weapon_type, 145 | 146)
-        {
-            let close_target = self.map_scene.as_ref().is_some_and(|scene| {
+            && self.map_scene.as_ref().is_some_and(|scene| {
                 !scene
                     .nearest_attack_targets(1, [-100, 0, -50, 50], 1.0, 0, None)
                     .is_empty()
             });
-            if close_target {
-                point_blank_swing = true;
-                let mortal_id = if attack_stats.weapon_type == 145 {
-                    3_110_001
-                } else {
-                    3_210_001
-                };
-                let chance = learned_skill_level(&self.skill_archive, &self.skills, mortal_id)
-                    .and_then(|level| integer_property(&level, "prop"))
-                    .unwrap_or(0)
-                    .clamp(0, 100) as f64
-                    / 100.0;
-                let activated = chance > 0.0
-                    && self
-                        .map_scene
-                        .as_mut()
-                        .is_some_and(|scene| scene.next_attack_random() < chance);
-                if activated && let Some(mortal) = self.skill_ui_entry_by_id(mortal_id) {
-                    self.try_local_attack_inner(Some(&mortal), None, 0);
-                    return;
-                }
-            }
-        }
         let ranged_weapon = matches!(attack_stats.weapon_type, 145 | 146 | 147 | 149);
-        attack_stats.attack_type = if skill_id == 5_121_002 || is_taunt_skill(skill_id) {
+        attack_stats.attack_type = if skill_id == 5_121_002
+            || is_taunt_skill(skill_id)
+            || matches!(skill_id, 3_110_001 | 3_210_001)
+        {
             // Cosmic receives Energy Orb and Taunt through its ranged-attack handler.
             openstory_protocol::AttackType::Ranged
         } else if is_power_knockback(skill_id) || is_ninja_storm(skill_id) {
@@ -1805,8 +1865,8 @@ impl ClientApp {
                 skill.attack_count
             }
         });
-        let shadow_partner_percent = (attack_stats.attack_type
-            != openstory_protocol::AttackType::Magic)
+        let shadow_partner_percent = (!mortal_followup
+            && attack_stats.attack_type != openstory_protocol::AttackType::Magic)
             .then(|| {
                 self.active_buffs.values().find_map(|buff| {
                     (is_shadow_partner_skill(buff.skill_id) && buff.is_active_at(Instant::now()))
@@ -2023,8 +2083,11 @@ impl ClientApp {
             },
         );
         let skill_effect_speed_factor = animation_rate as f32;
-        let skill_range =
-            targeting_skill_range(skill_id, skill.and_then(|skill| skill.attack_range));
+        let skill_range = if mortal_followup {
+            Some(MORTAL_BLOW_RANGE)
+        } else {
+            targeting_skill_range(skill_id, skill.and_then(|skill| skill.attack_range))
+        };
         let attack_range = skill_range
             .or_else(|| {
                 let regular_action = skill_id == 0
@@ -2046,12 +2109,16 @@ impl ClientApp {
                     .flatten()
             })
             .unwrap_or([-400, -5, -50, 50]);
-        let (horizontal_range_multiplier, horizontal_range_bonus) = area_attack_range_parameters(
-            target_count,
-            skill_range.is_some(),
-            horizontal_range_multiplier,
-            horizontal_range_bonus,
-        );
+        let (horizontal_range_multiplier, horizontal_range_bonus) = if mortal_followup {
+            (1.0, 0)
+        } else {
+            area_attack_range_parameters(
+                target_count,
+                skill_range.is_some(),
+                horizontal_range_multiplier,
+                horizontal_range_bonus,
+            )
+        };
         let skill_hit_delays = attack_hit_delays(
             &self.character_archive,
             &self.skill_archive,
@@ -2063,15 +2130,19 @@ impl ClientApp {
             Some(animation_rate),
             usize::from(hit_count.clamp(1, 15)),
         );
-        let target_reach = stepped_target_reach(
-            attack_stats.attack_type,
-            attack_stats.weapon_type,
-            skill_id,
-            target_count,
-            skill_range.is_some(),
-            horizontal_range_multiplier,
-            horizontal_range_bonus,
-        );
+        let target_reach = if mortal_followup {
+            None
+        } else {
+            stepped_target_reach(
+                attack_stats.attack_type,
+                attack_stats.weapon_type,
+                skill_id,
+                target_count,
+                skill_range.is_some(),
+                horizontal_range_multiplier,
+                horizontal_range_bonus,
+            )
+        };
         let held_ms = self
             .gameplay_input
             .released_skill_charge
@@ -2242,13 +2313,20 @@ impl ClientApp {
                     if skill_id == 3_101_005 && target_index == 0 {
                         target_attack_stats.skill_damage_multiplier = 0.5;
                     }
-                    let (damage, critical) = basic_attack_damage_with_options(
-                        scene,
-                        target_attack_stats,
-                        damage_target,
-                        after,
-                        skill_id == 3_101_005,
-                    );
+                    let (damage, critical) = if mortal_followup || skill_id == 3_221_007 {
+                        (
+                            high_skill_damage(scene.next_attack_random()),
+                            skill_id == 3_221_007,
+                        )
+                    } else {
+                        basic_attack_damage_with_options(
+                            scene,
+                            target_attack_stats,
+                            damage_target,
+                            after,
+                            skill_id == 3_101_005,
+                        )
+                    };
                     // The server applies Shadow Web's chance only to targets with
                     // positive attack damage. Its actual status roll remains server-side.
                     let damage = shadow_web_packet_damage(
@@ -2659,50 +2737,39 @@ impl ClientApp {
                 }
             }
         }
-        if final_targets.is_none()
-            && skill.is_some()
-            && !status_only_skill
-            && !attack_stats.magic_damage
-            && !final_attack_targets.is_empty()
-        {
-            for &final_id in final_attack_skill_candidates(attack_stats.weapon_type) {
-                if !final_attack_can_follow(final_id, skill_id, target_count, skill_range.is_some())
-                {
-                    continue;
+        if final_targets.is_none() && !final_attack_targets.is_empty() {
+            let mortal_id = if target_count == 1 {
+                match attack_stats.weapon_type {
+                    145 => 3_110_001,
+                    146 => 3_210_001,
+                    _ => 0,
                 }
-                if matches!(final_id, 11_101_002 | 13_101_002)
-                    && !self
-                        .active_buffs
-                        .values()
-                        .any(|buff| buff.skill_id == final_id && buff.is_active_at(now))
-                {
-                    continue;
-                }
-                let Some(level) = learned_skill_level(&self.skill_archive, &self.skills, final_id)
-                else {
-                    continue;
-                };
-                let chance =
-                    integer_property(&level, "prop").unwrap_or(0).clamp(0, 100) as f64 / 100.0;
-                if scene.next_attack_random() < chance {
-                    let mut followup = skill.unwrap().clone();
-                    followup.id = final_id;
-                    followup.level = self.skills.get(&final_id).map_or(0, |entry| entry.level);
-                    followup.damage_multiplier =
-                        integer_property(&level, "damage").unwrap_or(100).max(0) as f64 / 100.0;
-                    followup.attack_count = 1;
-                    followup.bullet_count = 1;
-                    followup.fixed_damage = None;
-                    self.pending_final_attack = Some(PendingFinalAttack {
-                        source_skill_id: skill_id,
-                        skill: followup,
-                        map_id: scene.map_id,
-                        facing_right: scene.facing_right,
-                        weapon_type: attack_stats.weapon_type,
-                        target_ids: final_attack_targets.clone(),
-                    });
-                }
-                break;
+            } else {
+                0
+            };
+            let mortal_id = if mortal_id != 0
+                && learned_skill_level(&self.skill_archive, &self.skills, mortal_id).is_some()
+            {
+                mortal_id
+            } else {
+                0
+            };
+            let final_source = (!status_only_skill && !attack_stats.magic_damage)
+                .then(|| skill.cloned())
+                .flatten();
+            if mortal_id != 0 || final_source.is_some() {
+                self.pending_final_attack = Some(PendingFinalAttack {
+                    source_skill_id: skill_id,
+                    source_skill: final_source,
+                    target_count,
+                    has_area_range: skill_range.is_some(),
+                    mortal_id,
+                    requested_at: now,
+                    map_id: scene.map_id,
+                    facing_right: scene.facing_right,
+                    weapon_type: attack_stats.weapon_type,
+                    target_ids: final_attack_targets,
+                });
             }
         }
         // Dark Sight ends when the character attacks. Clear it locally now so
@@ -5426,5 +5493,102 @@ mod traction_tests {
         ));
         assert_eq!(effective_ground_traction(ice, false), ice);
         assert_eq!(effective_ground_traction(normal, false), normal);
+    }
+}
+
+const MORTAL_BLOW_RANGE: [i16; 4] = [-140, 0, -50, 50];
+fn high_skill_damage(random: f64) -> i32 {
+    995_000 + (random.clamp(0.0, 1.0) * 5_000.0).floor().min(4_999.0) as i32
+}
+
+fn mortal_blow_in_range(scene: &MapSceneRuntime, mob: &MapMobRuntime) -> bool {
+    mob.current_bounds().is_some_and(|bounds| {
+        mortal_blow_bounds_in_range(scene.player.x, scene.player.y, scene.facing_right, bounds)
+    })
+}
+
+fn mortal_blow_bounds_in_range(
+    player_x: f64,
+    player_y: f64,
+    facing_right: bool,
+    (left, top, right, bottom): (f64, f64, f64, f64),
+) -> bool {
+    let (range_left, range_right) =
+        attack_horizontal_bounds(player_x, facing_right, MORTAL_BLOW_RANGE, 1.0, 0);
+    range_left <= right
+        && range_right >= left
+        && player_y + f64::from(MORTAL_BLOW_RANGE[2]) <= bottom
+        && player_y + f64::from(MORTAL_BLOW_RANGE[3]) >= top
+}
+
+fn mortal_blow_target_eligible(
+    is_boss: bool,
+    hp_percent: Option<u8>,
+    fresh: bool,
+    threshold: u8,
+) -> bool {
+    !is_boss && fresh && hp_percent.is_some_and(|hp| hp > 0 && hp < threshold)
+}
+
+#[cfg(test)]
+mod mortal_blow_tests {
+    use super::*;
+
+    #[test]
+    fn high_skill_damage_roll_covers_the_inclusive_range() {
+        assert_eq!(high_skill_damage(0.0), 995_000);
+        assert_eq!(high_skill_damage(0.5), 997_500);
+        assert_eq!(high_skill_damage(1.0), 999_999);
+    }
+
+    #[test]
+    fn requires_fresh_post_attack_hp_at_or_below_threshold() {
+        assert!(!mortal_blow_target_eligible(false, Some(50), true, 50));
+        assert!(mortal_blow_target_eligible(false, Some(49), true, 50));
+        assert!(!mortal_blow_target_eligible(false, Some(51), true, 50));
+        assert!(!mortal_blow_target_eligible(true, Some(10), true, 50));
+        assert!(!mortal_blow_target_eligible(false, Some(10), false, 50));
+        assert!(!mortal_blow_target_eligible(false, None, true, 50));
+        assert!(!mortal_blow_target_eligible(false, Some(1), true, 1));
+    }
+
+    #[test]
+    fn range_is_a_140_pixel_hitbox_in_front() {
+        assert!(mortal_blow_bounds_in_range(
+            0.0,
+            0.0,
+            true,
+            (140.0, -40.0, 180.0, 0.0)
+        ));
+        assert!(!mortal_blow_bounds_in_range(
+            0.0,
+            0.0,
+            true,
+            (141.0, -40.0, 181.0, 0.0)
+        ));
+        assert!(!mortal_blow_bounds_in_range(
+            0.0,
+            0.0,
+            true,
+            (-40.0, -40.0, -1.0, 0.0)
+        ));
+        assert!(mortal_blow_bounds_in_range(
+            0.0,
+            0.0,
+            false,
+            (-180.0, -40.0, -140.0, 0.0)
+        ));
+        assert!(!mortal_blow_bounds_in_range(
+            0.0,
+            0.0,
+            false,
+            (-181.0, -40.0, -141.0, 0.0)
+        ));
+        assert!(!mortal_blow_bounds_in_range(
+            0.0,
+            0.0,
+            true,
+            (10.0, 51.0, 30.0, 80.0)
+        ));
     }
 }

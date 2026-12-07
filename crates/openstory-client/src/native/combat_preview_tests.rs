@@ -1005,6 +1005,7 @@ pub(super) fn scene_with_mob() -> MapSceneRuntime {
             fade_remaining: None,
             fade_in_remaining: None,
             hp_percent: None,
+            hp_updated_at: None,
             hp_bar_remaining: Duration::ZERO,
             statuses: HashSet::new(),
             control_acked: false,

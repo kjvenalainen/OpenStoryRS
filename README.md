@@ -371,7 +371,14 @@ attack bonus it provides, use the v83 ranged packet and range, and animate the p
 Remote ranged attacks also animate their server-reported projectile; the server owns ammo
 consumption. Fighter, Page, Spearman, Hunter, and Crossbowman Final Attack
 can follow a damaging non-area skill when the matching weapon is equipped, using the learned NX chance
-and damage. Dawn Warrior and Wind Archer Final Attack also require their active buff. Incoming attack broadcasts animate remote characters with weapon-specific NX
+and damage. Ranger and Sniper Mortal Blow can follow a regular attack or single-target
+skill against a non-boss monster within 140 pixels in front of the character.
+The client checks Mortal Blow's learned kill chance before Final Attack and schedules at most
+one follow-up. To account for whole-percent HP reports, Mortal Blow requires reported HP
+below the learned threshold (49% or less for a 50% threshold). The server applies its
+damage sent by the client and determines the outcome of attacks. Mortal Blow and Snipe
+roll between 995,000 and 999,999 damage per hit.
+Dawn Warrior and Wind Archer Final Attack also require their active buff. Incoming attack broadcasts animate remote characters with weapon-specific NX
 stances and show normal, critical, or miss feedback above mobs. `DAMAGE_PLAYER` packets
 show bounded damage/miss indicators and server-directed recoil above remote characters;
 `LEFT_KNOCK_BACK` applies the v83 leftward movement impulse to the local player.
@@ -466,7 +473,7 @@ weapon projectile. Projectile skills load
 their root or per-level `ball` frames from `Skill.nx` for local and remote attacks, and fly
 toward each reported target; ordinary
 ranged attacks continue to use the equipped ammo art. Snipe uses the ranged attack path and
-displays the client damage cap; Cosmic determines its actual damage. Learned Eye of Amazon and Keen Eyes
+sends its locally rolled damage to the server. Learned Eye of Amazon and Keen Eyes
 extend matching bow, crossbow, and claw attack ranges from their NX level values. Close skills
 that use the regular weapon action and lack a custom hit rectangle use the equipped weapon's
 afterimage range. Hit effects and hit sounds follow each attack delay and projectile flight;

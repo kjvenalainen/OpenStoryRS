@@ -2925,6 +2925,7 @@ impl ClientApp {
             fade_remaining: None,
             fade_in_remaining: spawn.is_new_spawn.then_some(MOB_FADE_DURATION),
             hp_percent: None,
+            hp_updated_at: None,
             hp_bar_remaining: Duration::ZERO,
             statuses: HashSet::new(),
             control_acked: false,
