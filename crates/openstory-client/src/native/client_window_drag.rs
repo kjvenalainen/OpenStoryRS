@@ -646,6 +646,7 @@ impl ClientApp {
             | DialogWindow::KeyConfig
             | DialogWindow::Settings
             | DialogWindow::Whisper
+            | DialogWindow::Buddy
             | DialogWindow::GuildBbs
             | DialogWindow::EventList
             | DialogWindow::ChannelSwitch => 18.0,

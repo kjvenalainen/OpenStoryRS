@@ -1373,9 +1373,10 @@ impl ClientApp {
                     return;
                 }
                 1 => {
-                    // The key-down handler already toggled buffs. Holding the key
+                    // Beginner skills activate once per key press; held buffs
                     // must not repeatedly flip their auto-recast state.
-                    if openstory_core::combat::is_white_knight_charge_buff(binding.action)
+                    if super::client_cash_skills::is_beginner_skill(binding.action)
+                        || openstory_core::combat::is_white_knight_charge_buff(binding.action)
                         || super::client_cash_skills::held_skill_is_toggleable_buff(
                             &self.skill_archive,
                             &self.skills,
@@ -3151,6 +3152,8 @@ impl ClientApp {
         }
         if self.current_field.is_some() {
             self.refresh_quickslots_texture();
+            self.refresh_key_config_texture();
+            self.refresh_skill_book_texture();
         }
     }
 
@@ -3399,6 +3402,7 @@ impl ClientApp {
                             Some(3) => {
                                 self.chat_target = ChatTarget::Public;
                                 self.chat_input = "/trade ".to_owned();
+                                self.chat_caret = self.chat_input.len();
                                 self.chat_open = true;
                                 self.chat_input_focused = true;
                                 self.refresh_chat_texture();
@@ -3524,8 +3528,6 @@ impl ClientApp {
         }
         let now = Instant::now();
         self.quickslot_cooldown_refreshed_at = Some(now);
-        self.skill_cooldowns
-            .retain(|_, cooldown| cooldown.expires_at > now);
         let fallback = default_keymap_bindings();
         let bindings = self
             .key_config_draft
@@ -3553,21 +3555,9 @@ impl ClientApp {
             if binding.kind != 1 {
                 return 0.0;
             }
-            let Some(cooldown) = self.skill_cooldowns.get(&binding.action) else {
-                return 0.0;
-            };
-            let total = cooldown
-                .expires_at
-                .saturating_duration_since(cooldown.started_at)
-                .as_secs_f32();
-            if total <= 0.0 {
-                return 0.0;
-            }
-            cooldown
-                .expires_at
-                .saturating_duration_since(now)
-                .as_secs_f32()
-                / total
+            self.skill_cooldowns
+                .get(&binding.action)
+                .map_or(0.0, |cooldown| cooldown.remaining(now))
         });
         let pixels = render_quickslot_panel_pixels(
             quickslot_background_image(&self.legacy_ui_archive),
@@ -3691,6 +3681,8 @@ impl ClientApp {
             self.key_config_scroll_row,
             &self.key_config_actions,
             &self.auto_buff_skills,
+            &self.skill_cooldowns,
+            Instant::now(),
             &mut self.inventory_icon_cache,
             &counts,
         );

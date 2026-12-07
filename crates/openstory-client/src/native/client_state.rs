@@ -6,6 +6,19 @@ struct SkillCooldownState {
     expires_at: Instant,
 }
 
+impl SkillCooldownState {
+    fn remaining(self, now: Instant) -> f32 {
+        let total = self
+            .expires_at
+            .saturating_duration_since(self.started_at)
+            .as_secs_f32();
+        if total == 0.0 {
+            return 0.0;
+        }
+        (self.expires_at.saturating_duration_since(now).as_secs_f32() / total).clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PendingScriptedQuestEnd {
     quest_id: i16,
@@ -63,11 +76,17 @@ struct ClientApp {
     pet_interaction_frames_cache:
         HashMap<(i32, bool, u8, bool), Option<(String, Vec<ProjectileFrameRuntime>)>>,
     skill_projectile_cache: HashMap<(i32, u8), Option<Vec<ProjectileFrameRuntime>>>,
-    skill_effect_cache: HashMap<(i32, u8, u8, bool, Option<u8>), Vec<CharacterSkillEffectAnimation>>,
+    skill_effect_cache:
+        HashMap<(i32, u8, u8, bool, Option<u8>), Vec<CharacterSkillEffectAnimation>>,
     skill_point_effect_cache: HashMap<i32, Option<Vec<ProjectileFrameRuntime>>>,
     mob_skill_visual_cache: HashMap<(u8, u8, bool), Option<(Vec<ProjectileFrameRuntime>, i8)>>,
     player_mob_visual_cache: HashMap<i32, Option<(Vec<ProjectileFrameRuntime>, i8, bool)>>,
-    doom_mob_visual_cache: Option<(Arc<HashMap<MobMotion, Vec<MobFrameRuntime>>>, bool, bool, MobTraits)>,
+    doom_mob_visual_cache: Option<(
+        Arc<HashMap<MobMotion, Vec<MobFrameRuntime>>>,
+        bool,
+        bool,
+        MobTraits,
+    )>,
     mob_disease_effect_cache: HashMap<(u16, u16), Vec<CharacterSkillEffectAnimation>>,
     character_effect_cache: HashMap<(i8, i8), Vec<CharacterSkillEffectAnimation>>,
     field_effect_cache: HashMap<String, Vec<ProjectileFrameRuntime>>,
@@ -96,6 +115,8 @@ struct ClientApp {
     field_textures: Vec<GpuTexture>,
     account_text: String,
     password_text: String,
+    account_caret: usize,
+    password_caret: usize,
     focused_field: LoginField,
     login_caret_visible: bool,
     next_login_caret_toggle: Instant,
@@ -188,6 +209,7 @@ struct ClientApp {
     status_messages: VecDeque<StatusMessageRuntime>,
     chat_lines: VecDeque<ChatLine>,
     chat_input: String,
+    chat_caret: usize,
     chat_history: chat_history::ChatHistory,
     chat_modifiers: winit::keyboard::ModifiersState,
     chat_key_text_for_ime_dedup: Option<String>,

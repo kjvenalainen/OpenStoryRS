@@ -326,7 +326,11 @@ fn simultaneous_mob_status_visuals_survive_hits_and_cancel_independently() {
             first_mask: 0,
             second_mask: flag,
             entries: vec![openstory_protocol::MobStatusEntry {
-                group, flag, value: 1, skill_id: 2_101_005, duration: 5000,
+                group,
+                flag,
+                value: 1,
+                skill_id: 2_101_005,
+                duration: 5000,
             }],
         });
         scene.show_mob_skill_visual(1, frames.clone(), 2, Some((group, flag)));
@@ -335,40 +339,72 @@ fn simultaneous_mob_status_visuals_survive_hits_and_cancel_independently() {
     for _ in 0..40 {
         scene.show_mob_skill_visual(1, frames.clone(), 2, None);
     }
-    assert_eq!(scene.mobs[&1].hit_effects.iter().filter(|effect| effect.status.is_some()).count(), 4);
+    assert_eq!(
+        scene.mobs[&1]
+            .hit_effects
+            .iter()
+            .filter(|effect| effect.status.is_some())
+            .count(),
+        4
+    );
     scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
-        object_id: 1, first_mask: 0, second_mask: 0x80,
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x80,
     });
     scene.advance_mobs(1);
     let mob = &scene.mobs[&1];
     assert_eq!(mob.status_tint(), [0.25, 0.7, 0.5]);
-    assert_eq!(mob.hit_effects.iter().filter(|effect| effect.status.is_some()).count(), 3);
-    assert!(mob.hit_effects.iter().all(|effect| effect.status != Some((group, 0x80))));
+    assert_eq!(
+        mob.hit_effects
+            .iter()
+            .filter(|effect| effect.status.is_some())
+            .count(),
+        3
+    );
+    assert!(
+        mob.hit_effects
+            .iter()
+            .all(|effect| effect.status != Some((group, 0x80)))
+    );
 }
 
 #[test]
 fn mage_and_bowman_freeze_sources_remain_frozen_until_server_cancels() {
     let group = openstory_protocol::MobStatusMaskGroup::Second;
     for skill_id in [
-        2_201_004, 2_211_002, 2_211_006, 2_221_007, 2_221_003, 2_121_003,
-        2_121_006, 2_121_005, 3_211_003, 3_221_005,
+        2_201_004, 2_211_002, 2_211_006, 2_221_007, 2_221_003, 2_121_003, 2_121_006, 2_121_005,
+        3_211_003, 3_221_005,
     ] {
         let mut scene = scene_with_mob();
         let demon = matches!(skill_id, 2_121_003 | 2_221_003);
-        let flags = if demon { vec![0x100, 0x200] } else { vec![0x100] };
+        let flags = if demon {
+            vec![0x100, 0x200]
+        } else {
+            vec![0x100]
+        };
         scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
             object_id: 1,
             first_mask: 0,
             second_mask: if demon { 0x300 } else { 0x100 },
-            entries: flags.into_iter().map(|flag| openstory_protocol::MobStatusEntry {
-                group, flag, value: 1, skill_id, duration: -1,
-            }).collect(),
+            entries: flags
+                .into_iter()
+                .map(|flag| openstory_protocol::MobStatusEntry {
+                    group,
+                    flag,
+                    value: 1,
+                    skill_id,
+                    duration: -1,
+                })
+                .collect(),
         });
         scene.advance_mobs(10);
         assert!(scene.mobs[&1].is_frozen(), "skill {skill_id}");
         assert!(scene.mobs[&1].is_immobilized(), "skill {skill_id}");
         scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
-            object_id: 1, first_mask: 0, second_mask: 0x100,
+            object_id: 1,
+            first_mask: 0,
+            second_mask: 0x100,
         });
         assert!(!scene.mobs[&1].is_frozen(), "skill {skill_id}");
         if demon {
@@ -605,17 +641,29 @@ fn render_mob_magic_previews() {
             let group = openstory_protocol::MobStatusMaskGroup::Second;
             for (flag, skill_id) in [(0x100, 2_201_004), (0x10, 3_221_006)] {
                 scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
-                    object_id: 1, first_mask: 0, second_mask: flag,
+                    object_id: 1,
+                    first_mask: 0,
+                    second_mask: flag,
                     entries: vec![openstory_protocol::MobStatusEntry {
-                        group, flag, value: 1, skill_id, duration: -1,
+                        group,
+                        flag,
+                        value: 1,
+                        skill_id,
+                        duration: -1,
                     }],
                 });
             }
-            let (frames, pos, repeat) = append_player_mob_status_impact(
-                &mut art, &skills, 3_221_006, &mut cache,
-            ).unwrap().unwrap();
+            let (frames, pos, repeat) =
+                append_player_mob_status_impact(&mut art, &skills, 3_221_006, &mut cache)
+                    .unwrap()
+                    .unwrap();
             let draws: Vec<_> = art.iter().enumerate().map(|(i, s)| (i, s.rect)).collect();
-            scene.show_mob_skill_visual(1, projectile_frames_runtime(frames, &draws), pos, repeat.then_some((group, 0x10)));
+            scene.show_mob_skill_visual(
+                1,
+                projectile_frames_runtime(frames, &draws),
+                pos,
+                repeat.then_some((group, 0x10)),
+            );
             scene.mobs.get_mut(&1).unwrap().hit_effects[0].frame_index = 3;
         } else if name == "monster-doom" {
             let (frames, no_flip, faces_right, _, _) =

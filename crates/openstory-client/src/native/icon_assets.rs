@@ -133,30 +133,18 @@ fn render_quickslot_panel_pixels(
                 y,
                 32,
             );
-            let shadow_height = (32.0 * cooldown_remaining[slot].clamp(0.0, 1.0)).ceil() as usize;
-            if shadow_height > 0 {
-                const SHADOW_ALPHA: u16 = 160;
-                for target_y in (32 - shadow_height)..32 {
-                    let source_y = target_y * *icon_height as usize / 32;
-                    for target_x in 0..32 {
-                        let source_x = target_x * *icon_width as usize / 32;
-                        let source_index = (source_y * *icon_width as usize + source_x) * 4;
-                        let source_alpha = u16::from(icon[source_index + 3]);
-                        if source_alpha == 0 {
-                            continue;
-                        }
-                        let shadow_alpha = SHADOW_ALPHA * source_alpha / 255;
-                        let inverse = 255 - shadow_alpha;
-                        let destination_index = ((y + target_y) * WIDTH + x + target_x) * 4;
-                        for channel in 0..3 {
-                            pixels[destination_index + channel] = (u16::from(
-                                pixels[destination_index + channel],
-                            ) * inverse
-                                / 255) as u8;
-                        }
-                    }
-                }
-            }
+            shade_cooldown_icon(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                icon,
+                *icon_width as usize,
+                *icon_height as usize,
+                x,
+                y,
+                32,
+                cooldown_remaining[slot],
+            );
         }
         if item_counts[slot] > 0 {
             let _ = draw_item_stack_count(
@@ -429,7 +417,8 @@ fn append_map_background_frame(
     };
     // These v83 backdrops were authored as single images for an 800px view.
     // Extend them across wider views without repeating unrelated scenery.
-    let extend_backdrop = kind == 0 && cache_entry.0 > 0
+    let extend_backdrop = kind == 0
+        && cache_entry.0 > 0
         && matches!(
             path,
             "Back/dryRock.img/back/1"
@@ -467,8 +456,12 @@ fn append_map_background_frame(
         map_background_origin(origin.1, repeat_y, height),
     );
     // Preserve offscreen moving art so it can scroll into view.
-    if (repeat_x.is_none() && !horizontal_scrolls && (start.0 + width <= 0.0 || start.0 >= view_width))
-        || (repeat_y.is_none() && !vertical_scrolls && (start.1 + height <= 0.0 || start.1 >= 768.0))
+    if (repeat_x.is_none()
+        && !horizontal_scrolls
+        && (start.0 + width <= 0.0 || start.0 >= view_width))
+        || (repeat_y.is_none()
+            && !vertical_scrolls
+            && (start.1 + height <= 0.0 || start.1 >= 768.0))
     {
         return Ok(None);
     }
@@ -779,5 +772,68 @@ fn string_property(node: &openstory_assets::NxNode, name: &str) -> Option<String
     {
         NodeValue::String(value) => Some(value),
         _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shade_cooldown_icon(
+    canvas: &mut [u8],
+    width: usize,
+    height: usize,
+    icon: &[u8],
+    icon_width: usize,
+    icon_height: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+    remaining: f32,
+) {
+    if icon_width == 0 || icon_height == 0 || size == 0 {
+        return;
+    }
+    let shadow_height = (size as f32 * remaining.clamp(0.0, 1.0)).ceil() as usize;
+    for target_y in size - shadow_height..size {
+        for target_x in 0..size {
+            if x + target_x >= width || y + target_y >= height {
+                continue;
+            }
+            let source_index =
+                ((target_y * icon_height / size) * icon_width + target_x * icon_width / size) * 4;
+            let inverse = 255 - 160 * u16::from(icon[source_index + 3]) / 255;
+            let destination = ((y + target_y) * width + x + target_x) * 4;
+            for channel in 0..3 {
+                canvas[destination + channel] =
+                    (u16::from(canvas[destination + channel]) * inverse / 255) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cooldown_shade_tests {
+    use super::*;
+
+    #[test]
+    fn shade_rises_from_bottom_and_respects_icon_transparency() {
+        let mut canvas = vec![200; 4 * 4 * 4];
+        let mut icon = vec![255; 4 * 4 * 4];
+        icon[(2 * 4 + 1) * 4 + 3] = 0;
+        shade_cooldown_icon(&mut canvas, 4, 4, &icon, 4, 4, 0, 0, 4, 0.5);
+        assert_eq!(canvas[0], 200);
+        assert_eq!(canvas[(2 * 4) * 4], 74);
+        assert_eq!(canvas[(2 * 4 + 1) * 4], 200);
+        assert_eq!(canvas[(3 * 4) * 4], 74);
+    }
+
+    #[test]
+    fn cooldown_fraction_clamps_at_start_and_expiry() {
+        let start = Instant::now();
+        let cooldown = SkillCooldownState {
+            started_at: start,
+            expires_at: start + Duration::from_secs(10),
+        };
+        assert_eq!(cooldown.remaining(start), 1.0);
+        assert_eq!(cooldown.remaining(start + Duration::from_secs(5)), 0.5);
+        assert_eq!(cooldown.remaining(start + Duration::from_secs(11)), 0.0);
     }
 }

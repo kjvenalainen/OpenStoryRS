@@ -537,13 +537,17 @@ impl ClientApp {
         }
         if !map_loading
             && self.current_field.is_some()
-            && self.show_quickslots
             && !self.skill_cooldowns.is_empty()
             && self
                 .quickslot_cooldown_refreshed_at
                 .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_millis(50))
         {
+            self.quickslot_cooldown_refreshed_at = Some(now);
             self.refresh_quickslots_texture();
+            self.refresh_key_config_texture();
+            self.refresh_skill_book_texture();
+            self.skill_cooldowns
+                .retain(|_, cooldown| cooldown.expires_at > now);
         }
         if was_riding
             && !self.active_buffs.contains_key(&character_buff_key(
@@ -1284,6 +1288,9 @@ impl ClientApp {
             if contains(layout.input) {
                 if layout.clear.is_some_and(contains) {
                     self.minimap_search.clear();
+                } else {
+                    self.minimap_search
+                        .click_caret(&self.font, cursor.x, layout.input);
                 }
                 self.minimap_search.focused = true;
                 self.gameplay_input = GameplayInput::default();

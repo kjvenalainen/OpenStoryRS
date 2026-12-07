@@ -120,6 +120,7 @@ pub(super) struct NpcSearch {
     pub layout: Option<SearchLayout>,
     pub key_text_for_ime_dedup: Option<String>,
     query: String,
+    caret: usize,
     first_result: usize,
     active_result: usize,
     selected: Option<NpcSelection>,
@@ -151,20 +152,50 @@ impl NpcSearch {
 
     pub fn clear(&mut self) {
         self.query.clear();
+        self.caret = 0;
         self.selected = None;
         self.reset_results();
     }
 
     pub fn edit(&mut self, text: &str) {
-        let remaining = MAX_MAP_LABEL_CHARS.saturating_sub(self.query.chars().count());
-        self.query
-            .extend(text.chars().filter(|c| !c.is_control()).take(remaining));
+        super::text_input::insert_text(&mut self.query, &mut self.caret, text, MAX_MAP_LABEL_CHARS);
         self.reset_results();
     }
 
     pub fn backspace(&mut self) {
-        self.query.pop();
+        super::text_input::backspace(&mut self.query, &mut self.caret);
         self.reset_results();
+    }
+
+    pub fn move_caret(&mut self, right: bool) {
+        self.caret = if right {
+            super::text_input::move_right(&self.query, self.caret)
+        } else {
+            super::text_input::move_left(&self.query, self.caret)
+        };
+    }
+
+    pub fn click_caret(&mut self, font: &Font, x: f32, input: HitRect) {
+        let width = input.width
+            - if !self.query.is_empty() || self.selected.is_some() {
+                23.0
+            } else {
+                10.0
+            };
+        let start = super::text_input::visible_start(
+            font,
+            &self.query,
+            self.caret,
+            SEARCH_TEXT_SIZE,
+            width,
+        );
+        self.caret = super::text_input::caret_at_x(
+            font,
+            &self.query,
+            start,
+            x - input.x - 4.0,
+            SEARCH_TEXT_SIZE,
+        );
     }
 
     fn reset_results(&mut self) {
@@ -1057,12 +1088,14 @@ fn draw_npc_search(
     let text_width = width - if has_clear { 23.0 } else { 10.0 };
     let text_top = y + 3.0;
     if search.focused && !search.query.is_empty() {
-        let query = search
-            .query
-            .char_indices()
-            .map(|(start, _)| &search.query[start..])
-            .find(|tail| measure_text(font, tail, SEARCH_TEXT_SIZE) <= text_width)
-            .unwrap_or_default();
+        let start = super::text_input::visible_start(
+            font,
+            &search.query,
+            search.caret,
+            SEARCH_TEXT_SIZE,
+            text_width,
+        );
+        let query = &search.query[start..];
         canvas.draw_text(
             font,
             query,
@@ -1072,7 +1105,9 @@ fn draw_npc_search(
             TEXT,
             text_width,
         );
-        let caret_x = x + 4.0 + measure_text(font, query, SEARCH_TEXT_SIZE).ceil();
+        let caret = super::text_input::clamp_cursor(&search.query, search.caret);
+        let caret_x =
+            x + 4.0 + measure_text(font, &search.query[start..caret], SEARCH_TEXT_SIZE).ceil();
         canvas.fill_rect(caret_x, y + 4.0, 1.0, 12.0, BORDER);
     } else {
         let (label, color) = if search.query.is_empty() {

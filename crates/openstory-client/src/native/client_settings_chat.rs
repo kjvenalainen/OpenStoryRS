@@ -346,6 +346,7 @@ impl ClientApp {
             } else {
                 &self.chat_input
             },
+            self.chat_caret,
             self.chat_open && !item_megaphone_open,
             self.chat_scroll,
             self.chat_input_focused && !item_megaphone_open,

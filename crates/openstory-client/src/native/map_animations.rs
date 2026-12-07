@@ -1114,9 +1114,15 @@ fn append_skill_hit_effects(
     let Some((path, source)) = selected else {
         return Ok(Vec::new());
     };
-    let pos = integer_property(&source, "pos")
-        .unwrap_or(0)
-        .clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8;
+    // Arrow Eruption rises from the target's feet, even when its NX hit
+    // animation omits the position property (which otherwise means head).
+    let pos = if skill_id == 3_211_004 {
+        1
+    } else {
+        integer_property(&source, "pos")
+            .unwrap_or(0)
+            .clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8
+    };
     let z = integer_property(&source, "z")
         .unwrap_or(0)
         .clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8;

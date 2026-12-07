@@ -670,6 +670,7 @@ pub(super) fn build_scene(
                 FIELD_X,
                 ACCOUNT_Y,
                 "preview:account",
+                Some(3),
             ));
             scene.sprites.push(field_sprite(
                 font,
@@ -677,6 +678,7 @@ pub(super) fn build_scene(
                 FIELD_X,
                 PASSWORD_Y,
                 "preview:password",
+                None,
             ));
             if name == "page-login-active" {
                 let mut button_draws = HashSet::new();
@@ -716,6 +718,8 @@ pub(super) fn build_scene(
         | "page-world-map-current"
         | "page-world-map-zipangu"
         | "page-world-map-overview"
+        | "page-world-map-overview-zipangu-hover"
+        | "page-world-map-overview-region-hover"
         | "page-world-map-link"
         | "page-world-map-marker"
         | "page-world-map-search"
@@ -752,7 +756,12 @@ pub(super) fn build_scene(
                 } else {
                     100_000_000
                 },
-                if name == "page-world-map-overview" {
+                if matches!(
+                    name,
+                    "page-world-map-overview"
+                        | "page-world-map-overview-zipangu-hover"
+                        | "page-world-map-overview-region-hover"
+                ) {
                     Some("WorldMap")
                 } else {
                     matches!(
@@ -766,6 +775,11 @@ pub(super) fn build_scene(
                 },
                 true,
                 query,
+                if name == "page-world-map-search" {
+                    5
+                } else {
+                    query.len()
+                },
                 if search_pending { "" } else { query },
                 search_pending,
                 matches!(
@@ -776,7 +790,11 @@ pub(super) fn build_scene(
                 ),
                 Some(&search_catalog),
                 0,
-                (name == "page-world-map-link").then_some(0),
+                match name {
+                    "page-world-map-link" | "page-world-map-overview-zipangu-hover" => Some(0),
+                    "page-world-map-overview-region-hover" => Some(1),
+                    _ => None,
+                },
                 (name == "page-world-map-marker").then_some(0),
                 matches!(name, "page-world-map-result" | "page-world-map-selected")
                     .then_some(200_000_000),
@@ -988,6 +1006,7 @@ pub(super) fn build_scene(
             Ok(scene)
         }
         "panel-keyboard-settings"
+        | "panel-keyboard-settings-cooldown"
         | "panel-keyboard-settings-skill-tooltip"
         | "panel-keyboard-settings-empty"
         | "panel-keyboard-settings-capture"
@@ -1011,6 +1030,7 @@ pub(super) fn build_scene(
         | "panel-equipment-inventory"
         | "panel-equipment-inventory-scroll-drop"
         | "panel-skill-inventory"
+        | "panel-skill-inventory-cooldown"
         | "panel-skill-inventory-disabled"
         | "panel-skill-inventory-beginner"
         | "panel-skill-inventory-beginner-job"
@@ -1377,6 +1397,8 @@ pub(super) fn build_minimap_scene(
         search.edit("maple");
         if name == "hud-minimap-npc-search" {
             search.focused = true;
+            search.move_caret(false);
+            search.move_caret(false);
         } else {
             search.select(map_id, 1, markers[1].x, markers[1].y, start);
             if name.ends_with("-dim") {
@@ -1853,6 +1875,7 @@ pub(super) fn write_widescreen_layout_preview(
         font,
         &lines,
         "",
+        0,
         true,
         0,
         false,
@@ -3878,6 +3901,7 @@ fn build_native_window_scene(
     // share the same anchor; their NX origins provide the authored offsets.
     let layers: &[(&str, f32, f32)] = match name {
         "panel-keyboard-settings"
+        | "panel-keyboard-settings-cooldown"
         | "panel-keyboard-settings-skill-tooltip"
         | "panel-keyboard-settings-empty"
         | "panel-keyboard-settings-capture"
@@ -3899,6 +3923,7 @@ fn build_native_window_scene(
         "panel-meso-drop" => &[],
         name if equipment_preview_tab(name).is_some() => &[],
         "panel-skill-inventory"
+        | "panel-skill-inventory-cooldown"
         | "panel-skill-inventory-disabled"
         | "panel-skill-inventory-beginner"
         | "panel-skill-inventory-beginner-job" => &[
@@ -4326,10 +4351,11 @@ fn build_native_window_scene(
             legacy_ui_archive,
             font,
             &lines,
-            "",
+            "Hello Maple World",
+            6,
             true,
             0,
-            false,
+            true,
             ChatTarget::Public,
             None,
         );
@@ -4787,7 +4813,12 @@ fn build_native_window_scene(
 
     if name.starts_with("panel-keyboard-settings") {
         let mut fixture = keyboard_preview_fixture(name);
-        if name == "panel-keyboard-settings" || name == "panel-keyboard-settings-skill-tooltip" {
+        if matches!(
+            name,
+            "panel-keyboard-settings"
+                | "panel-keyboard-settings-cooldown"
+                | "panel-keyboard-settings-skill-tooltip"
+        ) {
             fixture.bindings[20] = openstory_protocol::KeyBinding {
                 kind: 1,
                 action: if name.ends_with("-skill-tooltip") {
@@ -4797,6 +4828,18 @@ fn build_native_window_scene(
                 },
             };
         }
+        let preview_now = Instant::now();
+        let preview_cooldowns = if name == "panel-keyboard-settings-cooldown" {
+            HashMap::from([(
+                4_101_004,
+                SkillCooldownState {
+                    started_at: preview_now - Duration::from_secs(4),
+                    expires_at: preview_now + Duration::from_secs(6),
+                },
+            )])
+        } else {
+            HashMap::new()
+        };
         let pixels = render_key_config_panel(
             font,
             ui_archive,
@@ -4810,6 +4853,8 @@ fn build_native_window_scene(
             fixture.first_row,
             &fixture.actions,
             &HashSet::from([4_101_004]),
+            &preview_cooldowns,
+            preview_now,
             &mut HashMap::new(),
             &if name.ends_with("-large-values") {
                 HashMap::from([(2_000_006, 65_535), (2_000_002, 123_456)])
@@ -4921,6 +4966,7 @@ fn build_native_window_scene(
     }
 
     if name == "panel-skill-inventory"
+        || name == "panel-skill-inventory-cooldown"
         || name == "panel-skill-inventory-disabled"
         || name == "panel-skill-inventory-beginner"
         || name == "panel-skill-inventory-beginner-job"
@@ -4977,6 +5023,13 @@ fn build_native_window_scene(
                 entry.max_level = if index < 2 { 20 } else { 0 };
             }
             entries.truncate(4);
+        }
+        if name == "panel-skill-inventory-cooldown" {
+            entries[0].id = 1_101_004;
+            entries[0].name = "Booster".to_owned();
+            entries[0].level = 5;
+            entries[0].max_level = 20;
+            entries[0].passive = false;
         }
         if name.starts_with("panel-skill-macros") {
             for (entry, (id, name)) in entries.iter_mut().zip([
@@ -5089,6 +5142,18 @@ fn build_native_window_scene(
             "panel-skill-macros-book" => HashSet::from([1_101_004]),
             _ => HashSet::new(),
         };
+        let preview_now = Instant::now();
+        let preview_cooldowns = if name == "panel-skill-inventory-cooldown" {
+            HashMap::from([(
+                entries[0].id,
+                SkillCooldownState {
+                    started_at: preview_now - Duration::from_secs(4),
+                    expires_at: preview_now + Duration::from_secs(6),
+                },
+            )])
+        } else {
+            HashMap::new()
+        };
         let pixels = render_skill_book_panel(
             font,
             ui_archive,
@@ -5099,6 +5164,8 @@ fn build_native_window_scene(
             skill_points,
             &preview_skills,
             &known_persistent_skills,
+            &preview_cooldowns,
+            preview_now,
             tab,
             visible_tabs,
             0,

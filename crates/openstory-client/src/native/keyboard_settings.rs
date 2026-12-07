@@ -142,7 +142,8 @@ pub(super) fn tray_entries(
         .iter()
         .enumerate()
         .filter(|(_, action)| {
-            !matches!(action.kind, 2 | 3)
+            !matches!(action.kind, 1 | 2 | 3)
+                && action.assignable
                 && !bindings
                     .iter()
                     .any(|binding| binding.kind == action.kind && binding.action == action.action)
@@ -164,6 +165,7 @@ pub(super) fn tray_entries(
     occupied.extend(
         actions
             .iter()
+            .filter(|action| !matches!(action.kind, 1 | 2 | 3) && action.assignable)
             .filter_map(|action| preferred_cell(action.kind, action.action)),
     );
     let mut next = 0;
@@ -513,6 +515,8 @@ pub(super) fn render(
     first_row: usize,
     actions: &[KeyConfigAction],
     active_skill_ids: &HashSet<i32>,
+    cooldowns: &HashMap<i32, SkillCooldownState>,
+    now: Instant,
     icon_cache: &mut HashMap<i32, Option<(u32, u32, Arc<[u8]>)>>,
     item_counts: &HashMap<i32, u32>,
 ) -> Vec<u8> {
@@ -606,6 +610,22 @@ pub(super) fn render(
                 0,
                 32,
             );
+            if kind == 1
+                && let Some(cooldown) = cooldowns.get(&action)
+            {
+                shade_cooldown_icon(
+                    &mut cell,
+                    32,
+                    32,
+                    &image,
+                    iw as usize,
+                    ih as usize,
+                    0,
+                    0,
+                    32,
+                    cooldown.remaining(now),
+                );
+            }
             composite_bgra_pixels(pixels, width, height, &cell, 32, 32, x, y);
         }
     };
@@ -623,7 +643,7 @@ pub(super) fn render(
             blank_key(&mut pixels, source, rect, key == 88);
         }
         let content_rect = key_content_rect(key as u8, rect);
-        let x = (content_rect.x + (content_rect.width - 32.0) * 0.5).round() as i32;
+        let x = (content_rect.x + (content_rect.width - 32.0) * 0.5).round() as i32 + 1;
         draw_icon(
             &mut pixels,
             binding.kind,
@@ -738,7 +758,7 @@ pub(super) fn render(
                 &mut pixels,
                 action.kind,
                 action.action,
-                rect.x as i32,
+                rect.x as i32 + 2,
                 rect.y as i32,
             );
         }
@@ -1068,14 +1088,14 @@ mod tests {
     fn tray_pages_preserve_unbound_actions_and_match_click_geometry() {
         let actions = (0..100)
             .map(|id| KeyConfigAction {
-                label: format!("Skill {id}"),
-                kind: 1,
+                label: format!("Action {id}"),
+                kind: 8,
                 action: 1000 + id,
                 assignable: true,
             })
             .collect::<Vec<_>>();
         let bindings = vec![KeyBinding {
-            kind: 1,
+            kind: 8,
             action: 1000,
         }];
         let entries = tray_entries(&actions, &bindings);
@@ -1102,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn skill_hover_tracks_bindings_tray_scroll_and_popup() {
+    fn skill_hover_tracks_bindings_and_popup() {
         let actions = (0..40)
             .map(|id| KeyConfigAction {
                 label: String::new(),
@@ -1130,14 +1150,10 @@ mod tests {
             skill_at(key.x + 2.0, key.y + 2.0, 0, &actions, &bindings, false),
             None
         );
-        let (index, cell) = tray_entries(&actions, &bindings)
-            .into_iter()
-            .find(|(_, cell)| *cell >= 18)
-            .unwrap();
-        let rect = TRAY.cell(cell - 18);
+        let tray = TRAY.cell(0);
         assert_eq!(
-            skill_at(rect.x + 1.0, rect.y + 1.0, 1, &actions, &bindings, false),
-            Some(actions[index].action)
+            skill_at(tray.x + 1.0, tray.y + 1.0, 0, &actions, &bindings, false),
+            None
         );
         assert_eq!(
             skill_at(
@@ -1153,7 +1169,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_excludes_inventory_items_and_leaves_bound_settings_cells_empty() {
+    fn tray_excludes_skills_and_items_and_leaves_bound_cells_empty() {
         let actions = [
             (4, 16),
             (4, 11),
@@ -1173,7 +1189,7 @@ mod tests {
             action: 16,
         }];
 
-        assert_eq!(tray_entries(&actions, &bindings), [(1, 2), (4, 0), (5, 3)]);
+        assert_eq!(tray_entries(&actions, &bindings), [(1, 2), (5, 0)]);
         let bound_cell = TRAY.cell(1);
         assert_eq!(
             tray_action_at(
@@ -1184,6 +1200,27 @@ mod tests {
                 &bindings
             ),
             None
+        );
+    }
+
+    #[test]
+    fn clearing_attack_returns_it_to_the_visible_tray() {
+        let actions = static_key_config_actions();
+        let mut bindings = defaults();
+        for binding in &mut bindings {
+            if binding.kind == 5 && binding.action == 52 {
+                *binding = KeyBinding::default();
+            }
+        }
+        let (index, cell) = tray_entries(&actions, &bindings)
+            .into_iter()
+            .find(|(index, _)| actions[*index].kind == 5 && actions[*index].action == 52)
+            .expect("unbound Attack must remain available");
+        assert!(cell < 36, "Attack should be visible without scrolling");
+        let rect = TRAY.cell(cell);
+        assert_eq!(
+            tray_action_at(rect.x + 1.0, rect.y + 1.0, 0, &actions, &bindings),
+            Some(index)
         );
     }
 

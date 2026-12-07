@@ -234,6 +234,7 @@ pub(super) struct State {
     pub search_result_count: usize,
     pub search_catalog: Option<SearchCatalog>,
     pub search_query: String,
+    pub search_caret: usize,
     pub search_applied_query: String,
     pub search_due_at: Option<Instant>,
     pub search_scroll: usize,
@@ -278,6 +279,7 @@ impl Default for State {
             search_result_count: 0,
             search_catalog: None,
             search_query: String::new(),
+            search_caret: 0,
             search_applied_query: String::new(),
             search_due_at: None,
             search_scroll: 0,
@@ -574,6 +576,7 @@ pub(super) fn render(
     requested_map: Option<&str>,
     search_open: bool,
     search_query: &str,
+    search_caret: usize,
     search_applied_query: &str,
     search_pending: bool,
     search_focused: bool,
@@ -744,7 +747,7 @@ pub(super) fn render(
             };
             let left = x + content_anchor_x + (0.0 - image.origin_x) * map_scale;
             let top = y + content_anchor_y + (0.0 - image.origin_y) * map_scale;
-            if hovered_link == Some(links.len()) {
+            if hovered_link == Some(links.len() + usize::from(map_path == "WorldMap")) {
                 blit(
                     &mut pixels,
                     width,
@@ -771,39 +774,34 @@ pub(super) fn render(
     }
 
     if map_path == "WorldMap" {
-        let (left, top, link_width, link_height) = (16.0, 38.0, 88.0, 24.0);
-        fill_rect(
-            &mut pixels,
-            width,
-            height,
-            left as usize,
-            top as usize,
-            link_width as usize,
-            link_height as usize,
-            [45, 69, 85, 255],
-        );
-        draw_shadowed_text_color(
-            &mut pixels,
-            width,
-            height,
-            font,
-            "Zipangu",
-            left + 9.0,
-            top + 4.0,
-            [255, 255, 255],
-        );
-        links.push(LinkHit {
-            bounds: HitRect {
-                x: x + left,
-                y: y + top,
-                width: link_width,
-                height: link_height,
+        let (left, top) = (32.0, 84.0);
+        let image = zipangu_overview_sprite()?;
+        blit(&mut pixels, width, height, &image, left, top, 1.0);
+        if hovered_link == Some(0) {
+            highlight_zipangu_island(
+                &mut pixels,
+                width,
+                height,
+                &image,
+                left as usize,
+                top as usize,
+            );
+        }
+        links.insert(
+            0,
+            LinkHit {
+                bounds: HitRect {
+                    x: x + left,
+                    y: y + top,
+                    width: image.width as f32,
+                    height: image.height as f32,
+                },
+                target: ZIPANGU_WORLD_MAP.into(),
+                alpha: image.pixels.chunks_exact(4).map(|pixel| pixel[3]).collect(),
+                width: image.width,
+                height: image.height,
             },
-            target: ZIPANGU_WORLD_MAP.into(),
-            alpha: vec![255; link_width as usize * link_height as usize],
-            width: link_width as usize,
-            height: link_height as usize,
-        });
+        );
     }
 
     let normalized_query = search_applied_query.trim().to_lowercase();
@@ -1254,15 +1252,23 @@ pub(super) fn render(
             18,
             [244, 246, 247, 255],
         );
+        let caret = super::text_input::clamp_cursor(search_query, search_caret);
+        let start =
+            super::text_input::visible_start(font, search_query, caret, 14.0, input_width - 6.0);
         let visible_query = if search_query.is_empty() {
-            "Search maps"
+            "Search maps".to_owned()
+        } else if search_focused {
+            search_query[start
+                ..super::text_input::visible_end(
+                    font,
+                    search_query,
+                    start,
+                    14.0,
+                    input_width - 6.0,
+                )]
+                .to_owned()
         } else {
-            search_query
-        };
-        let visible_query = if search_focused && !search_query.is_empty() {
-            fit_search_tail(font, visible_query, input_width - 6.0)
-        } else {
-            fit_text(font, visible_query, input_width - 6.0)
+            fit_text(font, search_query, input_width - 6.0)
         };
         draw_text_color(
             &mut pixels,
@@ -1284,7 +1290,7 @@ pub(super) fn render(
                 + if search_query.is_empty() {
                     0.0
                 } else {
-                    text_width(font, &visible_query).min(input_width - 5.0)
+                    text_width(font, &search_query[start..caret]).min(input_width - 5.0)
                 };
             fill_rect(
                 &mut pixels,
@@ -1831,9 +1837,76 @@ fn zipangu_background_high_resolution() -> Result<&'static Sprite, String> {
 }
 
 fn decode_zipangu_background(width: usize, height: usize) -> Result<Sprite, String> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
-        "../../assets/world-map-zipangu.png"
-    )));
+    decode_zipangu_image(
+        include_bytes!("../../assets/world-map-zipangu.png"),
+        width,
+        height,
+        320.0,
+        235.0,
+    )
+}
+
+fn zipangu_overview_sprite() -> Result<Sprite, String> {
+    static SPRITE: std::sync::OnceLock<Result<Sprite, String>> = std::sync::OnceLock::new();
+    SPRITE
+        .get_or_init(|| {
+            decode_zipangu_image(
+                include_bytes!("../../assets/world-map-zipangu-overview.png"),
+                94,
+                48,
+                0.0,
+                0.0,
+            )
+        })
+        .clone()
+}
+
+fn highlight_zipangu_island(
+    canvas: &mut [u8],
+    canvas_width: usize,
+    canvas_height: usize,
+    image: &Sprite,
+    left: usize,
+    top: usize,
+) {
+    // The scroll occupies the left side of the baked image; only tint the island.
+    let island_start = image.width * 3 / 5;
+    let alpha = |x: usize, y: usize| image.pixels[(y * image.width + x) * 4 + 3];
+    for y in 0..image.height {
+        for x in island_start..image.width {
+            if left + x >= canvas_width || top + y >= canvas_height {
+                continue;
+            }
+            let opacity = alpha(x, y);
+            let near_island = (y.saturating_sub(1)..=(y + 1).min(image.height - 1)).any(|ny| {
+                (x.saturating_sub(1).max(island_start)..=(x + 1).min(image.width - 1))
+                    .any(|nx| alpha(nx, ny) > 96)
+            });
+            let strength = if opacity > 0 {
+                u16::from(opacity) * 110 / 255
+            } else if near_island {
+                210
+            } else {
+                continue;
+            };
+            let index = ((top + y) * canvas_width + left + x) * 4;
+            for (channel, yellow) in [30u16, 221, 255].into_iter().enumerate() {
+                canvas[index + channel] = ((u16::from(canvas[index + channel]) * (255 - strength)
+                    + yellow * strength)
+                    / 255) as u8;
+            }
+        }
+    }
+}
+
+fn decode_zipangu_image(
+    bytes: &[u8],
+    width: usize,
+    height: usize,
+    origin_x: f32,
+    origin_y: f32,
+) -> Result<Sprite, String> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
     let mut source = vec![0; reader.output_buffer_size()];
     let info = reader
@@ -1877,8 +1950,8 @@ fn decode_zipangu_background(width: usize, height: usize) -> Result<Sprite, Stri
         pixels,
         width,
         height,
-        origin_x: 320.0,
-        origin_y: 235.0,
+        origin_x,
+        origin_y,
     })
 }
 
@@ -2072,14 +2145,6 @@ fn text_width(font: &Font, text: &str) -> f32 {
     super::ui_foundation::measure_text(font, text, 14.0)
 }
 
-fn fit_search_tail(font: &Font, text: &str, width: f32) -> String {
-    let mut start = 0;
-    while start < text.len() && text_width(font, &text[start..]) > width {
-        start += text[start..].chars().next().map_or(0, char::len_utf8);
-    }
-    text[start..].to_owned()
-}
-
 fn fit_text(font: &Font, text: &str, width: f32) -> String {
     super::ui_foundation::ellipsize(font, text, 14.0, width)
 }
@@ -2259,6 +2324,7 @@ mod tests {
             None,
             true,
             "",
+            0,
             "",
             false,
             false,
@@ -2301,6 +2367,7 @@ mod tests {
             Some("WorldMap"),
             true,
             "",
+            0,
             "",
             false,
             false,

@@ -3,6 +3,7 @@ fn render_chat_panel(
     font: &fontdue::Font,
     lines: &VecDeque<ChatLine>,
     input: &str,
+    caret: usize,
     open: bool,
     scroll: usize,
     input_focused: bool,
@@ -15,13 +16,39 @@ fn render_chat_panel(
     let history_height = CHAT_HISTORY_HEIGHT;
     let visible_rows = if open { CHAT_ROWS } else { 1 };
     let max_scroll = lines.len().saturating_sub(visible_rows);
-    let first = if open { max_scroll.saturating_sub(scroll) } else { max_scroll };
+    let first = if open {
+        max_scroll.saturating_sub(scroll)
+    } else {
+        max_scroll
+    };
     let panel_top = if open { 0 } else { history_height - 16 };
     let panel_opacity = if open { 220 } else { 165 };
-    fill_dialogue_rect(&mut pixels, width, height, 0, panel_top, width, history_height - panel_top, [0, 0, 0, panel_opacity]);
+    fill_dialogue_rect(
+        &mut pixels,
+        width,
+        height,
+        0,
+        panel_top,
+        width,
+        history_height - panel_top,
+        [0, 0, 0, panel_opacity],
+    );
     if open {
-        let fraction = if max_scroll == 0 { 1.0 } else { first as f32 / max_scroll as f32 };
-        ui_foundation::draw_scrollbar(&mut pixels, width, height, ui_archive, width as i32 - 16, 0, history_height, fraction);
+        let fraction = if max_scroll == 0 {
+            1.0
+        } else {
+            first as f32 / max_scroll as f32
+        };
+        ui_foundation::draw_scrollbar(
+            &mut pixels,
+            width,
+            height,
+            ui_archive,
+            width as i32 - 16,
+            0,
+            history_height,
+            fraction,
+        );
     }
     let first_y = history_height - 2 - visible_rows.min(lines.len()) * 13;
     for (row, line) in lines.iter().skip(first).take(visible_rows).enumerate() {
@@ -40,11 +67,36 @@ fn render_chat_panel(
             line.color,
         );
     }
-    let _ = composite_nx_ui_bitmap(&mut pixels, width, height, ui_archive,
-        "StatusBar.img/base/iconBlue", CHAT_TOGGLE_X as i32, CHAT_TOGGLE_Y as i32);
-    fill_dialogue_rect(&mut pixels, width, height, CHAT_TOGGLE_X + 3, CHAT_TOGGLE_Y + 5, 6, 2, [255; 4]);
+    let _ = composite_nx_ui_bitmap(
+        &mut pixels,
+        width,
+        height,
+        ui_archive,
+        "StatusBar.img/base/iconBlue",
+        CHAT_TOGGLE_X as i32,
+        CHAT_TOGGLE_Y as i32,
+    );
+    fill_dialogue_rect(
+        &mut pixels,
+        width,
+        height,
+        CHAT_TOGGLE_X + 3,
+        CHAT_TOGGLE_Y + 5,
+        6,
+        2,
+        [255; 4],
+    );
     if !open {
-        fill_dialogue_rect(&mut pixels, width, height, CHAT_TOGGLE_X + 5, CHAT_TOGGLE_Y + 3, 2, 6, [255; 4]);
+        fill_dialogue_rect(
+            &mut pixels,
+            width,
+            height,
+            CHAT_TOGGLE_X + 5,
+            CHAT_TOGGLE_Y + 3,
+            2,
+            6,
+            [255; 4],
+        );
     }
     let _ = composite_nx_ui_bitmap(
         &mut pixels,
@@ -69,8 +121,10 @@ fn render_chat_panel(
         14,
         [255, 255, 255],
     );
+    let caret = text_input::clamp_cursor(input, caret);
+    let start = text_input::visible_start(font, input, caret, 11.0, (CHAT_WIDTH - 110) as f32);
     let text = if input_focused {
-        input
+        &input[start..]
     } else {
         "Press Enter to chat"
     };
@@ -88,7 +142,7 @@ fn render_chat_panel(
         [35, 35, 35],
     );
     if input_focused {
-        let caret_x = 88 + dialogue_text_width(font, input, 11.0).ceil() as usize;
+        let caret_x = 88 + dialogue_text_width(font, &input[start..caret], 11.0).ceil() as usize;
         if caret_x < width - 20 {
             fill_dialogue_rect(
                 &mut pixels,
@@ -444,20 +498,21 @@ fn render_owl_panel(
                 ("UIWindow.img/itemSearch/BtSearch2/normal/0", 381),
                 ("UIWindow.img/itemSearch/BtGo/normal/0", 196),
             ] {
-                let y = if x == 196 { 218 } else if x == 381 { 248 } else { 24 };
-                let _ = composite_nx_ui_bitmap(
-                    &mut pixels,
-                    width,
-                    height,
-                    ui_archive,
-                    path,
-                    x,
-                    y,
-                );
+                let y = if x == 196 {
+                    218
+                } else if x == 381 {
+                    248
+                } else {
+                    24
+                };
+                let _ = composite_nx_ui_bitmap(&mut pixels, width, height, ui_archive, path, x, y);
             }
         }
-        let _ = NxDialog::new(&mut pixels, width, height, ui_archive)
-        .anchored_button("Basic.img/BtClose3/normal/0", 230, 5);
+        let _ = NxDialog::new(&mut pixels, width, height, ui_archive).anchored_button(
+            "Basic.img/BtClose3/normal/0",
+            230,
+            5,
+        );
         let _ = composite_nx_ui_bitmap(
             &mut pixels,
             width,
@@ -546,15 +601,7 @@ fn render_owl_panel(
             ("UIWindow.img/itemSearch/BtCancel/normal/0", 300),
         ] {
             let y = if x == 230 { 5 } else { 403 };
-            let _ = composite_nx_ui_bitmap(
-                &mut pixels,
-                width,
-                height,
-                ui_archive,
-                path,
-                x,
-                y,
-            );
+            let _ = composite_nx_ui_bitmap(&mut pixels, width, height, ui_archive, path, x, y);
         }
         let searched_name = item_name(
             owl.result_item_id.unwrap_or_default(),
@@ -672,21 +719,25 @@ fn render_buddy_panel(
     let width = BUDDY_PANEL_WIDTH as usize;
     let height = BUDDY_PANEL_HEIGHT as usize;
     let mut pixels = vec![0; width * height * 4];
-    let _ = NxDialog::new(&mut pixels, width, height, ui_archive).layers(&[
-        ("UIWindow.img/UserList/backgrnd", 0, 0),
-        ("UIWindow.img/UserList/backgrnd2", 0, 0),
-        ("UIWindow.img/UserList/Tab/enabled/0", 15, 32),
-        ("UIWindow.img/UserList/Tab/disabled/1", 65, 32),
-        ("UIWindow.img/UserList/Tab/disabled/2", 112, 32),
-        ("UIWindow.img/UserList/Tab/disabled/3", 160, 32),
-        ("UIWindow.img/UserList/Friend/friend0", 10, 115),
-        ("UIWindow.img/UserList/Friend/line", 132, 142),
-    ]);
+    let mut dialog = NxDialog::new(&mut pixels, width, height, ui_archive);
+    let _ = dialog.inventory_window(
+        ui_foundation::UiRect::new(0.0, 0.0, width as f32, height as f32),
+        font,
+        "Buddy List",
+        ui_foundation::BUDDY_CLOSE_BUTTON,
+    );
+    for (index, label) in ["Buddy", "Party", "Guild", "Alliance"]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = dialog.labeled_tab(ui_foundation::buddy_tab(index), index == 0, font, label);
+    }
+
     let online = buddies.iter().filter(|buddy| buddy.channel >= 0).count();
     let title = if let Some(group) = group_filter {
-        format!("Buddy List · {group}  {online}/{} online", buddies.len())
+        format!("{group} · {online}/{} online", buddies.len())
     } else {
-        format!("Buddy List  {online}/{} online", buddies.len())
+        format!("{online}/{} buddies online", buddies.len())
     };
     draw_dialogue_text(
         font,
@@ -694,12 +745,12 @@ fn render_buddy_panel(
         width,
         height,
         &title,
-        22,
-        61,
+        15,
+        54,
         11.0,
-        width - 24,
-        18,
-        [37, 37, 37],
+        width - 30,
+        16,
+        [50, 50, 50],
     );
     draw_dialogue_text(
         font,
@@ -707,12 +758,49 @@ fn render_buddy_panel(
         width,
         height,
         &format!("Capacity: {total_buddies}/{capacity}"),
-        20,
-        78,
-        9.0,
-        width - 24,
+        15,
+        72,
+        10.0,
+        width - 30,
         14,
-        [70, 70, 70],
+        [100, 100, 100],
+    );
+
+    fill_dialogue_rect(
+        &mut pixels,
+        width,
+        height,
+        10,
+        94,
+        width - 20,
+        20,
+        [190, 194, 203, 255],
+    );
+    draw_dialogue_text(
+        font,
+        &mut pixels,
+        width,
+        height,
+        "NAME",
+        18,
+        98,
+        9.0,
+        145,
+        14,
+        [65, 65, 65],
+    );
+    draw_dialogue_text(
+        font,
+        &mut pixels,
+        width,
+        height,
+        "STATUS",
+        194,
+        98,
+        9.0,
+        90,
+        14,
+        [65, 65, 65],
     );
     let row_limit = if invite.is_some() { 5 } else { 7 };
     if buddies.is_empty() {
@@ -726,16 +814,28 @@ fn render_buddy_panel(
             } else {
                 "No buddies yet. Use /buddy add <name>."
             },
-            20,
-            146,
+            18,
+            127,
             10.0,
-            width - 24,
+            width - 36,
             30,
-            [50, 50, 50],
+            [90, 90, 90],
         );
     }
     for (row, buddy) in buddies.iter().skip(scroll).take(row_limit).enumerate() {
-        let y = 146 + row as i32 * 24;
+        let y = 117 + row as i32 * 28;
+        if row % 2 == 0 {
+            fill_dialogue_rect(
+                &mut pixels,
+                width,
+                height,
+                10,
+                y as usize,
+                width - 20,
+                27,
+                [235, 235, 235, 255],
+            );
+        }
         let _ = composite_nx_ui_bitmap(
             &mut pixels,
             width,
@@ -746,13 +846,18 @@ fn render_buddy_panel(
             } else {
                 "UIWindow.img/UserList/Friend/icon1"
             },
-            13,
-            y + 4,
+            16,
+            y + 5,
         );
         let status = if buddy.channel < 0 {
             "Offline".to_owned()
         } else {
             format!("Channel {}", buddy.channel.saturating_add(1))
+        };
+        let color = if buddy.channel < 0 {
+            [130, 130, 130]
+        } else {
+            [45, 45, 45]
         };
         draw_dialogue_text(
             font,
@@ -763,13 +868,9 @@ fn render_buddy_panel(
             40,
             y + 4,
             10.0,
-            112,
+            145,
             14,
-            if buddy.channel < 0 {
-                [125, 125, 125]
-            } else {
-                [35, 35, 35]
-            },
+            color,
         );
         draw_dialogue_text(
             font,
@@ -777,12 +878,25 @@ fn render_buddy_panel(
             width,
             height,
             &status,
-            160,
+            194,
             y + 4,
-            9.0,
+            10.0,
             100,
-            15,
-            [70, 70, 70],
+            14,
+            color,
+        );
+        draw_dialogue_text(
+            font,
+            &mut pixels,
+            width,
+            height,
+            &buddy.group,
+            40,
+            y + 16,
+            8.0,
+            145,
+            11,
+            [115, 115, 115],
         );
     }
     if let Some((character_id, name)) = invite {
@@ -792,12 +906,12 @@ fn render_buddy_panel(
             width,
             height,
             &format!("{name} invited you (#{character_id})"),
-            12,
-            height as i32 - 51,
+            15,
+            275,
             10.0,
-            width - 24,
+            width - 30,
             14,
-            [255, 222, 112],
+            [80, 60, 45],
         );
         draw_dialogue_text(
             font,
@@ -805,28 +919,27 @@ fn render_buddy_panel(
             width,
             height,
             "/buddy accept  ·  /buddy dismiss",
-            12,
-            height as i32 - 35,
+            15,
+            292,
             10.0,
-            width - 24,
+            width - 30,
             14,
-            [205, 194, 168],
-        );
-    } else {
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            "B · /buddy add/group · /buddy filter all|group",
-            20,
-            height as i32 - 27,
-            9.0,
-            width - 24,
-            13,
-            [70, 70, 70],
+            [90, 90, 90],
         );
     }
+    draw_dialogue_text(
+        font,
+        &mut pixels,
+        width,
+        height,
+        "/buddy add/group · /buddy filter all|group",
+        15,
+        height as i32 - 23,
+        9.0,
+        width - 30,
+        13,
+        [70, 70, 70],
+    );
     pixels
 }
 

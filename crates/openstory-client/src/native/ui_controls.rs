@@ -87,6 +87,8 @@ fn render_key_config_panel(
     first_row: usize,
     actions: &[KeyConfigAction],
     active_skill_ids: &HashSet<i32>,
+    cooldowns: &HashMap<i32, SkillCooldownState>,
+    now: Instant,
     icon_cache: &mut HashMap<i32, Option<(u32, u32, Arc<[u8]>)>>,
     counts: &HashMap<i32, u32>,
 ) -> Vec<u8> {
@@ -103,6 +105,8 @@ fn render_key_config_panel(
         first_row,
         actions,
         active_skill_ids,
+        cooldowns,
+        now,
         icon_cache,
         counts,
     )
@@ -255,9 +259,8 @@ fn draw_resolution_bitmap_label(
     let mut cursor_x = x;
     for character in label.chars() {
         if let Some(digit) = character.to_digit(10) {
-            cursor_x += draw_tinted_nx_number(
-                pixels, width, height, ui_archive, digit, cursor_x, y, color,
-            );
+            cursor_x +=
+                draw_tinted_nx_number(pixels, width, height, ui_archive, digit, cursor_x, y, color);
         } else if character == 'x' {
             const X_GLYPH: [&str; 5] = ["10001", "01010", "00100", "01010", "10001"];
             for (row, pattern) in X_GLYPH.iter().enumerate() {
@@ -344,15 +347,13 @@ fn system_options_text_color(source: &[u8], source_width: usize) -> [u8; 3] {
                 continue;
             }
             let color = [source[index + 2], source[index + 1], source[index]];
-            let luminance = (u32::from(color[0]) * 77
-                + u32::from(color[1]) * 150
-                + u32::from(color[2]) * 29)
-                / 256;
+            let luminance =
+                (u32::from(color[0]) * 77 + u32::from(color[1]) * 150 + u32::from(color[2]) * 29)
+                    / 256;
             if luminance > 120 {
                 continue;
             }
-            if let Some((_, count)) = colors.iter_mut().find(|(candidate, _)| *candidate == color)
-            {
+            if let Some((_, count)) = colors.iter_mut().find(|(candidate, _)| *candidate == color) {
                 *count += 1;
             } else {
                 colors.push((color, 1));
@@ -517,6 +518,8 @@ fn render_skill_book_panel(
     skill_points: u16,
     skills: &HashMap<i32, openstory_protocol::SkillEntry>,
     active_skill_ids: &HashSet<i32>,
+    cooldowns: &HashMap<i32, SkillCooldownState>,
+    now: Instant,
     selected_tab: u8,
     visible_tabs: u8,
     scroll_row: usize,
@@ -599,16 +602,17 @@ fn render_skill_book_panel(
             y as i32,
         );
         let skill_disabled = skill.level <= 0 || skill.max_level == 0;
-        let icon_path = |variant| format!("{:03}.img/skill/{:07}/{variant}", skill.id / 10_000, skill.id);
+        let icon_path = |variant| {
+            format!(
+                "{:03}.img/skill/{:07}/{variant}",
+                skill.id / 10_000,
+                skill.id
+            )
+        };
         let (icon, grayscale_fallback) = if skill_disabled {
             decode_nx_icon(skill_archive, &icon_path("iconDisabled"))
                 .map(|icon| (Some(icon), false))
-                .unwrap_or_else(|| {
-                    (
-                        decode_nx_icon(skill_archive, &icon_path("icon")),
-                        true,
-                    )
-                })
+                .unwrap_or_else(|| (decode_nx_icon(skill_archive, &icon_path("icon")), true))
         } else {
             (decode_nx_icon(skill_archive, &icon_path("icon")), false)
         };
@@ -616,9 +620,7 @@ fn render_skill_book_panel(
             if grayscale_fallback {
                 let mut grayscale = icon.to_vec();
                 for pixel in grayscale.chunks_exact_mut(4) {
-                    let gray = ((u16::from(pixel[0])
-                        + u16::from(pixel[1])
-                        + u16::from(pixel[2]))
+                    let gray = ((u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2]))
                         / 3) as u8;
                     pixel[..3].fill(gray);
                 }
@@ -629,8 +631,8 @@ fn render_skill_book_panel(
                     &grayscale,
                     w as usize,
                     h as usize,
-                    11,
-                    y + 3,
+                    9,
+                    y + 2,
                     30,
                 );
             } else {
@@ -641,9 +643,23 @@ fn render_skill_book_panel(
                     &icon,
                     w as usize,
                     h as usize,
-                    11,
-                    y + 3,
+                    9,
+                    y + 2,
                     30,
+                );
+            }
+            if let Some(cooldown) = cooldowns.get(&skill.id) {
+                shade_cooldown_icon(
+                    &mut pixels,
+                    WIDTH,
+                    HEIGHT,
+                    &icon,
+                    w as usize,
+                    h as usize,
+                    9,
+                    y + 2,
+                    30,
+                    cooldown.remaining(now),
                 );
             }
         }
@@ -696,6 +712,22 @@ fn render_skill_book_panel(
             &path,
             ui_foundation::skill_sp_button(row).x as i32,
             ui_foundation::skill_sp_button(row).y as i32,
+        );
+        let _ = composite_nx_ui_bitmap(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            ui_archive,
+            &path,
+            ui_foundation::skill_sp_max_button(row).x as i32,
+            ui_foundation::skill_sp_max_button(row).y as i32,
+        );
+        ui_foundation::paint_max_arrow(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            ui_foundation::skill_sp_max_button(row),
+            state == "disabled",
         );
     }
     if entries.is_empty() {
@@ -786,29 +818,30 @@ fn render_options_panel(
         if let Some((source_width, source_height, source)) =
             dialog.frame_bitmap("UIWindow.img/SysOpt/backgrnd")
         {
-        let _ = dialog.frame_rows(
-            &source,
-            source_width,
-            0,
-            &[
-                (0..SYSTEM_OPTIONS_FOOTER_Y, 0),
-                (330..366, SYSTEM_OPTIONS_FOOTER_Y as i32),
-            ],
-        );
-        dialog.replace_title(
-            font,
-            "System Options",
-            ui_foundation::UiRect::new(7.0, 5.0, 163.0, 12.0),
-        );
+            let _ = dialog.frame_rows(
+                &source,
+                source_width,
+                0,
+                &[
+                    (0..SYSTEM_OPTIONS_FOOTER_Y, 0),
+                    (330..366, SYSTEM_OPTIONS_FOOTER_Y as i32),
+                ],
+            );
+            dialog.replace_title(
+                font,
+                "System Options",
+                ui_foundation::UiRect::new(7.0, 5.0, 163.0, 12.0),
+            );
             Some((source_width, source_height, source))
         } else {
             None
         }
     };
-    let resolution_label_color = resolution_header_source.as_ref().map_or(
-        [30, 56, 83],
-        |(source_width, _, source)| system_options_text_color(source, *source_width),
-    );
+    let resolution_label_color = resolution_header_source
+        .as_ref()
+        .map_or([30, 56, 83], |(source_width, _, source)| {
+            system_options_text_color(source, *source_width)
+        });
     // Move the baked Mute labels inward and place the screenshot key at the
     // left of the resolution controls. Blank pixels wrap to the far end.
     for (x, first_y, end_y, inset) in [
@@ -894,12 +927,27 @@ fn render_options_panel(
         );
     }
 
-    draw_dialogue_text(font, &mut pixels, WIDTH, HEIGHT, "Effects", 307, 262, 9.0, 48, 13, [38, 48, 55]);
+    draw_dialogue_text(
+        font,
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        "Effects",
+        307,
+        262,
+        9.0,
+        48,
+        13,
+        [38, 48, 55],
+    );
 
     for (control, checked) in [
         (OptionControl::MuteMusic, settings.mute_music),
         (OptionControl::MuteEffects, settings.mute_effects),
-        (OptionControl::ScreenShake, gameplay_settings.screen_shake_enabled),
+        (
+            OptionControl::ScreenShake,
+            gameplay_settings.screen_shake_enabled,
+        ),
     ] {
         draw_option_checkbox(
             &mut pixels,
@@ -1056,12 +1104,18 @@ impl GameplayInput {
         self.release_key(key);
         let (skill_id, started_at) = self.charged_skill?;
         if !released.is_some_and(|binding| binding.kind == 1 && binding.action == skill_id)
-            || self.held_bindings.values().any(|binding| binding.kind == 1 && binding.action == skill_id)
+            || self
+                .held_bindings
+                .values()
+                .any(|binding| binding.kind == 1 && binding.action == skill_id)
         {
             return None;
         }
         self.charged_skill = None;
-        let charge = now.saturating_duration_since(started_at).as_millis().min(i32::MAX as u128) as i32;
+        let charge = now
+            .saturating_duration_since(started_at)
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
         Some((skill_id, charge))
     }
 
@@ -1140,14 +1194,20 @@ mod keyboard_input_tests {
         let second = PhysicalKey::Code(KeyCode::KeyR);
         let other = PhysicalKey::Code(KeyCode::KeyT);
         let skill_id = 5_201_002;
-        let binding = openstory_protocol::KeyBinding { kind: 1, action: skill_id };
+        let binding = openstory_protocol::KeyBinding {
+            kind: 1,
+            action: skill_id,
+        };
         input.held_bindings.insert(first, binding);
         input.held_bindings.insert(second, binding);
         let now = Instant::now();
         input.charged_skill = Some((skill_id, now));
         assert_eq!(input.release_charged_key(other, now), None);
         assert_eq!(input.release_charged_key(first, now), None);
-        assert_eq!(input.release_charged_key(second, now + Duration::from_millis(725)), Some((skill_id, 725)));
+        assert_eq!(
+            input.release_charged_key(second, now + Duration::from_millis(725)),
+            Some((skill_id, 725))
+        );
         assert!(input.charged_skill.is_none());
         input.charged_skill = Some((skill_id, now));
         input.prepare_map_transition();
@@ -1161,7 +1221,9 @@ mod keyboard_input_tests {
         let up = PhysicalKey::Code(KeyCode::ArrowUp);
         let pickup = PhysicalKey::Code(KeyCode::KeyZ);
         for (key, action) in [(left, 200), (up, 202), (pickup, 50)] {
-            input.held_bindings.insert(key, openstory_protocol::KeyBinding { kind: 5, action });
+            input
+                .held_bindings
+                .insert(key, openstory_protocol::KeyBinding { kind: 5, action });
         }
         input.left = true;
         input.up = true;

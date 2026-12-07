@@ -59,7 +59,7 @@ fn load_system_font() -> Result<fontdue::Font, String> {
     .map_err(|error| format!("could not load the bundled MapleStory Roboto font: {error}"))
 }
 
-fn rasterize_field(font: &fontdue::Font, text: &str, draw_caret: bool) -> Vec<u8> {
+fn rasterize_field(font: &fontdue::Font, text: &str, caret: Option<usize>) -> Vec<u8> {
     const FONT_SIZE: f32 = 13.0;
     const BASELINE: i32 = 18;
     let mut pixels = vec![0; FIELD_WIDTH as usize * FIELD_HEIGHT as usize * 4];
@@ -96,8 +96,11 @@ fn rasterize_field(font: &fontdue::Font, text: &str, draw_caret: bool) -> Vec<u8
         previous = Some(character);
     }
 
-    if draw_caret {
-        let x = pen_x.round().clamp(1.0, FIELD_WIDTH as f32 - 2.0) as usize;
+    if let Some(caret) = caret {
+        let caret = text_input::clamp_cursor(text, caret);
+        let x = (2.0 + ui_foundation::measure_text(font, &text[..caret], FONT_SIZE))
+            .round()
+            .clamp(1.0, FIELD_WIDTH as f32 - 2.0) as usize;
         for y in 7..21 {
             let offset = (y * FIELD_WIDTH as usize + x) * 4;
             pixels[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]);

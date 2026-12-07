@@ -78,8 +78,14 @@ fn clean_quest_detail_text(
         .collect::<Vec<_>>()
         .join("\n");
     clean_npc_markup(&resolve_quest_dialogue_references(
-        &prose, string_archive, item_name_cache, inventory, player_name,
-    )).trim().to_owned()
+        &prose,
+        string_archive,
+        item_name_cache,
+        inventory,
+        player_name,
+    ))
+    .trim()
+    .to_owned()
 }
 
 fn is_quest_item_progress_markup_row(line: &str) -> bool {
@@ -94,12 +100,18 @@ fn is_quest_item_progress_markup_row(line: &str) -> bool {
 }
 
 fn quest_progress_row_is_redundant(line: &str, objective_item_ids: &HashSet<i32>) -> bool {
-    if !is_quest_item_progress_markup_row(line) { return false; }
+    if !is_quest_item_progress_markup_row(line) {
+        return false;
+    }
     let mut found = false;
     for part in line.split("#c").skip(1) {
         let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
-        let Ok(id) = digits.parse::<i32>() else { return false; };
-        if !objective_item_ids.contains(&id) { return false; }
+        let Ok(id) = digits.parse::<i32>() else {
+            return false;
+        };
+        if !objective_item_ids.contains(&id) {
+            return false;
+        }
         found = true;
     }
     found
@@ -189,7 +201,9 @@ fn resolve_quest_dialogue_references(
             let start = index + 2;
             if let Some(end) = characters[start..].iter().position(|value| *value == '#') {
                 let argument: String = characters[start..start + end].iter().collect();
-                if argument.trim().is_empty() || argument.chars().all(|value| value.is_ascii_digit()) {
+                if argument.trim().is_empty()
+                    || argument.chars().all(|value| value.is_ascii_digit())
+                {
                     output.push_str(player_name);
                     index = start + end + 1;
                     continue;
@@ -197,21 +211,32 @@ fn resolve_quest_dialogue_references(
             }
         }
         if character == '#'
-            && let Some(code @ ('m' | 'p' | 'o' | 't' | 'z' | 'c')) = characters.get(index + 1).copied()
+            && let Some(code @ ('m' | 'p' | 'o' | 't' | 'z' | 'c')) =
+                characters.get(index + 1).copied()
         {
             let id_start = index + 2;
-            if let Some(relative_end) = characters[id_start..].iter().position(|value| *value == '#') {
+            if let Some(relative_end) = characters[id_start..]
+                .iter()
+                .position(|value| *value == '#')
+            {
                 let id_end = id_start + relative_end;
                 let id = characters[id_start..id_end].iter().collect::<String>();
-                if !id.is_empty() && id.chars().all(|value| value.is_ascii_digit())
+                if !id.is_empty()
+                    && id.chars().all(|value| value.is_ascii_digit())
                     && let Ok(id_number) = id.parse::<i32>()
                 {
                     let name = match code {
-                        'm' => dialogue_map_name(string_archive, id_number).unwrap_or_else(|| format!("Map {id}")),
-                        'p' => nx_string_value(string_archive, &format!("Npc.img/{id}/name")).unwrap_or_else(|| format!("NPC {id}")),
-                        'o' => nx_string_value(string_archive, &format!("Mob.img/{id}/name")).unwrap_or_else(|| format!("Monster {id}")),
+                        'm' => dialogue_map_name(string_archive, id_number)
+                            .unwrap_or_else(|| format!("Map {id}")),
+                        'p' => nx_string_value(string_archive, &format!("Npc.img/{id}/name"))
+                            .unwrap_or_else(|| format!("NPC {id}")),
+                        'o' => nx_string_value(string_archive, &format!("Mob.img/{id}/name"))
+                            .unwrap_or_else(|| format!("Monster {id}")),
                         't' | 'z' => item_name(id_number, string_archive, item_name_cache),
-                        'c' => inventory.map_or_else(|| "0".to_owned(), |inventory| inventory.item_count(id_number).to_string()),
+                        'c' => inventory.map_or_else(
+                            || "0".to_owned(),
+                            |inventory| inventory.item_count(id_number).to_string(),
+                        ),
                         _ => unreachable!(),
                     };
                     output.push_str(&name);
@@ -888,9 +913,12 @@ fn sync_quest_helper_order(
         let current_ids: HashSet<i16> = current_progress.keys().copied().collect();
         let mut seen = HashSet::new();
         order.retain(|id| current_ids.contains(id) && seen.insert(*id));
-        order.extend(log.started.iter().rev().filter_map(|quest| {
-            seen.insert(quest.id).then_some(quest.id)
-        }));
+        order.extend(
+            log.started
+                .iter()
+                .rev()
+                .filter_map(|quest| seen.insert(quest.id).then_some(quest.id)),
+        );
         *previous_progress = current_progress;
         *initialized = true;
         return;
@@ -952,7 +980,6 @@ fn update_quest_helper_order(
             .copied(),
     );
     *order = next_order;
-
 }
 
 fn quest_helper_entries(
@@ -1716,12 +1743,20 @@ fn render_quest_log_panel(
             HashSet::new()
         } else {
             quest_requirement_pairs(archive, id, if available { 0 } else { 1 }, "item")
-                .into_iter().filter_map(|(id, count)| (count > 0).then_some(id)).collect()
+                .into_iter()
+                .filter_map(|(id, count)| (count > 0).then_some(id))
+                .collect()
         };
-        let description = description.map(|description| clean_quest_detail_text(
-            &description, string_archive, item_name_cache, inventory,
-            character.map_or("you", |character| character.stats.name.as_str()), &objective_item_ids,
-        ));
+        let description = description.map(|description| {
+            clean_quest_detail_text(
+                &description,
+                string_archive,
+                item_name_cache,
+                inventory,
+                character.map_or("you", |character| character.stats.name.as_str()),
+                &objective_item_ids,
+            )
+        });
         let reward_choices = if active {
             character.map_or_else(Vec::new, |character| {
                 quest_reward_choices(id, archive, string_archive, character, item_name_cache)
@@ -1749,10 +1784,16 @@ fn render_quest_log_panel(
         let note = if completed {
             quest_info_text(archive, id, "2")
                 .filter(|note| quest_description_is_displayable(note))
-                .map(|note| clean_quest_detail_text(
-                    &note, string_archive, item_name_cache, inventory,
-                    character.map_or("you", |character| character.stats.name.as_str()), &objective_item_ids,
-                ))
+                .map(|note| {
+                    clean_quest_detail_text(
+                        &note,
+                        string_archive,
+                        item_name_cache,
+                        inventory,
+                        character.map_or("you", |character| character.stats.name.as_str()),
+                        &objective_item_ids,
+                    )
+                })
         } else {
             None
         };
@@ -2249,15 +2290,31 @@ fn render_status_panel(
         (format!("{} / {}", stats.mp, stats.max_mp), 59, 130),
         (stats.experience.to_string(), 59, 149),
         (stats.fame.to_string(), 59, 167),
-        (format!("{} ({:+})", stats.strength, equipment_stats[0]), 59, 244),
-        (format!("{} ({:+})", stats.dexterity, equipment_stats[1]), 59, 262),
-        (format!("{} ({:+})", stats.intelligence, equipment_stats[2]), 59, 280),
-        (format!("{} ({:+})", stats.luck, equipment_stats[3]), 59, 298),
+        (
+            format!("{} ({:+})", stats.strength, equipment_stats[0]),
+            59,
+            244,
+        ),
+        (
+            format!("{} ({:+})", stats.dexterity, equipment_stats[1]),
+            59,
+            262,
+        ),
+        (
+            format!("{} ({:+})", stats.intelligence, equipment_stats[2]),
+            59,
+            280,
+        ),
+        (
+            format!("{} ({:+})", stats.luck, equipment_stats[3]),
+            59,
+            298,
+        ),
     ];
     for (value, x, y) in values {
         let has_ap_button =
             stats.ability_points > 0 && matches!(y, 112 | 130 | 244 | 262 | 280 | 298);
-        let text_width = if has_ap_button { 92 } else { 111 };
+        let text_width = if has_ap_button { 78 } else { 111 };
         let value = ui_foundation::ellipsize(
             font,
             &value,
@@ -2288,6 +2345,12 @@ fn render_status_panel(
         let mut dialog = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive);
         for (_, rect) in ui_foundation::status_ap_buttons() {
             let _ = dialog.button(rect, button);
+        }
+        for (_, rect) in ui_foundation::status_ap_max_buttons() {
+            let _ = dialog.button(rect, button);
+        }
+        for (_, rect) in ui_foundation::status_ap_max_buttons() {
+            ui_foundation::paint_max_arrow(&mut pixels, WIDTH, HEIGHT, rect, waiting_for_stats);
         }
     }
     let ability_points = stats.ability_points.to_string();
@@ -2733,11 +2796,22 @@ mod quest_detail_format_tests {
             assert!(is_quest_item_progress_markup_row(row));
         }
         let ids = HashSet::from([4031268]);
-        assert!(quest_progress_row_is_redundant("#t4031268# #c4031268# / 20", &ids));
-        assert!(!quest_progress_row_is_redundant("#t4031269# #c4031269# / 1", &ids));
-        assert_eq!(clean_npc_markup("#dQuest text#k continues."), "Quest text continues.");
+        assert!(quest_progress_row_is_redundant(
+            "#t4031268# #c4031268# / 20",
+            &ids
+        ));
+        assert!(!quest_progress_row_is_redundant(
+            "#t4031269# #c4031269# / 1",
+            &ids
+        ));
+        assert_eq!(
+            clean_npc_markup("#dQuest text#k continues."),
+            "Quest text continues."
+        );
         assert!(!is_quest_item_progress_markup_row("Collect 20 / 20 ropes."));
-        assert!(!is_quest_item_progress_markup_row("Find #t4031268# in 1 / 2 places."));
+        assert!(!is_quest_item_progress_markup_row(
+            "Find #t4031268# in 1 / 2 places."
+        ));
     }
 
     #[test]
@@ -2749,23 +2823,43 @@ mod quest_detail_format_tests {
         let text = quest_info_text(&quests, 3629, "1").unwrap();
         let mut cache = HashMap::new();
         let ids: HashSet<i32> = quest_requirement_pairs(&quests, 3629, 1, "item")
-            .into_iter().map(|(id, _)| id).collect();
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         assert_eq!(ids, HashSet::from([4031268, 4031269]));
         let formatted = clean_quest_detail_text(&text, &strings, &mut cache, None, "Tester", &ids);
         assert!(formatted.contains("Haenim"), "{formatted}");
         for id in [4031268, 4031269] {
             let expected = item_name(id, &strings, &mut cache);
-            assert!(formatted.contains(&expected), "missing {expected}: {formatted}");
+            assert!(
+                formatted.contains(&expected),
+                "missing {expected}: {formatted}"
+            );
         }
         let monster = nx_string_value(&strings, "Mob.img/2230106/name").unwrap();
         assert!(formatted.contains(&monster), "{formatted}");
-        assert!(!formatted.contains("/ 20") && !formatted.contains("/ 1"), "{formatted}");
+        assert!(
+            !formatted.contains("/ 20") && !formatted.contains("/ 1"),
+            "{formatted}"
+        );
         let map = map_string_name(&strings, 222000000).unwrap();
         let references = clean_quest_detail_text(
             "#h # meets #p2071008# at #m222000000# with #z4031268#.",
-            &strings, &mut cache, None, "Tester", &HashSet::new(),
+            &strings,
+            &mut cache,
+            None,
+            "Tester",
+            &HashSet::new(),
         );
-        assert!(references.contains("Tester") && references.contains("Haenim") && references.contains(&map), "{references}");
-        assert!(references.contains(&item_name(4031268, &strings, &mut cache)), "{references}");
+        assert!(
+            references.contains("Tester")
+                && references.contains("Haenim")
+                && references.contains(&map),
+            "{references}"
+        );
+        assert!(
+            references.contains(&item_name(4031268, &strings, &mut cache)),
+            "{references}"
+        );
     }
 }

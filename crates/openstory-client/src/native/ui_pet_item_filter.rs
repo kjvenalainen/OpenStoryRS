@@ -473,7 +473,17 @@ pub(super) fn render(
     } else {
         state.query.clone()
     };
-    let search_text = ui_foundation::ellipsize(font, &search_text, 10.0, SEARCH_FIELD.width - 14.0);
+    let search_text = if state.search_focused && !state.query.is_empty() {
+        state
+            .query
+            .char_indices()
+            .map(|(index, _)| &state.query[index..])
+            .find(|tail| ui_foundation::measure_text(font, tail, 10.0) <= SEARCH_FIELD.width - 15.0)
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        ui_foundation::ellipsize(font, &search_text, 10.0, SEARCH_FIELD.width - 14.0)
+    };
     super::draw_dialogue_text(
         font,
         &mut pixels,
@@ -491,6 +501,23 @@ pub(super) fn render(
             [45, 38, 29]
         },
     );
+    if state.search_focused {
+        let text_width = if state.query.is_empty() {
+            0.0
+        } else {
+            ui_foundation::measure_text(font, &search_text, 10.0).ceil()
+        };
+        fill_dialogue_rect(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            SEARCH_FIELD.x as usize + 6 + text_width as usize,
+            SEARCH_FIELD.y as usize + 4,
+            1,
+            13,
+            [45, 38, 29, 255],
+        );
+    }
 
     fill_dialogue_rect(
         &mut pixels,

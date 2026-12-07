@@ -16,6 +16,7 @@ mod party_search;
 mod settings;
 mod skill_macros;
 mod skill_tooltip;
+mod text_input;
 mod ui_catalog;
 mod ui_clock;
 mod ui_dialog;

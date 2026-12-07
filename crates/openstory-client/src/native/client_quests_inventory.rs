@@ -1,5 +1,28 @@
 use super::*;
 
+fn register_item_click(
+    last_click: &mut Option<(openstory_protocol::InventoryType, u16, Instant)>,
+    target: Option<(openstory_protocol::InventoryType, u16)>,
+    now: Instant,
+) -> bool {
+    const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
+    let Some((inventory_type, slot)) = target else {
+        *last_click = None;
+        return false;
+    };
+    if last_click.is_some_and(|(previous_type, previous_slot, at)| {
+        previous_type == inventory_type
+            && previous_slot == slot
+            && now.saturating_duration_since(at) <= DOUBLE_CLICK_INTERVAL
+    }) {
+        *last_click = None;
+        true
+    } else {
+        *last_click = Some((inventory_type, slot, now));
+        false
+    }
+}
+
 fn skill_has_persistent_character_animation(archive: &NxArchive, skill_id: i32) -> bool {
     let path = format!("{:03}.img/skill/{skill_id:07}/special", skill_id / 10_000);
     archive
@@ -95,36 +118,7 @@ impl ClientApp {
         &mut self,
         target: Option<(openstory_protocol::InventoryType, u16)>,
     ) -> bool {
-        const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
-
-        let Some((inventory_type, slot)) = target else {
-            self.last_inventory_item_click = None;
-            return false;
-        };
-        if !matches!(
-            inventory_type,
-            openstory_protocol::InventoryType::Equip
-                | openstory_protocol::InventoryType::Equipped
-                | openstory_protocol::InventoryType::Use
-        ) {
-            self.last_inventory_item_click = None;
-            return false;
-        }
-        let now = Instant::now();
-        if self
-            .last_inventory_item_click
-            .is_some_and(|(previous_type, previous_slot, at)| {
-                previous_type == inventory_type
-                    && previous_slot == slot
-                    && now.saturating_duration_since(at) <= DOUBLE_CLICK_INTERVAL
-            })
-        {
-            self.last_inventory_item_click = None;
-            true
-        } else {
-            self.last_inventory_item_click = Some((inventory_type, slot, now));
-            false
-        }
+        register_item_click(&mut self.last_inventory_item_click, target, Instant::now())
     }
 
     fn send_equipment_scroll(&mut self, scroll_slot: u16, target_slot: u16) {
@@ -577,7 +571,9 @@ impl ClientApp {
                 return true;
             };
             if ui_foundation::skill_sp_button(row).contains(local_x, local_y) {
-                self.spend_skill_point(&entry);
+                self.spend_skill_points(&entry, false);
+            } else if ui_foundation::skill_sp_max_button(row).contains(local_x, local_y) {
+                self.spend_skill_points(&entry, true);
             } else if entry.level <= 0 {
                 return true;
             } else if !entry.passive {
@@ -629,7 +625,7 @@ impl ClientApp {
         true
     }
 
-    pub(super) fn spend_skill_point(&mut self, skill: &SkillUiEntry) {
+    pub(super) fn spend_skill_points(&mut self, skill: &SkillUiEntry, max: bool) {
         let Some(character) = self.active_character.clone() else {
             return;
         };
@@ -642,12 +638,28 @@ impl ClientApp {
             return;
         }
         let tick = self.client_started_at.elapsed().as_millis() as i32;
+        let cap = if skill.master_level > 0 {
+            skill.max_level.min(skill.master_level)
+        } else {
+            skill.max_level
+        };
+        let count = if max {
+            i32::from(points).min(cap.saturating_sub(skill.level))
+        } else {
+            1
+        };
         if let Some(session) = self.session.as_ref() {
-            if let Err(error) =
-                session.send_packet(openstory_protocol::spend_skill_point_packet(skill.id, tick))
-            {
-                eprintln!("OpenStory: could not request a skill point: {error}");
-                self.channel_connected = false;
+            for offset in 0..count {
+                if let Err(error) =
+                    session.send_packet(openstory_protocol::spend_skill_point_packet(
+                        skill.id,
+                        tick.wrapping_add(offset),
+                    ))
+                {
+                    eprintln!("OpenStory: could not request a skill point: {error}");
+                    self.channel_connected = false;
+                    break;
+                }
             }
         }
     }
@@ -1875,22 +1887,7 @@ impl ClientApp {
             return;
         }
         if !moved || destination_is_source {
-            let is_scroll = self.inventory.as_ref().is_some_and(|inventory| {
-                inventory.items.iter().any(|item| {
-                    item.inventory_type == openstory_protocol::InventoryType::Use
-                        && item.slot == source_slot
-                        && item.item_id / 10_000 == 204
-                })
-            });
-            let double_click = self
-                .register_inventory_item_click((!is_scroll).then_some((source_type, source_slot)));
-            let activate = match source_type {
-                openstory_protocol::InventoryType::Equip
-                | openstory_protocol::InventoryType::Equipped => double_click,
-                openstory_protocol::InventoryType::Use => is_scroll || double_click,
-                _ => true,
-            };
-            if activate {
+            if self.register_inventory_item_click(Some((source_type, source_slot))) {
                 self.activate_inventory_item(source_type, source_slot);
             }
             self.refresh_inventory_texture();
@@ -2485,6 +2482,70 @@ impl ClientApp {
         }
         self.refresh_local_mount(look);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod inventory_click_tests {
+    use super::*;
+    use openstory_protocol::InventoryType;
+
+    #[test]
+    fn every_inventory_category_requires_two_clicks() {
+        let now = Instant::now();
+        for category in [
+            InventoryType::Equip,
+            InventoryType::Equipped,
+            InventoryType::Use,
+            InventoryType::Setup,
+            InventoryType::Etc,
+            InventoryType::Cash,
+        ] {
+            let mut last = None;
+            assert!(!register_item_click(&mut last, Some((category, 1)), now));
+            assert!(register_item_click(
+                &mut last,
+                Some((category, 1)),
+                now + Duration::from_millis(500)
+            ));
+            assert!(!register_item_click(
+                &mut last,
+                Some((category, 1)),
+                now + Duration::from_millis(501)
+            ));
+        }
+    }
+
+    #[test]
+    fn clicks_must_match_and_be_timely_and_uninterrupted() {
+        let now = Instant::now();
+        let mut last = None;
+        assert!(!register_item_click(
+            &mut last,
+            Some((InventoryType::Setup, 1)),
+            now
+        ));
+        assert!(!register_item_click(
+            &mut last,
+            Some((InventoryType::Setup, 2)),
+            now
+        ));
+        assert!(!register_item_click(
+            &mut last,
+            Some((InventoryType::Cash, 2)),
+            now
+        ));
+        assert!(!register_item_click(
+            &mut last,
+            Some((InventoryType::Cash, 2)),
+            now + Duration::from_millis(501)
+        ));
+        assert!(!register_item_click(&mut last, None, now));
+        assert!(!register_item_click(
+            &mut last,
+            Some((InventoryType::Cash, 2)),
+            now
+        ));
     }
 }
 

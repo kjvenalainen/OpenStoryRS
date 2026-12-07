@@ -1164,6 +1164,7 @@ impl ClientApp {
             awaiting_attachment: false,
         });
         self.chat_input.clear();
+        self.chat_caret = 0;
         self.chat_target = ChatTarget::Public;
         self.chat_open = true;
         self.chat_input_focused = true;

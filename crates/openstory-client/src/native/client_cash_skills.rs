@@ -158,6 +158,14 @@ pub(super) fn is_puppet_skill(skill_id: i32) -> bool {
     matches!(skill_id, 3_111_002 | 3_211_002 | 13_111_004)
 }
 
+pub(super) fn is_beginner_skill(skill_id: i32) -> bool {
+    skill_id >= 0 && matches!(skill_id / 10_000, 0 | 900 | 1000 | 2000)
+}
+
+fn can_auto_recast_skill(skill_id: i32, stat_buff: bool) -> bool {
+    stat_buff && !is_beginner_skill(skill_id)
+}
+
 fn is_toggleable_buff_skill(skill_id: i32, stats: &openstory_assets::NxNode) -> bool {
     !is_puppet_skill(skill_id)
         && integer_property(stats, "time").is_some_and(|time| time > 0)
@@ -1516,9 +1524,12 @@ impl ClientApp {
                         required_weapon,
                         passive,
                         attack,
-                        stat_buff: !attack
-                            && stat_buff
-                            && !openstory_core::combat::is_white_knight_charge_buff(id),
+                        stat_buff: can_auto_recast_skill(
+                            id,
+                            !attack
+                                && stat_buff
+                                && !openstory_core::combat::is_white_knight_charge_buff(id),
+                        ),
                         magic_damage,
                         attack_count,
                         bullet_count,
@@ -1615,6 +1626,8 @@ impl ClientApp {
             skill_points,
             &self.skills,
             &self.auto_buff_skills,
+            &self.skill_cooldowns,
+            Instant::now(),
             self.skill_book_tab,
             visible_tabs,
             self.skill_book_scroll_row,
@@ -1837,6 +1850,16 @@ mod cash_shop_preview_input_tests {
 #[cfg(test)]
 mod stat_buff_classification_tests {
     use super::{is_known_maintained_buff, is_puppet_skill, skill_has_attack_damage};
+
+    #[test]
+    fn beginner_skills_cannot_auto_recast() {
+        for id in [1_004, 9_001_004, 10_001_005, 20_001_005] {
+            assert!(super::is_beginner_skill(id));
+            assert!(!super::can_auto_recast_skill(id, true));
+        }
+        assert!(super::can_auto_recast_skill(1_101_004, true));
+        assert!(!super::can_auto_recast_skill(1_101_004, false));
+    }
 
     #[test]
     fn bowman_status_buffs_are_not_attacks() {
@@ -2117,7 +2140,10 @@ mod stat_buff_classification_tests {
                 let Ok(skill_id) = skill.name().unwrap().parse::<i32>() else {
                     continue;
                 };
-                if skill_id / 10_000 != job || integer_property(&skill, "skillType") != Some(2) {
+                if skill_id / 10_000 != job
+                    || is_beginner_skill(skill_id)
+                    || integer_property(&skill, "skillType") != Some(2)
+                {
                     continue;
                 }
                 let Some(level) = skill.resolve("level/1").unwrap() else {

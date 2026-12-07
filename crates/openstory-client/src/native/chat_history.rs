@@ -49,17 +49,9 @@ impl ChatHistory {
     }
 }
 
-pub(super) fn append_chat_text(input: &mut String, text: &str, max_chars: usize) {
-    let remaining = max_chars.saturating_sub(input.chars().count());
-    input.extend(
-        text.chars()
-            .filter(|character| !character.is_control())
-            .take(remaining),
-    );
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::text_input::*;
     use super::*;
 
     #[test]
@@ -82,7 +74,22 @@ mod tests {
     #[test]
     fn pasted_text_respects_character_limit_and_filters_controls() {
         let mut input = "a".to_owned();
-        append_chat_text(&mut input, "é\n🙂bc", 3);
+        let mut cursor = 1;
+        insert_text(&mut input, &mut cursor, "é\n🙂bc", 3);
         assert_eq!(input, "aé🙂");
+    }
+    #[test]
+    fn editing_at_caret_preserves_unicode_boundaries() {
+        let mut input = "aé🙂z".to_owned();
+        let mut cursor = move_left(&input, input.len());
+        cursor = move_left(&input, cursor);
+        insert_text(&mut input, &mut cursor, "X", 20);
+        assert_eq!(input, "aéX🙂z");
+        backspace(&mut input, &mut cursor);
+        backspace(&mut input, &mut cursor);
+        assert_eq!(input, "a🙂z");
+        assert_eq!(cursor, 1);
+        assert_eq!(move_right(&input, cursor), 5);
+        assert_eq!(move_left(&input, 0), 0);
     }
 }

@@ -59,6 +59,14 @@ fn keyboard_preview_fixture(name: &str) -> KeyboardPreviewFixture {
                 || (action.kind == 5 && matches!(action.action, 51 | 52))
         })
         .collect::<Vec<_>>();
+    if empty {
+        actions.push(KeyConfigAction {
+            label: "Skill: Three Snails".to_owned(),
+            kind: 1,
+            action: 1000,
+            assignable: true,
+        });
+    }
     if !empty {
         actions.push(KeyConfigAction {
             label: "Messenger".to_owned(),
@@ -1149,6 +1157,7 @@ pub(super) fn run(
                 || matches!(
                     *name,
                     "panel-skill-inventory"
+                        | "panel-skill-inventory-cooldown"
                         | "panel-skill-inventory-disabled"
                         | "panel-skill-inventory-beginner"
                         | "panel-skill-inventory-beginner-job"
@@ -1168,6 +1177,7 @@ pub(super) fn run(
                 } else if matches!(
                     *name,
                     "panel-skill-inventory"
+                        | "panel-skill-inventory-cooldown"
                         | "panel-skill-inventory-disabled"
                         | "panel-skill-inventory-beginner"
                         | "panel-skill-inventory-beginner-job"
@@ -1175,6 +1185,9 @@ pub(super) fn run(
                     let mut regions = (0..3).map(ui_foundation::skill_tab).collect::<Vec<_>>();
                     regions
                         .extend((0..SKILL_BOOK_VISIBLE_ROWS).map(ui_foundation::skill_sp_button));
+                    regions.extend(
+                        (0..SKILL_BOOK_VISIBLE_ROWS).map(ui_foundation::skill_sp_max_button),
+                    );
                     regions.push(ui_foundation::SKILL_MACRO_BUTTON);
                     regions.push(ui_foundation::SKILL_CLOSE_BUTTON);
                     (SKILL_BOOK_PANEL_X, SKILL_BOOK_PANEL_Y, regions)
@@ -1188,6 +1201,7 @@ pub(super) fn run(
                     let mut regions = ui_foundation::status_ap_buttons()
                         .map(|(_, rect)| rect)
                         .to_vec();
+                    regions.extend(ui_foundation::status_ap_max_buttons().map(|(_, rect)| rect));
                     regions.extend([
                         ui_foundation::STATUS_CLOSE_BUTTON,
                         ui_foundation::STATUS_AUTO_BUTTON,
@@ -1515,6 +1529,7 @@ fn field_sprite(
     x: f32,
     y: f32,
     texture_key: &str,
+    caret: Option<usize>,
 ) -> DecodedSprite {
     DecodedSprite {
         texture_key: texture_key.to_owned(),
@@ -1528,7 +1543,7 @@ fn field_sprite(
         depth_order: 0,
         texture_width: FIELD_WIDTH,
         texture_height: FIELD_HEIGHT,
-        pixels: rasterize_field(font, text, false).into(),
+        pixels: rasterize_field(font, text, caret).into(),
     }
 }
 
@@ -1663,6 +1678,7 @@ fn geometry_report(name: &str, scene: &LoginSceneAssets, width: u32, height: u32
             name,
             "panel-game-menu"
                 | "panel-keyboard-settings"
+                | "panel-keyboard-settings-cooldown"
                 | "panel-keyboard-settings-skill-tooltip"
                 | "panel-keyboard-settings-empty"
                 | "panel-keyboard-settings-capture"
@@ -1675,6 +1691,7 @@ fn geometry_report(name: &str, scene: &LoginSceneAssets, width: u32, height: u32
                 | "panel-inventory-drop"
                 | "panel-meso-drop"
                 | "panel-skill-inventory"
+                | "panel-skill-inventory-cooldown"
                 | "panel-skill-inventory-disabled"
                 | "panel-skill-inventory-beginner"
                 | "panel-skill-inventory-beginner-job"

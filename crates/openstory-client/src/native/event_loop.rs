@@ -151,7 +151,8 @@ impl ApplicationHandler for ClientApp {
                     let pixels = rasterize_field(
                         &self.font,
                         &text,
-                        self.focused_login_button.is_none() && self.focused_field == field,
+                        (self.focused_login_button.is_none() && self.focused_field == field)
+                            .then_some(text.len()),
                     );
                     match renderer.upload_bgra(FIELD_WIDTH, FIELD_HEIGHT, &pixels) {
                         Ok(texture) => self.field_textures.push(texture),
@@ -981,6 +982,43 @@ impl ApplicationHandler for ClientApp {
                     }
                     return;
                 }
+                if self.show_buddy_panel
+                    && self.dialog_window_hit_test(DialogWindow::Buddy, screen_cursor)
+                {
+                    let x = cursor.x - BUDDY_PANEL_X;
+                    let y = cursor.y - BUDDY_PANEL_Y;
+                    if ui_foundation::BUDDY_CLOSE_BUTTON.contains(x, y) {
+                        self.show_buddy_panel = false;
+                    } else if let Some(index) =
+                        (0..4).find(|&index| ui_foundation::buddy_tab(index).contains(x, y))
+                    {
+                        match index {
+                            1 => {
+                                self.show_buddy_panel = false;
+                                self.show_party_panel = true;
+                                self.refresh_party_texture();
+                                self.raise_dialog_window(DialogWindow::Party);
+                            }
+                            2 => {
+                                self.show_buddy_panel = false;
+                                self.show_guild_panel = true;
+                                self.refresh_guild_texture();
+                                self.raise_dialog_window(DialogWindow::Guild);
+                            }
+                            3 => {
+                                self.show_buddy_panel = false;
+                                self.show_alliance_panel = true;
+                                self.refresh_alliance_texture();
+                                self.raise_dialog_window(DialogWindow::Alliance);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                    return;
+                }
                 if self.show_guild_panel
                     && self.dialog_window_hit_test(DialogWindow::Guild, screen_cursor)
                 {
@@ -1129,6 +1167,36 @@ impl ApplicationHandler for ClientApp {
                         self.chat_input_focused = false;
                         self.chat_scroll = 0;
                         self.refresh_chat_texture();
+                        return;
+                    }
+                    if self.chat_open
+                        && self.cash_item_compose.is_none()
+                        && (88.0..CHAT_WIDTH as f32 - 20.0).contains(&x)
+                        && (CHAT_HISTORY_HEIGHT as f32..CHAT_HEIGHT as f32).contains(&y)
+                    {
+                        if !self.chat_input_focused {
+                            self.chat_caret = self.chat_input.len();
+                        }
+                        let start = text_input::visible_start(
+                            &self.font,
+                            &self.chat_input,
+                            self.chat_caret,
+                            11.0,
+                            (CHAT_WIDTH - 110) as f32,
+                        );
+                        self.chat_caret = text_input::caret_at_x(
+                            &self.font,
+                            &self.chat_input,
+                            start,
+                            x - 88.0,
+                            11.0,
+                        );
+                        self.chat_input_focused = true;
+                        self.gameplay_input = GameplayInput::default();
+                        self.refresh_chat_texture();
+                        if let Some(window) = self.window.as_ref() {
+                            window.request_redraw();
+                        }
                         return;
                     }
                     if self.chat_open
@@ -1642,12 +1710,6 @@ impl ApplicationHandler for ClientApp {
                     && self.cursor.is_some_and(|cursor| {
                         self.dialog_window_hit_test(DialogWindow::Buddy, cursor)
                     })
-                    && cursor.is_some_and(|cursor| {
-                        (BUDDY_PANEL_X..BUDDY_PANEL_X + BUDDY_PANEL_WIDTH as f32)
-                            .contains(&cursor.x)
-                            && (BUDDY_PANEL_Y..BUDDY_PANEL_Y + BUDDY_PANEL_HEIGHT as f32)
-                                .contains(&cursor.y)
-                    })
                 {
                     let visible_rows = if self.pending_buddy_invite.is_some() {
                         5
@@ -1905,8 +1967,25 @@ impl ApplicationHandler for ClientApp {
                 }
                 if self.minimap_search_has_focus() && event.state == ElementState::Pressed {
                     self.minimap_search.key_text_for_ime_dedup = None;
+                    if event.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+                        && (self.chat_modifiers.control_key() || self.chat_modifiers.super_key())
+                    {
+                        if let Ok(text) =
+                            arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())
+                        {
+                            self.minimap_search.edit(&text);
+                        }
+                        self.redraw_minimap_search();
+                        return;
+                    }
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Backspace) => self.minimap_search.backspace(),
+                        PhysicalKey::Code(KeyCode::ArrowLeft) => {
+                            self.minimap_search.move_caret(false)
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowRight) => {
+                            self.minimap_search.move_caret(true)
+                        }
                         PhysicalKey::Code(KeyCode::ArrowUp) => self.minimap_search.move_result(-1),
                         PhysicalKey::Code(KeyCode::ArrowDown) => self.minimap_search.move_result(1),
                         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
@@ -2744,6 +2823,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     self.chat_open = true;
                     self.chat_input_focused = true;
+                    self.chat_caret = self.chat_input.len();
                     self.gameplay_input = GameplayInput::default();
                     self.refresh_chat_texture();
                     if let Some(window) = self.window.as_ref() {
@@ -2776,6 +2856,13 @@ impl ApplicationHandler for ClientApp {
                     && self.cash_shop.is_none()
                 {
                     if event.state == ElementState::Pressed {
+                        let item_megaphone = self
+                            .cash_item_compose
+                            .as_ref()
+                            .is_some_and(|compose| compose.kind.is_item_megaphone(compose.item_id));
+                        if item_megaphone {
+                            self.chat_caret = self.chat_input.len();
+                        }
                         if event.physical_key == PhysicalKey::Code(KeyCode::KeyV)
                             && (self.chat_modifiers.control_key()
                                 || self.chat_modifiers.super_key())
@@ -2787,8 +2874,9 @@ impl ApplicationHandler for ClientApp {
                                     MAX_CHAT_MESSAGE_CHARS,
                                     CashItemCompose::input_max_chars,
                                 );
-                                chat_history::append_chat_text(
+                                text_input::insert_text(
                                     &mut self.chat_input,
+                                    &mut self.chat_caret,
                                     &text,
                                     max_chars,
                                 );
@@ -2808,19 +2896,40 @@ impl ApplicationHandler for ClientApp {
                                 .cash_item_compose
                                 .as_ref()
                                 .map_or(MAX_CHAT_MESSAGE_CHARS, CashItemCompose::input_max_chars);
-                            let mut inserted = false;
-                            for character in text.chars() {
-                                if !character.is_control()
-                                    && self.chat_input.chars().count() < max_chars
-                                {
-                                    self.chat_input.push(character);
-                                    inserted = true;
-                                }
-                            }
-                            if inserted {
+                            let previous_len = self.chat_input.len();
+                            text_input::insert_text(
+                                &mut self.chat_input,
+                                &mut self.chat_caret,
+                                text,
+                                max_chars,
+                            );
+                            if self.chat_input.len() != previous_len {
                                 self.chat_key_text_for_ime_dedup = Some(text.to_owned());
                                 self.refresh_chat_texture();
                             }
+                        }
+                        if matches!(
+                            event.physical_key,
+                            PhysicalKey::Code(
+                                KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Backspace
+                            )
+                        ) {
+                            match event.physical_key {
+                                PhysicalKey::Code(KeyCode::ArrowLeft) if !item_megaphone => {
+                                    self.chat_caret =
+                                        text_input::move_left(&self.chat_input, self.chat_caret)
+                                }
+                                PhysicalKey::Code(KeyCode::ArrowRight) if !item_megaphone => {
+                                    self.chat_caret =
+                                        text_input::move_right(&self.chat_input, self.chat_caret)
+                                }
+                                PhysicalKey::Code(KeyCode::Backspace) => text_input::backspace(
+                                    &mut self.chat_input,
+                                    &mut self.chat_caret,
+                                ),
+                                _ => {}
+                            }
+                            self.refresh_chat_texture();
                         }
                         if !event.repeat {
                             match event.physical_key {
@@ -2877,16 +2986,14 @@ impl ApplicationHandler for ClientApp {
                                     if self.cash_item_compose.is_none() =>
                                 {
                                     self.chat_history.older(&mut self.chat_input);
+                                    self.chat_caret = self.chat_input.len();
                                     self.refresh_chat_texture();
                                 }
                                 PhysicalKey::Code(KeyCode::ArrowDown)
                                     if self.cash_item_compose.is_none() =>
                                 {
                                     self.chat_history.newer(&mut self.chat_input);
-                                    self.refresh_chat_texture();
-                                }
-                                PhysicalKey::Code(KeyCode::Backspace) => {
-                                    self.chat_input.pop();
+                                    self.chat_caret = self.chat_input.len();
                                     self.refresh_chat_texture();
                                 }
                                 _ => {}
@@ -2979,10 +3086,38 @@ impl ApplicationHandler for ClientApp {
                     && self.world_map.search_focused
                     && event.state == ElementState::Pressed
                 {
+                    if event.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+                        && (self.chat_modifiers.control_key() || self.chat_modifiers.super_key())
+                    {
+                        if let Ok(text) =
+                            arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())
+                        {
+                            self.edit_world_map_search(&text);
+                        }
+                        if let Some(window) = self.window.as_ref() {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Backspace) => {
                             self.world_map_key_text_for_ime_dedup = None;
                             self.backspace_world_map_search();
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::ArrowRight) => {
+                            self.world_map.search_caret =
+                                if event.physical_key == PhysicalKey::Code(KeyCode::ArrowRight) {
+                                    text_input::move_right(
+                                        &self.world_map.search_query,
+                                        self.world_map.search_caret,
+                                    )
+                                } else {
+                                    text_input::move_left(
+                                        &self.world_map.search_query,
+                                        self.world_map.search_caret,
+                                    )
+                                };
+                            self.refresh_world_map_texture();
                         }
                         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
                             self.world_map.search_focused = false;
@@ -3014,6 +3149,40 @@ impl ApplicationHandler for ClientApp {
                     self.suppress_login_ime_space = false;
                 }
                 if self.show_login_fields
+                    && event.state == ElementState::Pressed
+                    && self.focused_login_button.is_none()
+                {
+                    if event.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+                        && (self.chat_modifiers.control_key() || self.chat_modifiers.super_key())
+                    {
+                        if let Ok(text) =
+                            arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())
+                        {
+                            self.insert_text(&text);
+                        }
+                        if let Some(window) = self.window.as_ref() {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
+                    if matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::ArrowRight)
+                    ) {
+                        self.move_login_caret(
+                            event.physical_key == PhysicalKey::Code(KeyCode::ArrowRight),
+                        );
+                        return;
+                    }
+                    if event.physical_key == PhysicalKey::Code(KeyCode::Backspace) {
+                        self.backspace();
+                        if let Some(window) = self.window.as_ref() {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
+                }
+                if self.show_login_fields
                     && !self.login_buttons.is_empty()
                     && event.state == ElementState::Pressed
                     && !event.repeat
@@ -3036,6 +3205,14 @@ impl ApplicationHandler for ClientApp {
                         {
                             self.suppress_login_ime_space = true;
                             self.activate_focused_login_button(event_loop);
+                            true
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::ArrowRight)
+                            if self.focused_login_button.is_none() =>
+                        {
+                            self.move_login_caret(
+                                event.physical_key == PhysicalKey::Code(KeyCode::ArrowRight),
+                            );
                             true
                         }
                         PhysicalKey::Code(
@@ -3152,6 +3329,7 @@ impl ApplicationHandler for ClientApp {
                 {
                     self.chat_open = true;
                     self.chat_input_focused = true;
+                    self.chat_caret = self.chat_input.len();
                     self.gameplay_input = GameplayInput::default();
                     self.refresh_chat_texture();
                     if let Some(window) = self.window.as_ref() {
@@ -3245,6 +3423,7 @@ impl ApplicationHandler for ClientApp {
                             } else {
                                 self.chat_open = true;
                                 self.chat_input_focused = true;
+                                self.chat_caret = self.chat_input.len();
                                 self.gameplay_input = GameplayInput::default();
                                 self.refresh_chat_texture();
                             }
@@ -3583,11 +3762,12 @@ impl ApplicationHandler for ClientApp {
                         .cash_item_compose
                         .as_ref()
                         .map_or(MAX_CHAT_MESSAGE_CHARS, CashItemCompose::input_max_chars);
-                    for character in text.chars() {
-                        if !character.is_control() && self.chat_input.chars().count() < max_chars {
-                            self.chat_input.push(character);
-                        }
-                    }
+                    text_input::insert_text(
+                        &mut self.chat_input,
+                        &mut self.chat_caret,
+                        &text,
+                        max_chars,
+                    );
                     self.refresh_chat_texture();
                 } else if self.cash_shop.is_some() {
                     if let Some(shop) = self.cash_shop.as_mut() {

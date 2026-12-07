@@ -783,7 +783,10 @@ struct FaceExpressionRuntime {
     frames: Vec<FaceExpressionFrameRuntime>,
     frame_index: usize,
     elapsed: Duration,
+    remaining: Duration,
 }
+
+const FACE_EXPRESSION_DURATION: Duration = Duration::from_secs(3);
 
 fn avatar_frames_runtime(
     assets: Vec<AvatarFrameAsset>,
@@ -885,27 +888,21 @@ fn advance_face_expression(expression: &mut Option<FaceExpressionRuntime>, updat
     let Some(expression_state) = expression.as_mut() else {
         return;
     };
-    expression_state.elapsed = expression_state
-        .elapsed
-        .saturating_add(Duration::from_millis(8 * u64::from(updates)));
-    let mut finished = false;
-    loop {
-        let Some(frame) = expression_state.frames.get(expression_state.frame_index) else {
-            finished = true;
-            break;
-        };
-        if expression_state.elapsed < frame.delay {
-            break;
-        }
-        expression_state.elapsed -= frame.delay;
-        if expression_state.frame_index + 1 >= expression_state.frames.len() {
-            finished = true;
-            break;
-        }
-        expression_state.frame_index += 1;
-    }
-    if finished {
+    let delta = Duration::from_millis(8 * u64::from(updates));
+    expression_state.remaining = expression_state.remaining.saturating_sub(delta);
+    if expression_state.remaining.is_zero() || expression_state.frames.is_empty() {
         *expression = None;
+        return;
+    }
+    expression_state.elapsed = expression_state.elapsed.saturating_add(delta);
+    while let Some(frame) = expression_state.frames.get(expression_state.frame_index) {
+        let delay = frame.delay.max(Duration::from_millis(1));
+        if expression_state.elapsed < delay {
+            break;
+        }
+        expression_state.elapsed -= delay;
+        expression_state.frame_index =
+            (expression_state.frame_index + 1) % expression_state.frames.len();
     }
 }
 
@@ -5437,5 +5434,50 @@ mod npc_quest_conversation_tests {
                 1035, 2004, false
             )))
         );
+    }
+}
+
+#[cfg(test)]
+mod face_expression_tests {
+    use super::*;
+
+    fn expression(delays_ms: &[u64]) -> Option<FaceExpressionRuntime> {
+        Some(FaceExpressionRuntime {
+            frames: delays_ms
+                .iter()
+                .map(|delay| FaceExpressionFrameRuntime {
+                    delay: Duration::from_millis(*delay),
+                    sprites: Vec::new(),
+                })
+                .collect(),
+            frame_index: 0,
+            elapsed: Duration::ZERO,
+            remaining: FACE_EXPRESSION_DURATION,
+        })
+    }
+
+    #[test]
+    fn single_frame_expression_lasts_three_seconds() {
+        let mut face = expression(&[100]);
+        advance_face_expression(&mut face, 125);
+        advance_face_expression(&mut face, 125);
+        assert_eq!(face.as_ref().unwrap().frame_index, 0);
+        advance_face_expression(&mut face, 124);
+        assert!(face.is_some());
+        advance_face_expression(&mut face, 1);
+        assert!(face.is_none());
+    }
+
+    #[test]
+    fn multi_frame_expression_loops_and_expires() {
+        let mut face = expression(&[80, 120]);
+        advance_face_expression(&mut face, 10);
+        assert_eq!(face.as_ref().unwrap().frame_index, 1);
+        advance_face_expression(&mut face, 15);
+        assert_eq!(face.as_ref().unwrap().frame_index, 0);
+        advance_face_expression(&mut face, 255);
+        assert!(face.is_some());
+        advance_face_expression(&mut face, 95);
+        assert!(face.is_none());
     }
 }

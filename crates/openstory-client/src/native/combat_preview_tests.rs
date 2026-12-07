@@ -1577,6 +1577,10 @@ fn arrow_eruption_frames_remain_stable_across_mixed_cached_art() {
         append_skill_hit_effects(&mut expected, &skills, 3_211_004, 1, 100, true, &mut cache)
             .unwrap();
     assert!(!first.is_empty());
+    assert_eq!(
+        first[0].pos, 1,
+        "Arrow Eruption must be anchored at the mob's feet"
+    );
     let mut mixed = Vec::new();
     let _ = append_mob_attack_assets(&mut mixed, &mobs, 3_220_000, &mut cache).unwrap();
     let _ =

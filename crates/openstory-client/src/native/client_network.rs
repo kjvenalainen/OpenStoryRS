@@ -437,6 +437,7 @@ impl ClientApp {
                 frames,
                 frame_index: 0,
                 elapsed: Duration::ZERO,
+                remaining: FACE_EXPRESSION_DURATION,
             }));
         }
 
@@ -500,6 +501,7 @@ impl ClientApp {
             frames,
             frame_index: 0,
             elapsed: Duration::ZERO,
+            remaining: FACE_EXPRESSION_DURATION,
         }))
     }
 

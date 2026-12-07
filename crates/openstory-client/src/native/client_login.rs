@@ -1463,9 +1463,15 @@ impl ClientApp {
     }
 
     pub(super) fn refresh_field_texture(&mut self, field: LoginField) {
-        let (index, text) = match field {
-            LoginField::Account => (0, self.account_text.as_str()),
-            LoginField::Password => (1, self.password_text.as_str()),
+        let (index, text, caret) = match field {
+            LoginField::Account => (0, self.account_text.as_str(), self.account_caret),
+            LoginField::Password => (1, self.password_text.as_str(), self.password_caret),
+        };
+        let caret = text_input::clamp_cursor(text, caret);
+        let display_caret = if matches!(field, LoginField::Password) {
+            text[..caret].chars().count()
+        } else {
+            caret
         };
         let text = if matches!(field, LoginField::Password) {
             "*".repeat(text.chars().count())
@@ -1475,10 +1481,11 @@ impl ClientApp {
         let pixels = rasterize_field(
             &self.font,
             &text,
-            self.login_caret_visible
+            (self.login_caret_visible
                 && self.show_login_fields
                 && self.focused_login_button.is_none()
-                && self.focused_field == field,
+                && self.focused_field == field)
+                .then_some(display_caret),
         );
         let Some(renderer) = self.renderer.as_ref() else {
             return;
@@ -1504,16 +1511,11 @@ impl ClientApp {
             self.refresh_login_button_visuals();
         }
         let field = self.focused_field;
-        let target = match field {
-            LoginField::Account => &mut self.account_text,
-            LoginField::Password => &mut self.password_text,
+        let (target, caret) = match field {
+            LoginField::Account => (&mut self.account_text, &mut self.account_caret),
+            LoginField::Password => (&mut self.password_text, &mut self.password_caret),
         };
-        for character in input.chars().filter(|character| !character.is_control()) {
-            if target.chars().count() >= 12 {
-                break;
-            }
-            target.push(character);
-        }
+        text_input::insert_text(target, caret, input, 12);
         self.reset_login_caret();
         self.refresh_field_texture(field);
         self.refresh_login_button_visuals();
@@ -1525,14 +1527,31 @@ impl ClientApp {
             self.refresh_login_button_visuals();
         }
         let field = self.focused_field;
-        let target = match field {
-            LoginField::Account => &mut self.account_text,
-            LoginField::Password => &mut self.password_text,
+        let (target, caret) = match field {
+            LoginField::Account => (&mut self.account_text, &mut self.account_caret),
+            LoginField::Password => (&mut self.password_text, &mut self.password_caret),
         };
-        target.pop();
+        text_input::backspace(target, caret);
         self.reset_login_caret();
         self.refresh_field_texture(field);
         self.refresh_login_button_visuals();
+    }
+
+    pub(super) fn move_login_caret(&mut self, right: bool) {
+        let (text, caret) = match self.focused_field {
+            LoginField::Account => (&self.account_text, &mut self.account_caret),
+            LoginField::Password => (&self.password_text, &mut self.password_caret),
+        };
+        *caret = if right {
+            text_input::move_right(text, *caret)
+        } else {
+            text_input::move_left(text, *caret)
+        };
+        self.reset_login_caret();
+        self.refresh_field_texture(self.focused_field);
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
     }
 
     pub(super) fn focus_at(&mut self, point: Point) -> bool {
@@ -1562,6 +1581,22 @@ impl ClientApp {
             return false;
         };
         self.focused_field = selected;
+        let x = point.x - account.x - 2.0;
+        match selected {
+            LoginField::Account => {
+                self.account_caret =
+                    text_input::caret_at_x(&self.font, &self.account_text, 0, x, 13.0)
+            }
+            LoginField::Password => {
+                let masked = "*".repeat(self.password_text.chars().count());
+                let index = text_input::caret_at_x(&self.font, &masked, 0, x, 13.0);
+                self.password_caret = self
+                    .password_text
+                    .char_indices()
+                    .nth(index)
+                    .map_or(self.password_text.len(), |(offset, _)| offset);
+            }
+        }
         self.focused_login_button = None;
         self.reset_login_caret();
         self.refresh_field_texture(previous);

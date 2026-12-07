@@ -126,13 +126,13 @@ acceleration and jump force use equipped and buffed SPEED/JUMP with the legacy s
 hold Up to activate map portals. The avatar uses NX-authored one-handed or two-handed
 stand/walk frames and jump frames, including the legacy body arm and hand z layers.
 Press F1–F7 to play and broadcast the matching facial expression; NX-authored face
-frames animate locally and for other visible players.
+frames animate locally and for other visible players for three seconds.
 Press Backslash to open the key bindings panel. The client loads the v83 server key map,
 uses bound skills, items, and gameplay actions, and lets you rebind 44 supported built-in
 menu, gameplay, and face actions. It preserves unsupported saved actions so they remain
-visible and can be cleared. The Family shortcut uses the v83 action 26. The panel lists
-learned active skills and names bound items when selected. Stale skill and item bindings
-stay visible so they can be cleared.
+visible and can be cleared. The Family shortcut uses the v83 action 26. The panel names bound skills and items when selected. Stale skill and item bindings
+stay visible so they can be cleared; skills and inventory items are assigned from their
+respective panels and do not appear in the keyboard tray.
 Click a bound key or an action in the two-row tray, then click or press the replacement
 key. You can drag an action or inventory item onto a key. Drag a bound action into the tray
 or press Backspace to clear the selected binding. Designated tray slots stay open when
@@ -556,6 +556,8 @@ field to open a letterbox-scaled inventory with five category tabs, a scrollable
 slot grid, cached NX icons, stack counts, meso, and slot capacity. Dropping a stack opens a
 quantity selector with a slider and numeric field. Click the coin icon to use the same
 selector for mesos. The slider follows the current stack count or meso balance.
+Double-click an inventory item to activate it, including chairs and scrolls; dragging items
+continues to work as before.
 Each meso drop is limited to 10–50,000 mesos.
 Ordinary Use items send
 the legacy `USE_ITEM` request and play their one-shot `Effect.nx/ItemEff.img` animation when

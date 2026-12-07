@@ -28,7 +28,16 @@ pub(super) fn status_ap_buttons() -> [(openstory_protocol::AbilityStat, UiRect);
         (AbilityStat::Intelligence, 280.0),
         (AbilityStat::Luck, 298.0),
     ]
-    .map(|(stat, y)| (stat, UiRect::new(155.0, y, 12.0, 12.0)))
+    .map(|(stat, y)| (stat, UiRect::new(153.0, y + 2.0, 12.0, 12.0)))
+}
+
+pub(super) fn status_ap_max_buttons() -> [(openstory_protocol::AbilityStat, UiRect); 6] {
+    status_ap_buttons().map(|(stat, rect)| {
+        (
+            stat,
+            UiRect::new(rect.x - 16.0, rect.y, rect.width, rect.height),
+        )
+    })
 }
 
 pub(super) fn skill_tab(tab: usize) -> UiRect {
@@ -41,6 +50,48 @@ pub(super) fn skill_row(row: usize) -> UiRect {
 
 pub(super) fn skill_sp_button(row: usize) -> UiRect {
     UiRect::new(130.0, skill_row(row).y + 21.0, 12.0, 12.0)
+}
+
+pub(super) fn skill_sp_max_button(row: usize) -> UiRect {
+    let rect = skill_sp_button(row);
+    UiRect::new(rect.x - 16.0, rect.y, rect.width, rect.height)
+}
+
+// Retain the NX button frame and colors while replacing its single arrow with
+// two compact arrows. The disabled NX frame supplies the corresponding gray.
+pub(super) fn paint_max_arrow(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    rect: UiRect,
+    disabled: bool,
+) {
+    let x = rect.x as usize;
+    let y = rect.y as usize;
+    if x + 12 > width || y + 12 > height {
+        return;
+    }
+    for dy in 2..9 {
+        let background = (y + dy) * width * 4 + (x + 1) * 4;
+        let color: [u8; 4] = pixels[background..background + 4].try_into().unwrap();
+        for dx in 2..10 {
+            let offset = ((y + dy) * width + x + dx) * 4;
+            pixels[offset..offset + 4].copy_from_slice(&color);
+        }
+    }
+    let color = if disabled {
+        [0xdd, 0xdd, 0xdd, 0xff]
+    } else {
+        [0xcc, 0xee, 0xff, 0xff]
+    };
+    for top in [2, 6] {
+        for (dy, left, right) in [(0, 5, 6), (1, 4, 7), (2, 3, 8)] {
+            for dx in left..=right {
+                let offset = ((y + top + dy) * width + x + dx) * 4;
+                pixels[offset..offset + 4].copy_from_slice(&color);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -141,6 +192,13 @@ pub(super) const QUEST_DETAIL_CLOSE_BUTTON: UiRect = super::ui_dialog::close_but
 
 pub(super) fn quest_tab(index: usize) -> UiRect {
     UiRect::new(10.0 + index as f32 * 70.0, 23.0, 70.0, 19.0)
+}
+
+pub(super) const BUDDY_CLOSE_BUTTON: UiRect =
+    super::ui_dialog::inventory_close(super::BUDDY_PANEL_WIDTH as f32);
+
+pub(super) fn buddy_tab(index: usize) -> UiRect {
+    UiRect::new(10.0 + index as f32 * 73.0, 25.0, 73.0, 19.0)
 }
 
 const QUEST_FOOTER_BUTTON_Y: f32 = super::QUEST_LOG_PANEL_HEIGHT as f32 - 24.0;

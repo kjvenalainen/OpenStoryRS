@@ -1060,6 +1060,7 @@ impl ClientApp {
             self.world_map.map_path.as_deref(),
             self.world_map.search_open,
             &self.world_map.search_query,
+            self.world_map.search_caret,
             &self.world_map.search_applied_query,
             self.world_map.search_due_at.is_some(),
             self.world_map.search_focused,
@@ -1163,10 +1164,24 @@ impl ClientApp {
                 .search_input
                 .is_some_and(|bounds| bounds.contains(cursor.x, cursor.y))
         {
-            if !self.world_map.search_focused {
-                self.world_map.search_focused = true;
-                refresh = true;
+            if let Some(input) = self.world_map.search_input {
+                let start = text_input::visible_start(
+                    &self.font,
+                    &self.world_map.search_query,
+                    self.world_map.search_caret,
+                    14.0,
+                    input.width - 6.0,
+                );
+                self.world_map.search_caret = text_input::caret_at_x(
+                    &self.font,
+                    &self.world_map.search_query,
+                    start,
+                    cursor.x - input.x - 2.0,
+                    14.0,
+                );
             }
+            self.world_map.search_focused = true;
+            refresh = true;
         } else if !refresh
             && let Some(hit) = self
                 .world_map
@@ -1276,11 +1291,12 @@ impl ClientApp {
             return;
         }
         let previous_query = self.world_map.search_query.clone();
-        for character in text.chars() {
-            if !character.is_control() && self.world_map.search_query.chars().count() < 256 {
-                self.world_map.search_query.push(character);
-            }
-        }
+        text_input::insert_text(
+            &mut self.world_map.search_query,
+            &mut self.world_map.search_caret,
+            text,
+            256,
+        );
         if self.world_map.search_query != previous_query {
             self.world_map.schedule_search();
             self.world_map.hovered_marker = None;
@@ -1294,7 +1310,10 @@ impl ClientApp {
             return;
         }
         let previous_query = self.world_map.search_query.clone();
-        self.world_map.search_query.pop();
+        text_input::backspace(
+            &mut self.world_map.search_query,
+            &mut self.world_map.search_caret,
+        );
         if self.world_map.search_query != previous_query {
             self.world_map.schedule_search();
             self.world_map.hovered_marker = None;
@@ -1705,6 +1724,17 @@ impl ClientApp {
             return;
         }
         if self.status_waiting_for_stats {
+            return;
+        }
+        if let Some(stat) = ui_foundation::status_ap_max_buttons()
+            .into_iter()
+            .find_map(|(stat, rect)| rect.contains(x, y).then_some(stat))
+        {
+            let available = self
+                .active_character
+                .as_ref()
+                .map_or(0, |character| character.stats.ability_points);
+            self.send_ability_point_requests(stat, available);
             return;
         }
         let stat = ui_foundation::status_ap_buttons()

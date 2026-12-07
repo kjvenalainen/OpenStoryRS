@@ -69,6 +69,7 @@ fn reference_crop(
             )
         }
         "panel-skill-inventory"
+        | "panel-skill-inventory-cooldown"
         | "panel-skill-inventory-disabled"
         | "panel-skill-inventory-beginner" => (
             SKILL_BOOK_PANEL_X as u32,
