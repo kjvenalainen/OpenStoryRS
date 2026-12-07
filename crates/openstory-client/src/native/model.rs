@@ -1801,6 +1801,8 @@ impl ChatTarget {
 }
 
 enum ChatCommand {
+    PetCommand(i8),
+    PetChat(String),
     Whisper { target: String, message: String },
     OpenWhisper(String),
     Find { target: String },
@@ -1905,6 +1907,22 @@ fn parse_chat_command(message: &str) -> Result<Option<ChatCommand>, &'static str
         return Ok(None);
     };
     match command.to_ascii_lowercase().as_str() {
+        "/petcmd" => {
+            let Some(id) = parts.next().and_then(|value| value.parse::<i8>().ok()).filter(|id| *id >= 0) else {
+                return Err("Usage: /petcmd <command ID>");
+            };
+            if parts.next().is_some() {
+                return Err("Usage: /petcmd <command ID>");
+            }
+            Ok(Some(ChatCommand::PetCommand(id)))
+        }
+        "/pet" => {
+            let text = parts.collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                return Err("Usage: /pet <message>");
+            }
+            Ok(Some(ChatCommand::PetChat(text)))
+        }
         "/w" | "/whisper" => {
             let Some(target) = parts.next() else {
                 return Err("Usage: /w <character> [message]");
@@ -2756,8 +2774,12 @@ struct CharacterInfoUi {
     name: String,
     look: Option<openstory_protocol::CharacterLook>,
     wishlist_offset: usize,
+    show_wishlist: bool,
+    show_item_panel: bool,
+    show_pet_info: bool,
     selected_pet: usize,
     info: openstory_protocol::CharacterInfoReply,
+    info_available: bool,
     fame_pending: bool,
 }
 
@@ -5063,6 +5085,20 @@ fn player_movement(
         foothold: player.foothold_id,
         stance: base_stance + u8::from(!facing_right),
         duration: 1,
+    }
+}
+
+#[cfg(test)]
+mod pet_chat_command_tests {
+    use super::*;
+
+    #[test]
+    fn pet_commands_are_parsed_and_invalid_ids_rejected() {
+        assert!(matches!(parse_chat_command("/petcmd 3"), Ok(Some(ChatCommand::PetCommand(3)))));
+        assert!(matches!(parse_chat_command("/pet hello"), Ok(Some(ChatCommand::PetChat(text))) if text == "hello"));
+        for input in ["/petcmd", "/petcmd -1", "/petcmd 128", "/petcmd 1 2", "/pet"] {
+            assert!(parse_chat_command(input).is_err());
+        }
     }
 }
 

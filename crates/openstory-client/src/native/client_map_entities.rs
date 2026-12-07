@@ -194,6 +194,55 @@ fn append_mob_nameplate_sprite(
 }
 
 impl ClientApp {
+    pub(super) fn open_buddy_character_info(&mut self, character_id: i32) {
+        let Some(buddy) = self
+            .buddy_entries
+            .iter()
+            .find(|buddy| buddy.character_id == character_id)
+        else {
+            return;
+        };
+        let name = buddy.name.clone();
+        let look = self
+            .map_scene
+            .as_ref()
+            .and_then(|scene| scene.remote_players.get(&character_id))
+            .map(|player| player.look.clone());
+        self.character_info = Some(CharacterInfoUi {
+            name,
+            look,
+            wishlist_offset: 0,
+            show_wishlist: false,
+            show_item_panel: true,
+            show_pet_info: false,
+            selected_pet: 0,
+            info_available: false,
+            fame_pending: false,
+            info: openstory_protocol::CharacterInfoReply {
+                character_id,
+                level: 0,
+                job: 0,
+                fame: 0,
+                married: false,
+                guild: String::new(),
+                alliance: String::new(),
+                pets: Vec::new(),
+                mount: None,
+                wishlist: Vec::new(),
+                medal: None,
+                monster_book: openstory_protocol::CharacterMonsterBookInfo {
+                    level: 0,
+                    normal_cards: 0,
+                    special_cards: 0,
+                    total_cards: 0,
+                    cover_item_id: 0,
+                },
+            },
+        });
+        self.raise_dialog_window(DialogWindow::CharacterInfo);
+        self.refresh_character_info_texture();
+        self.request_character_info(character_id);
+    }
     fn pet_name_matches_owner(&self, character_id: i32, pet_name: &str) -> bool {
         let pet_name = pet_name.trim();
         if pet_name.is_empty() {
@@ -580,6 +629,12 @@ impl ClientApp {
             .and_then(|scene| scene.remote_players.get(&info.character_id))
             .map(|player| player.name.clone())
             .or_else(|| {
+                self.buddy_entries
+                    .iter()
+                    .find(|buddy| buddy.character_id == info.character_id)
+                    .map(|buddy| buddy.name.clone())
+            })
+            .or_else(|| {
                 self.active_character
                     .as_ref()
                     .filter(|character| character.id == info.character_id)
@@ -601,8 +656,12 @@ impl ClientApp {
             name,
             look,
             wishlist_offset: 0,
+            show_wishlist: false,
+            show_item_panel: true,
+            show_pet_info: false,
             selected_pet: 0,
             info,
+            info_available: true,
             fame_pending: false,
         });
         self.raise_dialog_window(DialogWindow::CharacterInfo);

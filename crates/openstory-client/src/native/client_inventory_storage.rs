@@ -1007,72 +1007,87 @@ impl ClientApp {
     pub(super) fn click_character_info(&mut self, cursor: Point) {
         let x = cursor.x - CHARACTER_INFO_PANEL_X;
         let y = cursor.y - CHARACTER_INFO_PANEL_Y;
-        if (531.0..543.0).contains(&x) && (6.0..18.0).contains(&y) {
+        if (256.0..268.0).contains(&x) && (6.0..18.0).contains(&y) {
             self.character_info = None;
             self.character_info_texture = None;
             return;
         }
-        if (206.0..233.0).contains(&y) && (167.0..257.0).contains(&x) {
-            let index = ((x - 167.0) / 30.0) as usize;
-            if (x - 167.0) % 30.0 >= 27.0 {
-                return;
-            }
+        if (496.0..508.0).contains(&x) && (6.0..18.0).contains(&y) {
             if let Some(ui) = self.character_info.as_mut() {
-                if index < ui.info.pets.len().min(3) {
-                    ui.selected_pet = index;
+                ui.show_item_panel = false;
+            }
+            self.refresh_character_info_texture();
+            return;
+        }
+        if (209.0..269.0).contains(&x) && (26.0..62.0).contains(&y) {
+            if let Some(ui) = self.character_info.as_mut() {
+                ui.show_item_panel = true;
+                ui.show_pet_info = false;
+                ui.show_wishlist = y >= 44.0;
+                ui.wishlist_offset = 0;
+            }
+            self.refresh_character_info_texture();
+            return;
+        }
+        if (220.0..269.0).contains(&x) && (175.0..192.0).contains(&y) {
+            if let Some(ui) = self.character_info.as_mut() {
+                if ui.show_item_panel && ui.show_pet_info && !ui.info.pets.is_empty() {
+                    ui.selected_pet = (ui.selected_pet + 1) % ui.info.pets.len().min(3);
+                }
+                ui.show_item_panel = true;
+                ui.show_pet_info = true;
+            }
+            self.refresh_character_info_texture();
+            return;
+        }
+        if (496.0..508.0).contains(&x) && ((30.0..42.0).contains(&y) || (137.0..149.0).contains(&y))
+        {
+            if let Some(ui) = self.character_info.as_mut() {
+                let count = if ui.show_wishlist {
+                    ui.info.wishlist.len()
+                } else {
+                    character_info_items(ui.look.as_ref()).len()
+                };
+                if y < 42.0 {
+                    ui.wishlist_offset = ui.wishlist_offset.saturating_sub(1);
+                } else {
+                    ui.wishlist_offset = ui
+                        .wishlist_offset
+                        .saturating_add(1)
+                        .min(count.saturating_sub(3));
                 }
             }
             self.refresh_character_info_texture();
             return;
         }
-        if (37.0..49.0).contains(&y) && (501.0..531.0).contains(&x) {
-            if let Some(ui) = self.character_info.as_mut() {
-                if x < 513.0 {
-                    ui.wishlist_offset = ui.wishlist_offset.saturating_sub(1);
-                } else if x >= 519.0 {
-                    ui.wishlist_offset = ui
-                        .wishlist_offset
-                        .saturating_add(1)
-                        .min(ui.info.wishlist.len().saturating_sub(3));
-                }
+        if (113.0..125.0).contains(&y) {
+            if self
+                .character_info
+                .as_ref()
+                .is_none_or(|ui| !ui.info_available)
+            {
+                return;
             }
-            self.refresh_character_info_texture();
+            if (239.0..251.0).contains(&x) {
+                self.request_character_fame(true);
+            } else if (253.0..265.0).contains(&x) {
+                self.request_character_fame(false);
+            }
             return;
         }
         let Some(name) = self.character_info.as_ref().map(|ui| ui.name.clone()) else {
             return;
         };
-        if (377.0..389.0).contains(&y) {
-            if (457.0..469.0).contains(&x) {
-                self.request_character_fame(true);
-            } else if (475.0..487.0).contains(&x) {
-                self.request_character_fame(false);
-            }
-            return;
-        }
-        if (325.0..342.0).contains(&y) {
-            if (289.0..348.0).contains(&x) {
+        if (135.0..194.0).contains(&x) && (26.0..61.0).contains(&y) {
+            if y < 43.0 {
                 if let Ok(packet) = openstory_protocol::invite_to_party_packet(&name) {
                     self.send_party_packet(packet, "Party invitation sent.");
                 }
-                self.character_info = None;
-                self.character_info_texture = None;
-            } else if (355.0..414.0).contains(&x) {
+            } else {
                 self.execute_trade_command(TradeCommand::Invite(name));
-                self.character_info = None;
-                self.character_info_texture = None;
             }
-            return;
-        }
-        if (458.0..523.0).contains(&x) && (344.0..368.0).contains(&y) {
-            if self.guild_info.is_none() {
-                self.push_chat_line(
-                    "[Guild] You must be in a guild to invite someone.".to_owned(),
-                    [255, 105, 105],
-                );
-            } else if let Ok(packet) = openstory_protocol::invite_to_guild_packet(&name) {
-                self.send_guild_packet(packet, "Guild invitation sent.");
-            }
+            self.character_info = None;
+            self.character_info_texture = None;
         }
     }
 

@@ -1013,6 +1013,14 @@ impl ApplicationHandler for ClientApp {
                             }
                             _ => {}
                         }
+                    } else if let Some(character_id) = buddy_row_at(
+                        &self.buddy_display_entries(),
+                        self.buddy_scroll,
+                        self.pending_buddy_invite.is_some(),
+                        x,
+                        y,
+                    ) {
+                        self.open_buddy_character_info(character_id);
                     }
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();

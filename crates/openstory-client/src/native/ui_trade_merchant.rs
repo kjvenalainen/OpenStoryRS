@@ -1,15 +1,20 @@
-// Reuse the authored UserInfo artwork while keeping the shared window chrome.
-fn character_info_art(
-    pixels: &mut [u8], source: &(usize, usize, Arc<[u8]>),
-    (sx, sy, sw, sh): (usize, usize, usize, usize),
-    (x, y, w, h): (i32, i32, usize, usize),
-) {
-    let (source_width, source_height, art) = source;
-    if sx + sw > *source_width || sy + sh > *source_height { return; }
-    let crop: Vec<_> = art.chunks_exact(source_width * 4).skip(sy).take(sh)
-        .flat_map(|row| row[sx * 4..(sx + sw) * 4].iter().copied()).collect();
-    composite_scaled_nx_icon(pixels, CHARACTER_INFO_PANEL_WIDTH as usize,
-        CHARACTER_INFO_PANEL_HEIGHT as usize, &crop, sw, sh, x, y, w, h);
+// The character and item panels use the original v83 UserInfo backgrounds.
+fn character_info_items(look: Option<&openstory_protocol::CharacterLook>) -> Vec<i32> {
+    let Some(look) = look else {
+        return Vec::new();
+    };
+    let mut items: Vec<i32> = look
+        .equips
+        .iter()
+        .map(|(_, id)| *id)
+        .filter(|id| *id > 0)
+        .collect();
+    for id in [look.weapon_id, look.weapon_sticker_id] {
+        if id > 0 && !items.contains(&id) {
+            items.push(id);
+        }
+    }
+    items
 }
 
 fn render_character_info_panel(
@@ -26,148 +31,286 @@ fn render_character_info_panel(
     const WIDTH: usize = CHARACTER_INFO_PANEL_WIDTH as usize;
     const HEIGHT: usize = CHARACTER_INFO_PANEL_HEIGHT as usize;
     let mut pixels = vec![0_u8; WIDTH * HEIGHT * 4];
-    let _ = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive).inventory_window(
-        ui_foundation::UiRect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
-        font,
-        "Character Info",
-        ui_dialog::inventory_close(WIDTH as f32),
+    let mut dialog = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive);
+    let _ = dialog.authored_window(
+        &[("UIWindow.img/UserInfo/backgrnd", 0, 0)],
+        ui_dialog::inventory_close(275.0),
     );
-    let native_info = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive)
-        .frame_bitmap("UIWindow.img/UserInfo/backgrnd2");
-    let native_wishlist = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive)
-        .frame_bitmap("UIWindow.img/UserInfo/backgrnd3");
-    // The sections share the inventory window's inset treatment.
-    for (x, y, w, h) in [(8, 29, 264, 164), (8, 199, 264, 196),
-        (278, 29, 264, 153), (278, 188, 264, 102), (278, 296, 264, 99)] {
-        fill_dialogue_rect(&mut pixels, WIDTH, HEIGHT, x, y, w, h, [174, 184, 192, 255]);
-        fill_dialogue_rect(&mut pixels, WIDTH, HEIGHT, x + 1, y + 1, w - 2, h - 2, [239, 239, 235, 255]);
-    }
-    let text = |pixels: &mut [u8], value: &str, x: i32, y: i32, width: usize, color| {
-        let value = ui_foundation::ellipsize(font, value, 10.0, width as f32);
-        draw_dialogue_text(font, pixels, WIDTH, HEIGHT, &value, x, y, 10.0, width, 15, color);
-    };
-    let dark = [42, 48, 54];
-    let muted = [95, 103, 110];
-    if let Some(art) = &native_info {
-        character_info_art(&mut pixels, art, (5, 25, 96, 139), (14, 36, 88, 148));
-        character_info_art(&mut pixels, art, (104, 25, 160, 43), (108, 36, 156, 36));
-    } else {
-        fill_dialogue_rect(&mut pixels, WIDTH, HEIGHT, 14, 36, 88, 148, [220, 225, 225, 255]);
+    for (path, x, y) in [
+        ("UIWindow.img/UserInfo/BtParty/normal/0", 135, 26),
+        ("UIWindow.img/UserInfo/BtTrade/normal/0", 135, 44),
+        ("UIWindow.img/UserInfo/BtItem/normal/0", 209, 26),
+        ("UIWindow.img/UserInfo/BtWish/normal/0", 209, 44),
+        ("UIWindow.img/UserInfo/BtPetShow/normal/0", 220, 175),
+        (
+            if ui.fame_pending || !ui.info_available {
+                "Basic.img/BtUP/disabled/0"
+            } else {
+                "Basic.img/BtUP/normal/0"
+            },
+            239,
+            113,
+        ),
+        (
+            if ui.fame_pending || !ui.info_available {
+                "Basic.img/BtDown/disabled/0"
+            } else {
+                "Basic.img/BtDown/normal/0"
+            },
+            253,
+            113,
+        ),
+    ] {
+        let _ = composite_nx_ui_bitmap(&mut pixels, WIDTH, HEIGHT, ui_archive, path, x, y);
     }
     if let Some(look) = look {
         let mut sprites = Vec::new();
-        if append_character_preview(&mut sprites, character_archive, look, 44.0, 111.0, 1.0, false, &mut MapArtCache::default()).is_ok() {
-            let mut portrait = vec![0; 88 * 140 * 4];
+        if append_character_preview(
+            &mut sprites,
+            character_archive,
+            look,
+            50.0,
+            99.0,
+            1.0,
+            false,
+            &mut MapArtCache::default(),
+        )
+        .is_ok()
+        {
+            let mut portrait = vec![0; 90 * 116 * 4];
             for sprite in sprites {
-                composite_bgra_pixels(&mut portrait, 88, 140, &sprite.pixels, sprite.texture_width as usize, sprite.texture_height as usize, sprite.rect.x.round() as i32, sprite.rect.y.round() as i32);
+                composite_bgra_pixels(
+                    &mut portrait,
+                    90,
+                    116,
+                    &sprite.pixels,
+                    sprite.texture_width as usize,
+                    sprite.texture_height as usize,
+                    sprite.rect.x.round() as i32,
+                    sprite.rect.y.round() as i32,
+                );
             }
-            composite_bgra_pixels(&mut pixels, WIDTH, HEIGHT, &portrait, 88, 140, 14, 40);
+            composite_bgra_pixels(&mut pixels, WIDTH, HEIGHT, &portrait, 90, 116, 8, 26);
         }
     }
+    let name = ui_foundation::ellipsize(font, &ui.name, 10.0, 84.0);
+    let name_x = 9 + ((88.0 - dialogue_text_width(font, &name, 10.0)) / 2.0).max(0.0) as i32;
+    draw_dialogue_text(
+        font,
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        &name,
+        name_x,
+        147,
+        10.0,
+        88,
+        14,
+        [255, 255, 255],
+    );
     let info = &ui.info;
-    let name_color = if native_info.is_some() { [255, 255, 255] } else { dark };
-    text(&mut pixels, &ui.name, 112, 38, 148, name_color);
-    let marry_path = if info.married { "UIWindow.img/UserInfo/Marry/married/0" } else { "UIWindow.img/UserInfo/Marry/unmarried/0" };
-    let _ = composite_nx_ui_bitmap(&mut pixels, WIDTH, HEIGHT, ui_archive, marry_path, 111, 53);
-    text(&mut pixels, if info.married { "Married" } else { "Single" }, 135, 55, 125, name_color);
-    for (i, (label, value)) in [
-        ("Level", info.level.to_string()), ("Job", character_job_name(info.job)),
-        ("Fame", info.fame.to_string()),
-        ("Guild", if info.guild.is_empty() { "-".to_owned() } else { info.guild.clone() }),
-        ("Alliance", if info.alliance.is_empty() { "-".to_owned() } else { info.alliance.clone() }),
-    ].iter().enumerate() {
-        let y = 79 + i as i32 * 20;
-        if let Some(art) = &native_info {
-            character_info_art(&mut pixels, art, (104, 75 + i * 18, 48, 16), (110, y - 1, 49, 17));
-            character_info_art(&mut pixels, art, (154, 75 + i * 18, 110, 16), (161, y - 1, 102, 17));
-        } else { text(&mut pixels, label, 110, y, 51, muted); }
-        text(&mut pixels, value, 164, y, 96, dark);
-    }
-    text(&mut pixels, "PET", 15, 207, 60, dark);
-    for index in 0..3 {
-        let state = if index >= info.pets.len() { "disabled" } else if index == ui.selected_pet { "pressed" } else { "normal" };
-        let path = format!("UIWindow.img/UserInfo/BtPet{}/{state}/0", index + 1);
-        let _ = composite_nx_ui_bitmap(&mut pixels, WIDTH, HEIGHT, ui_archive, &path, 182 + index as i32 * 30, 219);
-    }
-    if let Some(art) = &native_info {
-        character_info_art(&mut pixels, art, (5, 214, 96, 112), (14, 232, 88, 116));
-    } else {
-        fill_dialogue_rect(&mut pixels, WIDTH, HEIGHT, 14, 232, 88, 116, [220, 225, 225, 255]);
-    }
-    if let Some(pet) = info.pets.get(ui.selected_pet) {
-        let mut portrait = vec![0; 88 * 110 * 4];
-        for stance in ["stand0", "stand1"] {
-            let path = format!("Pet/{}.img/{stance}/0", pet.item_id);
-            if composite_nx_ui_bitmap(&mut portrait, 88, 110, item_archive, &path, 44, 82).is_ok() { break; }
-        }
-        composite_bgra_pixels(&mut pixels, WIDTH, HEIGHT, &portrait, 88, 110, 14, 235);
-        let kind = item_name(pet.item_id, string_archive, name_cache);
-        let name = if pet.name.is_empty() { &kind } else { &pet.name };
-        if native_info.is_some() {
-            let name = ui_foundation::ellipsize(font, name, 9.0, 76.0);
-            let x = 14 + ((88.0 - dialogue_text_width(font, &name, 9.0)) / 2.0).max(2.0) as i32;
-            draw_dialogue_text(font, &mut pixels, WIDTH, HEIGHT, &name, x, 331, 9.0, 80, 13, [255, 255, 255]);
+    for (index, value) in [
+        info.level.to_string(),
+        character_job_name(info.job),
+        info.fame.to_string(),
+        if info.guild.is_empty() {
+            "-".to_owned()
         } else {
-            text(&mut pixels, name, 110, 239, 150, dark);
-        }
-        for (i, (label, value)) in [("Type", kind), ("Level", pet.level.to_string()), ("Closeness", pet.closeness.to_string()), ("Fullness", pet.fullness.to_string())].iter().enumerate() {
-            let y = 262 + i as i32 * 20;
-            if let Some(art) = &native_info {
-                let (sx, sy) = [(5, 329), (5, 347), (137, 329), (137, 347)][i];
-                character_info_art(&mut pixels, art, (sx, sy, 49, 16), (110, y - 1, 66, 17));
-                character_info_art(&mut pixels, art, (55, 329, 80, 16), (178, y - 1, 84, 17));
-            } else { text(&mut pixels, label, 110, y, 66, muted); }
-            text(&mut pixels, value, 180, y, 80, dark);
-        }
-    } else {
-        text(&mut pixels, "No pet", 110, 239, 150, muted);
-    }
-    text(&mut pixels, "WISH LIST", 286, 37, 110, dark);
-    for row in 0..3 {
-        let y = 57 + row * 38;
-        if let Some(art) = &native_wishlist {
-            character_info_art(&mut pixels, art, (14, 30 + row * 40, 220, 37), (286, y as i32, 248, 34));
+            info.guild.clone()
+        },
+        if info.alliance.is_empty() {
+            "-".to_owned()
         } else {
-            fill_dialogue_rect(&mut pixels, WIDTH, HEIGHT, 286, y, 248, 34, [224, 229, 231, 255]);
+            info.alliance.clone()
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
+        let max_width = if index == 2 { 80.0 } else { 109.0 };
+        let value = ui_foundation::ellipsize(
+            font,
+            if ui.info_available { value } else { "?" },
+            10.0,
+            max_width,
+        );
+        draw_dialogue_text(
+            font,
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            &value,
+            157,
+            78 + index as i32 * 18,
+            10.0,
+            max_width as usize,
+            14,
+            [42, 42, 42],
+        );
+    }
+    if ui.show_item_panel {
+        let mut dialog = NxDialog::new(&mut pixels, WIDTH, HEIGHT, ui_archive);
+        let _ = dialog.frame("UIWindow.img/UserInfo/backgrnd3", 275, 0);
+        dialog.replace_title(
+            font,
+            if ui.show_pet_info {
+                "Pet Info"
+            } else if ui.show_wishlist {
+                "Wish List"
+            } else {
+                "Item List"
+            },
+            ui_foundation::UiRect::new(283.0, 5.0, 190.0, 12.0),
+        );
+        let _ = dialog.close(ui_dialog::inventory_close(515.0));
+        if ui.show_pet_info {
+            if let Some(pet) = info.pets.get(ui.selected_pet) {
+                for (row, value) in [
+                    format!("Name: {}", pet.name),
+                    format!("Level: {}", pet.level),
+                    format!("Closeness: {}", pet.closeness),
+                    format!("Fullness: {}", pet.fullness),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    draw_dialogue_text(
+                        font,
+                        &mut pixels,
+                        WIDTH,
+                        HEIGHT,
+                        value,
+                        328,
+                        36 + row as i32 * 20,
+                        10.0,
+                        160,
+                        15,
+                        [42, 42, 42],
+                    );
+                }
+                for stance in ["stand0", "stand1"] {
+                    let path = format!("Pet/{}.img/{stance}/0", pet.item_id);
+                    if composite_nx_ui_bitmap(
+                        &mut pixels,
+                        WIDTH,
+                        HEIGHT,
+                        item_archive,
+                        &path,
+                        306,
+                        100,
+                    )
+                    .is_ok()
+                    {
+                        break;
+                    }
+                }
+            } else {
+                draw_dialogue_text(
+                    font,
+                    &mut pixels,
+                    WIDTH,
+                    HEIGHT,
+                    if ui.info_available {
+                        "No pet"
+                    } else {
+                        "Pet info unavailable"
+                    },
+                    328,
+                    39,
+                    10.0,
+                    155,
+                    15,
+                    [90, 90, 90],
+                );
+            }
+            return pixels;
         }
-        if let Some(item_id) = info.wishlist.get(ui.wishlist_offset + row) {
-            if let Some((w, h, icon)) = inventory_item_icon(*item_id, item_archive, character_archive, icon_cache) {
-                composite_inventory_icon(&mut pixels, WIDTH, HEIGHT, &icon, w as usize, h as usize, 290, y + 1, 32);
+        let items = if ui.show_wishlist {
+            info.wishlist.clone()
+        } else {
+            character_info_items(look)
+        };
+        for (row, item_id) in items.iter().skip(ui.wishlist_offset).take(3).enumerate() {
+            let y = 30 + row * 40;
+            if let Some((w, h, icon)) =
+                inventory_item_icon(*item_id, item_archive, character_archive, icon_cache)
+            {
+                composite_inventory_icon(
+                    &mut pixels,
+                    WIDTH,
+                    HEIGHT,
+                    &icon,
+                    w as usize,
+                    h as usize,
+                    291,
+                    y + 1,
+                    32,
+                );
             }
             let name = item_name(*item_id, string_archive, name_cache);
-            text(&mut pixels, &name, 328, y as i32 + 10, 200, dark);
+            let name = ui_foundation::ellipsize(font, &name, 10.0, 154.0);
+            draw_dialogue_text(
+                font,
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                &name,
+                328,
+                y as i32 + 4,
+                10.0,
+                154,
+                14,
+                [40, 40, 40],
+            );
+            if let Some(level) = equipment_required_level(*item_id, character_archive) {
+                draw_dialogue_text(
+                    font,
+                    &mut pixels,
+                    WIDTH,
+                    HEIGHT,
+                    &format!("Req Lv. {level}"),
+                    328,
+                    y as i32 + 22,
+                    9.0,
+                    140,
+                    13,
+                    [85, 85, 85],
+                );
+            }
         }
-    }
-    if info.wishlist.is_empty() { text(&mut pixels, "No items", 290, 63, 200, muted); }
-    if info.wishlist.len() > 3 {
-        for (path, x) in [("Basic.img/BtUP/normal/0", 501), ("Basic.img/BtDown/normal/0", 519)] {
-            let _ = composite_nx_ui_bitmap(&mut pixels, WIDTH, HEIGHT, ui_archive, path, x, 37);
+        if items.is_empty() {
+            let message = if !ui.info_available && ui.show_wishlist {
+                "Wish list unavailable"
+            } else if !ui.show_wishlist && look.is_none() {
+                "Equipment unavailable"
+            } else {
+                "No items"
+            };
+            draw_dialogue_text(
+                font,
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                message,
+                328,
+                39,
+                10.0,
+                155,
+                15,
+                [90, 90, 90],
+            );
         }
+        ui_foundation::draw_scrollbar(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            ui_archive,
+            495,
+            30,
+            119,
+            ui_foundation::scroll_fraction(ui.wishlist_offset, items.len(), 3),
+        );
     }
-    text(&mut pixels, "COLLECTION", 286, 196, 120, dark);
-    fill_dialogue_rect(&mut pixels, WIDTH, HEIGHT, 286, 211, 248, 2, [108, 109, 175, 255]);
-    let mount = info.mount.map_or_else(|| "Mount: none".to_owned(), |m| format!("Mount: Lv {} · EXP {} · tiredness {}", m.level, m.experience, m.tiredness));
-    let book = format!("Monster Book: Lv {} · {} cards ({}/{})", info.monster_book.level, info.monster_book.total_cards, info.monster_book.normal_cards, info.monster_book.special_cards);
-    let medal = info.medal.as_ref().map_or_else(|| "Medal: none".to_owned(), |medal| format!("Medal: {} · {} quests", item_name(medal.item_id, string_archive, name_cache), medal.quest_ids.len()));
-    for (i, value) in [mount, book, medal].iter().enumerate() {
-        let y = 216 + i as i32 * 21;
-        if let Some(art) = &native_info {
-            character_info_art(&mut pixels, art, (154, 75, 110, 16), (286, y - 1, 248, 17));
-        }
-        text(&mut pixels, value, 290, y, 240, dark);
-    }
-    text(&mut pixels, "ACTIONS", 286, 304, 100, dark);
-    fill_dialogue_rect(&mut pixels, WIDTH, HEIGHT, 286, 319, 248, 2, [108, 109, 175, 255]);
-    for (path, x, y) in [
-        ("UIWindow.img/UserInfo/BtParty/normal/0", 289, 325),
-        ("UIWindow.img/UserInfo/BtTrade/normal/0", 355, 325),
-        ("Basic.img/BtOK/normal/0", 458, 344),
-        (if ui.fame_pending { "Basic.img/BtUP/disabled/0" } else { "Basic.img/BtUP/normal/0" }, 457, 377),
-        (if ui.fame_pending { "Basic.img/BtDown/disabled/0" } else { "Basic.img/BtDown/normal/0" }, 475, 377),
-    ] { let _ = composite_nx_ui_bitmap(&mut pixels, WIDTH, HEIGHT, ui_archive, path, x, y); }
-    text(&mut pixels, "Guild invite", 289, 351, 130, dark);
-    text(&mut pixels, "Change fame", 289, 377, 130, dark);
-    text(&mut pixels, "Level 15 · once per day", 289, 411, 230, muted);
     pixels
 }
 

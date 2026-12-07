@@ -1247,6 +1247,9 @@ fn build_character_info_scene(
         .to_owned(),
         look: Some(preview_character().look),
         wishlist_offset: usize::from(variant.ends_with("-long")),
+        show_wishlist: false,
+        show_item_panel: true,
+        show_pet_info: false,
         selected_pet: 0,
         info: openstory_protocol::CharacterInfoReply {
             character_id: 2,
@@ -1297,6 +1300,7 @@ fn build_character_info_scene(
             }),
         },
         fame_pending: false,
+        info_available: true,
     };
     let pixels = render_character_info_panel(
         font,

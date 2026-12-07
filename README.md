@@ -324,6 +324,10 @@ scrollable buddy list; `/buddy add <character>`,
 `/buddy remove <character>`, `/buddy accept`, and `/buddy dismiss` manage buddies; the list
 shows each buddy's server-assigned group. Re-adding
 an existing buddy is blocked locally so it cannot silently reset their group to Default Group.
+Click a buddy or a nearby player to open character information. Character details depend on
+the server's reply; servers that only answer for players in the same map leave unavailable
+details marked with question marks. The item list shows equipment visible in the player's
+appearance, which can differ from their full equipment inventory.
 Dismissing hides the pending invite locally, matching the legacy client behavior.
 `/trade <visible character>` creates a v83 trade room and invites that player; use
 `/trade accept` or `/trade decline` for incoming invitations. In the trade room, press I and
@@ -563,6 +567,10 @@ Ordinary Use items send
 the legacy `USE_ITEM` request and play their one-shot `Effect.nx/ItemEff.img` animation when
 one exists; item consumption and effects on character stats remain server-authoritative.
 Pet food sends the v83 `PET_FOOD` request so the server feeds the hungriest summoned pet.
+Use `/petcmd <command ID>` to send an interaction to the first summoned pet, or
+`/pet <message>` to send pet chat. Closeness and pet level are determined by the server.
+In public chat, address a summoned pet by name followed by one of its commands,
+such as `Kitty sit`; available phrases and level ranges come from the NX assets.
 Key-bound Use, Setup, and Cash items share the inventory activation path, including
 pet-food handling, chair sit/stand, and special cash actions. Activating a Cash pet sends
 the v83 `SPAWN_PET` toggle request. Pet spawn/removal and movement packets update map pets

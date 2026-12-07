@@ -115,7 +115,15 @@ impl ClientApp {
             DialogWindow::CharacterInfo if self.character_info.is_some() => (
                 CHARACTER_INFO_PANEL_X,
                 CHARACTER_INFO_PANEL_Y,
-                CHARACTER_INFO_PANEL_WIDTH as f32,
+                if self
+                    .character_info
+                    .as_ref()
+                    .is_some_and(|ui| ui.show_item_panel)
+                {
+                    CHARACTER_INFO_PANEL_WIDTH as f32
+                } else {
+                    275.0
+                },
                 CHARACTER_INFO_PANEL_HEIGHT as f32,
             ),
             DialogWindow::Whisper if self.active_whisper.is_some() => (
@@ -633,6 +641,8 @@ impl ClientApp {
         };
         let title_width = if window == DialogWindow::QuestLog {
             QUEST_LOG_LIST_WIDTH as f32
+        } else if window == DialogWindow::CharacterInfo {
+            275.0
         } else {
             actual.width
         };
@@ -647,6 +657,7 @@ impl ClientApp {
             | DialogWindow::Settings
             | DialogWindow::Whisper
             | DialogWindow::Buddy
+            | DialogWindow::CharacterInfo
             | DialogWindow::GuildBbs
             | DialogWindow::EventList
             | DialogWindow::ChannelSwitch => 18.0,

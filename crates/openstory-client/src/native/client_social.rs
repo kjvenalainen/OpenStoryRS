@@ -1,5 +1,102 @@
 use super::*;
 
+fn pet_command_phrase<'a>(message: &'a str, name: &str) -> Option<String> {
+    let mut words = message.split_whitespace();
+    let mut name_words = name.split_whitespace().peekable();
+    name_words.peek()?;
+    for word in name_words {
+        if !words.next()?.eq_ignore_ascii_case(word) {
+            return None;
+        }
+    }
+    let phrase = words.collect::<String>().to_lowercase();
+    (!phrase.is_empty()).then_some(phrase)
+}
+
+fn named_pet_command(
+    items: &NxArchive,
+    strings: &NxArchive,
+    item_id: i32,
+    level: u8,
+    name: &str,
+    message: &str,
+) -> Option<i8> {
+    let phrase = pet_command_phrase(message, name)?;
+    let interactions = items
+        .root()
+        .resolve(&format!("Pet/{item_id}.img/interact"))
+        .ok()??;
+    let dialog = strings
+        .root()
+        .resolve(&format!("PetDialog.img/{item_id}"))
+        .ok()??;
+    let mut matches = Vec::new();
+    for interaction in interactions.children().ok()? {
+        let Some(id) = interaction
+            .name()
+            .ok()
+            .and_then(|name| name.parse::<i8>().ok())
+            .filter(|id| *id >= 0)
+        else {
+            continue;
+        };
+        let (Some(minimum), Some(maximum), Some(key)) = (
+            integer_property(&interaction, "l0"),
+            integer_property(&interaction, "l1"),
+            string_property(&interaction, "command"),
+        ) else {
+            continue;
+        };
+        if !(minimum..=maximum).contains(&i64::from(level)) {
+            continue;
+        }
+        let Some(aliases) = string_property(&dialog, &key) else {
+            continue;
+        };
+        if aliases
+            .split('|')
+            .any(|alias| alias.split_whitespace().collect::<String>().to_lowercase() == phrase)
+        {
+            matches.push(id);
+        }
+    }
+    matches.into_iter().min()
+}
+
+#[cfg(test)]
+mod named_pet_command_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_addressed_phrases_without_matching_name_prefixes() {
+        assert_eq!(
+            pet_command_phrase("  Mr Cat I Love You ", "Mr Cat"),
+            Some("iloveyou".to_owned())
+        );
+        assert_eq!(pet_command_phrase("Kittycat sit", "Kitty"), None);
+        assert_eq!(pet_command_phrase("Kitty", "Kitty"), None);
+        assert_eq!(pet_command_phrase("sit", ""), None);
+    }
+
+    #[test]
+    #[ignore = "requires local v83 NX assets"]
+    fn resolves_pet_phrases_and_level_bands_from_nx() {
+        let directory = std::env::var_os("OPENSTORY_DATA_DIR").expect("set OPENSTORY_DATA_DIR");
+        let directory = std::path::Path::new(&directory);
+        let items = NxArchive::open(directory.join("Item.nx")).unwrap();
+        let strings = NxArchive::open(directory.join("String.nx")).unwrap();
+        let resolve = |level, message| {
+            named_pet_command(&items, &strings, 5_000_000, level, "Kitty", message)
+        };
+        assert_eq!(resolve(1, "Kitty sit"), Some(0));
+        assert_eq!(resolve(10, "kitty SIT"), Some(1));
+        assert_eq!(resolve(20, "Kitty sit"), Some(2));
+        assert_eq!(resolve(1, "Kitty bad girl"), Some(4));
+        assert_eq!(resolve(1, "Kitty stop sitting"), None);
+        assert_eq!(resolve(1, "Someone sit"), None);
+    }
+}
+
 impl ClientApp {
     pub(super) fn update_character_chalkboard(
         &mut self,
@@ -1078,7 +1175,78 @@ impl ClientApp {
             return;
         };
         let show_public_bubble = command.is_none() && self.chat_target == ChatTarget::Public;
+        let pet_commands = if show_public_bubble {
+            self.active_character
+                .as_ref()
+                .and_then(|character| {
+                    let scene = self.map_scene.as_ref()?;
+                    let inventory = self.inventory.as_ref()?;
+                    let mut pets: Vec<_> = scene
+                        .pets
+                        .values()
+                        .filter(|pet| pet.owner_id == character.id)
+                        .collect();
+                    pets.sort_by_key(|pet| pet.slot);
+                    Some(
+                        pets.into_iter()
+                            .filter_map(|pet| {
+                                let data = inventory
+                                    .items
+                                    .iter()
+                                    .find(|item| {
+                                        item.inventory_type
+                                            == openstory_protocol::InventoryType::Cash
+                                            && item.item_id == pet.item_id
+                                            && item.cash_id == Some(i64::from(pet.unique_id))
+                                    })?
+                                    .pet
+                                    .as_ref()?;
+                                let id = named_pet_command(
+                                    &self.item_archive,
+                                    &self.string_archive,
+                                    pet.item_id,
+                                    data.level,
+                                    &pet.name,
+                                    &message,
+                                )?;
+                                Some(openstory_protocol::pet_command_packet(pet.unique_id, id))
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let (packet, echo) = match command {
+            Some(ChatCommand::PetCommand(_) | ChatCommand::PetChat(_)) => {
+                let pet_id = self.active_character.as_ref().and_then(|character| {
+                    self.map_scene
+                        .as_ref()?
+                        .pets
+                        .values()
+                        .filter(|pet| pet.owner_id == character.id)
+                        .min_by_key(|pet| pet.slot)
+                        .map(|pet| pet.unique_id)
+                });
+                let Some(pet_id) = pet_id else {
+                    self.push_chat_line(
+                        "[Pet] You don't have a pet summoned.".to_owned(),
+                        [255, 222, 112],
+                    );
+                    return;
+                };
+                let packet = match command {
+                    Some(ChatCommand::PetCommand(id)) => {
+                        Ok(openstory_protocol::pet_command_packet(pet_id, id))
+                    }
+                    Some(ChatCommand::PetChat(text)) => {
+                        openstory_protocol::pet_chat_packet(pet_id, 0, &text)
+                    }
+                    _ => unreachable!(),
+                };
+                (packet, None)
+            }
             Some(ChatCommand::Whisper { .. } | ChatCommand::OpenWhisper(_)) => {
                 unreachable!("whisper commands are handled above")
             }
@@ -1132,6 +1300,16 @@ impl ClientApp {
                 [255, 105, 105],
             );
             return;
+        }
+        for packet in pet_commands {
+            if let Err(error) = session.send_packet(packet) {
+                self.channel_connected = false;
+                self.push_chat_line(
+                    format!("[Pet] Could not send command: {error}"),
+                    [255, 105, 105],
+                );
+                return;
+            }
         }
         self.chat_input.clear();
         self.chat_input_focused = false;

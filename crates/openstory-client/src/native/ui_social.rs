@@ -706,6 +706,66 @@ fn render_owl_panel(
     pixels
 }
 
+fn buddy_row_at(
+    buddies: &[openstory_protocol::BuddyEntry],
+    scroll: usize,
+    invited: bool,
+    x: f32,
+    y: f32,
+) -> Option<i32> {
+    if !(10.0..302.0).contains(&x) {
+        return None;
+    }
+    let visible: Vec<_> = buddies
+        .iter()
+        .skip(scroll)
+        .take(if invited { 5 } else { 7 })
+        .collect();
+    let mut top = 53.0;
+    for online in [true, false] {
+        let entries: Vec<_> = visible
+            .iter()
+            .filter(|buddy| (buddy.channel >= 0) == online)
+            .collect();
+        top += 44.0;
+        for buddy in &entries {
+            if (top..top + 20.0).contains(&y) {
+                return Some(buddy.character_id);
+            }
+            top += 20.0;
+        }
+        if entries.is_empty() {
+            top += 20.0;
+        }
+        top += 8.0;
+    }
+    None
+}
+
+#[cfg(test)]
+mod buddy_row_tests {
+    use super::*;
+
+    #[test]
+    fn clicks_follow_visible_rows_across_sections_and_scroll() {
+        let entries: Vec<_> = [(1, 0), (2, 1), (3, -1)]
+            .into_iter()
+            .map(|(character_id, channel)| openstory_protocol::BuddyEntry {
+                character_id,
+                name: String::new(),
+                status: 0,
+                channel,
+                group: String::new(),
+            })
+            .collect();
+        assert_eq!(buddy_row_at(&entries, 0, false, 20.0, 98.0), Some(1));
+        assert_eq!(buddy_row_at(&entries, 0, false, 20.0, 118.0), Some(2));
+        assert_eq!(buddy_row_at(&entries, 0, false, 20.0, 190.0), Some(3));
+        assert_eq!(buddy_row_at(&entries, 1, false, 20.0, 98.0), Some(2));
+        assert_eq!(buddy_row_at(&entries, 0, false, 20.0, 75.0), None);
+    }
+}
+
 fn render_buddy_panel(
     font: &fontdue::Font,
     ui_archive: &NxArchive,
@@ -734,171 +794,169 @@ fn render_buddy_panel(
     }
 
     let online = buddies.iter().filter(|buddy| buddy.channel >= 0).count();
-    let title = if let Some(group) = group_filter {
-        format!("{group} · {online}/{} online", buddies.len())
-    } else {
-        format!("{online}/{} buddies online", buddies.len())
+    let row_limit = if invite.is_some() { 5 } else { 7 };
+    let visible: Vec<_> = buddies.iter().skip(scroll).take(row_limit).collect();
+    let mut y = 53_usize;
+    for (is_online, count) in [(true, online), (false, buddies.len() - online)] {
+        let entries: Vec<_> = visible
+            .iter()
+            .filter(|buddy| (buddy.channel >= 0) == is_online)
+            .collect();
+        // The section header and column strip match the original social window's
+        // blue list treatment while the outer chrome remains shared with other panels.
+        let _ = composite_nx_ui_bitmap(
+            &mut pixels,
+            width,
+            height,
+            ui_archive,
+            if is_online {
+                "UIWindow.img/UserList/Friend/friend0"
+            } else {
+                "UIWindow.img/UserList/Friend/friend4"
+            },
+            15,
+            y as i32,
+        );
+        draw_dialogue_text(
+            font,
+            &mut pixels,
+            width,
+            height,
+            &format!("{count}/{}", buddies.len()),
+            253,
+            y as i32 + 5,
+            9.0,
+            40,
+            14,
+            [240, 245, 255],
+        );
+        y += 27;
+        fill_dialogue_rect(
+            &mut pixels,
+            width,
+            height,
+            10,
+            y,
+            width - 20,
+            17,
+            [226, 215, 203, 255],
+        );
+        for (x, label, size) in [
+            (15, "• NAME", 105),
+            (125, "• GROUP", 91),
+            (220, "• CHANNEL", 75),
+        ] {
+            draw_dialogue_text(
+                font,
+                &mut pixels,
+                width,
+                height,
+                label,
+                x,
+                y as i32 + 3,
+                9.0,
+                size,
+                12,
+                [89, 87, 79],
+            );
+        }
+        y += 17;
+        let section_rows = entries.len().max(1);
+        fill_dialogue_rect(
+            &mut pixels,
+            width,
+            height,
+            10,
+            y,
+            width - 20,
+            section_rows * 20,
+            [247, 247, 245, 255],
+        );
+        for x in [119, 214] {
+            fill_dialogue_rect(
+                &mut pixels,
+                width,
+                height,
+                x,
+                y - 17,
+                1,
+                17 + section_rows * 20,
+                [220, 220, 216, 255],
+            );
+        }
+        if entries.is_empty() {
+            draw_dialogue_text(
+                font,
+                &mut pixels,
+                width,
+                height,
+                if count == 0 { "None" } else { "Scroll to view" },
+                20,
+                y as i32 + 3,
+                10.0,
+                95,
+                15,
+                [105, 105, 105],
+            );
+        }
+        for buddy in entries {
+            let color = if is_online {
+                [45, 45, 45]
+            } else {
+                [120, 120, 120]
+            };
+            let channel = if is_online {
+                format!("Ch {}", buddy.channel.saturating_add(1))
+            } else {
+                "Offline".to_owned()
+            };
+            for (x, value, size) in [
+                (20, buddy.name.as_str(), 95),
+                (125, buddy.group.as_str(), 86),
+                (220, channel.as_str(), 75),
+            ] {
+                draw_dialogue_text(
+                    font,
+                    &mut pixels,
+                    width,
+                    height,
+                    value,
+                    x,
+                    y as i32 + 3,
+                    10.0,
+                    size,
+                    15,
+                    color,
+                );
+            }
+            y += 20;
+        }
+        if section_rows == 1
+            && visible
+                .iter()
+                .all(|buddy| (buddy.channel >= 0) != is_online)
+        {
+            y += 20;
+        }
+        y += 8;
+    }
+    let summary = match group_filter {
+        Some(group) => format!("{group} · Capacity {total_buddies}/{capacity}"),
+        None => format!("Capacity {total_buddies}/{capacity}"),
     };
     draw_dialogue_text(
         font,
         &mut pixels,
         width,
         height,
-        &title,
+        &summary,
         15,
-        54,
-        11.0,
-        width - 30,
-        16,
-        [50, 50, 50],
-    );
-    draw_dialogue_text(
-        font,
-        &mut pixels,
-        width,
-        height,
-        &format!("Capacity: {total_buddies}/{capacity}"),
-        15,
-        72,
-        10.0,
+        325,
+        9.0,
         width - 30,
         14,
-        [100, 100, 100],
+        [90, 90, 90],
     );
-
-    fill_dialogue_rect(
-        &mut pixels,
-        width,
-        height,
-        10,
-        94,
-        width - 20,
-        20,
-        [190, 194, 203, 255],
-    );
-    draw_dialogue_text(
-        font,
-        &mut pixels,
-        width,
-        height,
-        "NAME",
-        18,
-        98,
-        9.0,
-        145,
-        14,
-        [65, 65, 65],
-    );
-    draw_dialogue_text(
-        font,
-        &mut pixels,
-        width,
-        height,
-        "STATUS",
-        194,
-        98,
-        9.0,
-        90,
-        14,
-        [65, 65, 65],
-    );
-    let row_limit = if invite.is_some() { 5 } else { 7 };
-    if buddies.is_empty() {
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            if group_filter.is_some() {
-                "No buddies in this group."
-            } else {
-                "No buddies yet. Use /buddy add <name>."
-            },
-            18,
-            127,
-            10.0,
-            width - 36,
-            30,
-            [90, 90, 90],
-        );
-    }
-    for (row, buddy) in buddies.iter().skip(scroll).take(row_limit).enumerate() {
-        let y = 117 + row as i32 * 28;
-        if row % 2 == 0 {
-            fill_dialogue_rect(
-                &mut pixels,
-                width,
-                height,
-                10,
-                y as usize,
-                width - 20,
-                27,
-                [235, 235, 235, 255],
-            );
-        }
-        let _ = composite_nx_ui_bitmap(
-            &mut pixels,
-            width,
-            height,
-            ui_archive,
-            if buddy.channel >= 0 {
-                "UIWindow.img/UserList/Friend/icon0"
-            } else {
-                "UIWindow.img/UserList/Friend/icon1"
-            },
-            16,
-            y + 5,
-        );
-        let status = if buddy.channel < 0 {
-            "Offline".to_owned()
-        } else {
-            format!("Channel {}", buddy.channel.saturating_add(1))
-        };
-        let color = if buddy.channel < 0 {
-            [130, 130, 130]
-        } else {
-            [45, 45, 45]
-        };
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            &buddy.name,
-            40,
-            y + 4,
-            10.0,
-            145,
-            14,
-            color,
-        );
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            &status,
-            194,
-            y + 4,
-            10.0,
-            100,
-            14,
-            color,
-        );
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            &buddy.group,
-            40,
-            y + 16,
-            8.0,
-            145,
-            11,
-            [115, 115, 115],
-        );
-    }
     if let Some((character_id, name)) = invite {
         draw_dialogue_text(
             font,
@@ -942,6 +1000,7 @@ fn render_buddy_panel(
     );
     pixels
 }
+
 
 fn load_guild_mark_catalog(
     archive: &NxArchive,

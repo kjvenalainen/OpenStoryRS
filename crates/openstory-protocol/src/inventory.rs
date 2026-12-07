@@ -1045,6 +1045,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pet_replacement_updates_closeness_and_level() {
+        let mut inventory = InventorySnapshot::default();
+        let mut packet = PacketWriter::new(OPCODE_MODIFY_INVENTORY);
+        packet.write_bool(true);
+        packet.write_u8(2);
+        packet.write_u8(3);
+        packet.write_i8(5);
+        packet.write_i16(1);
+        packet.write_u8(0);
+        packet.write_i8(5);
+        packet.write_i16(1);
+        packet.write_u8(2);
+        packet.write_i32(5_000_000);
+        packet.write_bool(true);
+        packet.write_i64(42);
+        packet.write_i64(0);
+        packet.write_bytes(b"Pet\0\0\0\0\0\0\0\0\0\0");
+        packet.write_u8(2);
+        packet.write_i16(30);
+        packet.write_u8(90);
+        packet.write_bytes(&[0; 18]);
+        let bytes = packet.into_bytes();
+        for end in 0..bytes.len() {
+            assert!(parse_inventory_update(&bytes[..end]).is_err());
+        }
+        inventory.apply(parse_inventory_update(&bytes).unwrap());
+        let pet = inventory.items[0].pet.as_ref().unwrap();
+        assert_eq!((pet.level, pet.closeness, pet.fullness), (2, 30, 90));
+    }
+
+    #[test]
     fn initial_equipment_snapshot_preserves_base_cash_pet_and_bag_slots() {
         fn write_equip(packet: &mut PacketWriter, slot: i16, item_id: i32, cash: bool) {
             packet.write_i16(slot);
