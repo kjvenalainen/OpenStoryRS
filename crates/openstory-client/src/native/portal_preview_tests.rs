@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews altar screenshot"]
+fn render_snowfield_altar_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let maps = NxArchive::open(Path::new(&data_dir).join("Map.nx")).unwrap();
+    let reactors = NxArchive::open(Path::new(&data_dir).join("Reactor.nx")).unwrap();
+    let font = load_system_font().unwrap();
+    let mut assets = load_map_scene(&maps, None, 211_010_000, 0, None, &font, 1024.0).unwrap();
+    let mut draws = assets
+        .sprites
+        .iter()
+        .enumerate()
+        .map(|(i, sprite)| (i, sprite.rect))
+        .collect::<Vec<_>>();
+    let mut scene = MapSceneRuntime::new(assets.map_scene.take().unwrap(), &mut draws);
+    let spawn = openstory_protocol::MapReactorSpawn {
+        object_id: 1,
+        reactor_id: 2_119_004,
+        state: 0,
+        x: 1406,
+        y: -519,
+    };
+    let mut reactor_sprites = Vec::new();
+    let art = append_reactor_animations(
+        &mut reactor_sprites,
+        &reactors,
+        spawn.reactor_id,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let reactor_draws = reactor_sprites
+        .iter()
+        .enumerate()
+        .map(|(i, sprite)| (i, sprite.rect))
+        .collect::<Vec<_>>();
+    let reactor =
+        MapReactorRuntime::new(spawn, scene.footholds.as_ref(), art, &reactor_draws).unwrap();
+    let target = scene
+        .camera_bounds
+        .unwrap()
+        .offset_for(reactor.x, reactor.y, 1024.0);
+    let dx = target.0 - scene.camera_offset.0;
+    let dy = target.1 - scene.camera_offset.1;
+    scene.advance_background_positions(dx, dy, 0, &mut draws);
+    for &index in &scene.world_draw_indices {
+        draws[index].1.x += dx;
+        draws[index].1.y += dy;
+    }
+    let camera_anchor = (
+        f64::from(512.0 - target.0),
+        f64::from(GAMEPLAY_CAMERA_CENTER_Y - target.1),
+    );
+    let (index, rect) = reactor.draw_sprites(camera_anchor).next().unwrap();
+    let original = reactor_draws[index].1;
+    assert_eq!(
+        rect.y - target.1,
+        reactor.y as f32 + original.y - GAMEPLAY_CAMERA_CENTER_Y
+    );
+    let insert_at = scene.layer_insert_indices[usize::from(reactor.foothold_layer)];
+    let sprites = map_preview_sprites(assets.sprites, draws, &scene);
+    let insert_at = sprites.partition_point(|(index, _)| *index < insert_at);
+    let mut sprites = sprites
+        .into_iter()
+        .map(|(_, sprite)| sprite)
+        .collect::<Vec<_>>();
+    let mut sprite = reactor_sprites.remove(index);
+    sprite.rect = rect;
+    sprites.insert(insert_at, sprite);
+    write_map_preview(&sprites, 1024, "snowfield-altar.png");
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews narrow map screenshot"]
 fn render_sharp_cliff_ii_centering_preview() {
     let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();

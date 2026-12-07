@@ -1,3 +1,16 @@
+// Persistent status effects must not be displaced by short-lived hit animations.
+fn make_room_for_mob_effect(effects: &mut Vec<MapMobHitEffect>, persistent: bool) -> bool {
+    if effects.len() < 32 {
+        return true;
+    }
+    if let Some(index) = effects.iter().position(|effect| effect.status.is_none()) {
+        effects.remove(index);
+        true
+    } else {
+        persistent
+    }
+}
+
 // NX-authored monster attacks and server-owned monster buffs.
 #[derive(Default)]
 struct MobCombatRuntime {
@@ -8,6 +21,7 @@ struct MobCombatRuntime {
     skill_delays: HashMap<(u8, u8), Duration>,
     status_values: HashMap<(openstory_protocol::MobStatusMaskGroup, u32), i16>,
     status_sources: HashMap<(openstory_protocol::MobStatusMaskGroup, u32), i32>,
+    doom_traits: Option<MobTraits>,
     poison_tick_remaining: Option<Duration>,
     guardian_stun_remaining: Duration,
     pending_attack: Option<(u8, Duration, f64, f64, bool)>,
@@ -129,6 +143,34 @@ impl MobAttackRange {
 }
 
 impl MapMobRuntime {
+    fn display_frame(&self) -> Option<(&MobFrameRuntime, bool, bool)> {
+        let doomed = self.statuses.contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x10000)) && !self.dying;
+        if doomed && let Some((animations, no_flip, faces_right)) = &self.doom_animations {
+            let motion = if matches!(self.motion, MobMotion::Move | MobMotion::Jump) { MobMotion::Move } else { MobMotion::Stand };
+            if let Some(frames) = animations.get(&motion).or_else(|| animations.get(&MobMotion::Stand))
+                && !frames.is_empty()
+            {
+                return Some((&frames[self.frame_index % frames.len()], *no_flip, *faces_right));
+            }
+        }
+        self.animations.get(&self.motion).and_then(|frames| frames.get(self.frame_index))
+            .map(|frame| (frame, self.no_flip, self.faces_right))
+    }
+
+    fn prevents_player_damage(&self) -> bool {
+        self.statuses.contains(&(openstory_protocol::MobStatusMaskGroup::First, 0x2))
+            || self.statuses.contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x1000_0000))
+    }
+
+    fn prevents_mob_skills(&self) -> bool {
+        let group = openstory_protocol::MobStatusMaskGroup::Second;
+        self.statuses.contains(&(group, 0x400)) || self.statuses.contains(&(group, 0x0400_0000)) || self.is_doomed()
+    }
+
+    fn is_doomed(&self) -> bool {
+        self.statuses.contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x10000))
+    }
+
     fn buffed_attack_power(&self, power: i32, magic: bool) -> i32 {
         let group = openstory_protocol::MobStatusMaskGroup::Second;
         let value = |flag| i32::from(*self.combat.status_values.get(&(group, flag)).unwrap_or(&0));
@@ -142,7 +184,7 @@ impl MapMobRuntime {
         };
         let buff = if magic { 0x4000 } else { 0x1000 };
         let percent = if self.statuses.contains(&(group, buff)) {
-            value(buff).max(0)
+            value(buff).clamp(0, 500)
         } else {
             100
         };
@@ -173,11 +215,33 @@ impl MapMobRuntime {
             (i64::from(base) * i64::from(percent) / 100).clamp(0, i64::from(i32::MAX)) as i32
         };
         let mut traits = self.traits;
+        if self.is_doomed() && let Some(snail) = self.combat.doom_traits {
+            traits.physical_attack = snail.physical_attack;
+            traits.magic_attack = snail.magic_attack;
+            traits.speed = snail.speed;
+            traits.fly_speed = snail.fly_speed;
+            traits.body_attack = snail.body_attack;
+        }
         traits.physical_attack = self.buffed_attack_power(traits.physical_attack, false);
         traits.magic_attack = self.buffed_attack_power(traits.magic_attack, true);
         traits.physical_defense = f64::from(scale(traits.physical_defense as i32, 2, 0x2000));
         traits.magic_defense = f64::from(scale(traits.magic_defense as i32, 8, 0x8000));
-        traits.accuracy = traits.accuracy.saturating_add(value(0x10)).max(0);
+        let group = openstory_protocol::MobStatusMaskGroup::Second;
+        let blind = |flag| {
+            self.statuses.contains(&(group, flag))
+                && self.combat.status_sources.get(&(group, flag)) == Some(&3_221_006)
+        };
+        let accuracy_modifier = if blind(0x10) { 0 } else { value(0x10) };
+        let accuracy = traits.accuracy.saturating_add(accuracy_modifier).max(0);
+        let blind_percent = if blind(0x10) {
+            value(0x10)
+        } else if blind(0x0200_0000) {
+            value(0x0200_0000)
+        } else {
+            0
+        };
+        traits.accuracy = (i64::from(accuracy) * i64::from(100 - blind_percent.clamp(0, 100))
+            / 100) as i32;
         traits.avoid = (traits.avoid + f64::from(value(0x20))).max(0.0);
         let speed = f64::from(100_i32.saturating_add(value(0x40)).clamp(0, 300)) / 100.0;
         traits.speed *= speed;
@@ -188,6 +252,9 @@ impl MapMobRuntime {
         traits.magic_immune = self
             .statuses
             .contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x80000));
+        if self.statuses.contains(&(group, 0x10000)) {
+            traits.elemental_resistances = [0; 6];
+        }
         traits
     }
 
@@ -212,6 +279,7 @@ impl MapMobRuntime {
             || self.ai_counter < 200
             || !self.combat.cooldown.is_zero()
             || self.is_immobilized()
+            || self.is_doomed()
             || self.dying
             || matches!(
                 self.motion,
@@ -335,7 +403,7 @@ impl MapSceneRuntime {
                         );
                         let touch_damage =
                             mob.current_bounds().and_then(|(left, top, right, bottom)| {
-                                (mob.traits.body_attack
+                                (mob.combat_traits().body_attack
                                     && target.0 - 10.0 < right
                                     && target.0 + 10.0 > left
                                     && target.1 - 46.0 < bottom
@@ -387,6 +455,7 @@ impl MapSceneRuntime {
             }
             if (mob.can_act() || mob.combat.self_destructing)
                 && !mob.is_immobilized()
+                && !mob.prevents_player_damage()
                 && !protected
                 && self.local_invincibility_remaining.is_zero()
                 && self.touch_damage_cooldown.is_zero()
@@ -470,8 +539,8 @@ impl MapSceneRuntime {
             mob.hit_effects
                 .retain(|effect| effect.status != Some(status));
         }
-        if mob.hit_effects.len() >= 32 {
-            mob.hit_effects.remove(0);
+        if !make_room_for_mob_effect(&mut mob.hit_effects, status.is_some()) {
+            return;
         }
         let head = mob
             .animations
@@ -671,7 +740,105 @@ fn append_mob_attack_assets(
     Ok(attacks)
 }
 
+fn player_mob_status_visual(entry: &openstory_protocol::MobStatusEntry) -> Option<(i32, Option<(openstory_protocol::MobStatusMaskGroup, u32)>)> {
+    if entry.group == openstory_protocol::MobStatusMaskGroup::Second
+        && entry.flag == 0x200
+        && matches!(entry.skill_id, 1_211_003 | 1_211_004)
+    {
+        // Cosmic sends fire charge burn as POISON with the charge as its source.
+        // Flame Gear has an authored looping fire effect attached to monsters.
+        return Some((12_111_005, Some((entry.group, entry.flag))));
+    }
+    let source = entry.skill_id as u32;
+    let mob_skill = (100..=255).contains(&(source & 0xffff))
+        && (1..=255).contains(&(source >> 16));
+    (!mob_skill && (10_000..=99_999_999).contains(&entry.skill_id))
+        .then_some((entry.skill_id, Some((entry.group, entry.flag))))
+}
+
+fn append_player_mob_status_impact(
+    sprites: &mut Vec<DecodedSprite>,
+    archive: &NxArchive,
+    skill_id: i32,
+    cache: &mut MapArtCache,
+) -> Result<Option<(Vec<ProjectileFrameAsset>, i8, bool)>, String> {
+    let path = format!("{:03}.img/skill/{skill_id:07}/mob", skill_id / 10_000);
+    let Some(node) = archive.root().resolve(&path).map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    let pos = integer_property(&node, "pos").unwrap_or(0).clamp(-128, 127) as i8;
+    let repeat = integer_property(&node, "repeat").unwrap_or(0) != 0;
+    let frames = append_summon_frames_from_node(sprites, &node, &format!("skill:{path}"), cache)?;
+    Ok((!frames.is_empty()).then_some((frames, pos, repeat)))
+}
+
 impl ClientApp {
+    fn show_doom_mob_visual(&mut self, object_id: i32, entries: &[openstory_protocol::MobStatusEntry]) {
+        if !entries.iter().any(|entry| entry.group == openstory_protocol::MobStatusMaskGroup::Second && entry.flag == 0x10000) {
+            return;
+        }
+        if self.doom_mob_visual_cache.is_none() {
+            let result = (|| -> Result<_, String> {
+                let mut sprites = Vec::new();
+                let (frames, no_flip, faces_right, traits, _) = append_mob_animations(
+                    &mut sprites, &self.mob_archive, 100_101, &mut self.remote_art_cache,
+                )?;
+                let draws = self.upload_dynamic_sprites(sprites)?;
+                Ok((Arc::new(mob_frames_runtime(frames, &draws)), no_flip, faces_right, traits))
+            })();
+            match result {
+                Ok(visual) => self.doom_mob_visual_cache = Some(visual),
+                Err(error) => { eprintln!("OpenStory: could not load Doom monster appearance: {error}"); return; }
+            }
+        }
+        if let Some(mob) = self.map_scene.as_mut().and_then(|scene| scene.mobs.get_mut(&object_id)) {
+            if let Some((frames, no_flip, faces_right, traits)) = &self.doom_mob_visual_cache {
+                mob.doom_animations = Some((Arc::clone(frames), *no_flip, *faces_right));
+                mob.combat.doom_traits = Some(*traits);
+            }
+        }
+    }
+
+    fn show_player_mob_status_impacts(
+        &mut self,
+        object_id: i32,
+        entries: &[openstory_protocol::MobStatusEntry],
+        include_impacts: bool,
+    ) {
+        let mut seen = HashSet::new();
+        for (skill_id, status) in entries.iter().filter_map(player_mob_status_visual) {
+            if !seen.insert((skill_id, status)) { continue; }
+            let result = if let Some(cached) = self.player_mob_visual_cache.get(&skill_id) {
+                Ok(cached.clone())
+            } else {
+                (|| -> Result<_, String> {
+                    let mut sprites = Vec::new();
+                    let assets = append_player_mob_status_impact(
+                        &mut sprites, &self.skill_archive, skill_id, &mut self.remote_art_cache,
+                    )?;
+                    let Some((frames, pos, repeat)) = assets else { return Ok(None) };
+                    let draws = self.upload_dynamic_sprites(sprites)?;
+                    Ok(Some((projectile_frames_runtime(frames, &draws), pos, repeat)))
+                })()
+            };
+            match result {
+                Ok(visual) => {
+                    if self.player_mob_visual_cache.len() >= 64 {
+                        self.player_mob_visual_cache.clear();
+                    }
+                    self.player_mob_visual_cache.insert(skill_id, visual.clone());
+                    if let Some((frames, pos, repeat)) = visual
+                        && (include_impacts || repeat)
+                        && let Some(scene) = self.map_scene.as_mut()
+                    {
+                        scene.show_mob_skill_visual(object_id, frames, pos, if repeat { status } else { None });
+                    }
+                }
+                Err(error) => eprintln!("OpenStory: could not load skill {skill_id} monster effect: {error}"),
+            }
+        }
+    }
+
     fn show_mob_skill_cast(&mut self, object_id: i32, skill: u8, level: u8) {
         self.show_mob_skill_asset(object_id, skill, level, "effect", None);
     }
@@ -814,10 +981,9 @@ impl MapSceneRuntime {
                     extra.delay,
                 ));
             }
-            if !attack.effect_frames.is_empty() {
-                if mob.hit_effects.len() >= 32 {
-                    mob.hit_effects.remove(0);
-                }
+            if !attack.effect_frames.is_empty()
+                && make_room_for_mob_effect(&mut mob.hit_effects, false)
+            {
                 mob.hit_effects.push(MapMobHitEffect {
                     z: 1,
                     flip_x: *facing,
@@ -875,7 +1041,8 @@ impl MapSceneRuntime {
             }
         }
         for (frames, x, y, target, speed, delay) in projectiles {
-            self.launch_projectile_from(frames, x, y, target.0, target.1, speed, delay, false);
+            // Mob attack balls are authored facing left in NX.
+            self.launch_projectile_from(frames, x, y, target.0, target.1, speed, delay, true);
         }
         for (x, y, frames) in warnings {
             self.show_point_skill_effect(x, y, frames);
@@ -956,7 +1123,7 @@ impl ClientApp {
             let level = (entry.skill_id as u32 >> 16) as u16;
             if (100..=255).contains(&skill)
                 && (1..=255).contains(&level)
-                && seen.insert((skill, level))
+                && seen.insert((skill, level, entry.group, entry.flag))
             {
                 self.show_mob_skill_asset(
                     object_id,

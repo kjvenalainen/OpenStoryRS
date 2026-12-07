@@ -181,7 +181,7 @@ impl ClientApp {
             }
         }
         if let Some(combo) = combo {
-            self.show_combo_orbs(Some(id), i32::from(combo));
+            self.show_combo_orbs(Some(id), combo_visible_orbs(i32::from(combo)));
         }
         for pet in pet_spawns {
             self.spawn_pet(pet);
@@ -1205,7 +1205,31 @@ impl ClientApp {
         character_level: u8,
         two_handed: bool,
     ) -> Result<Vec<CharacterSkillEffectAnimation>, String> {
-        let key = (skill_id, skill_level, character_level, two_handed);
+        self.load_character_skill_effects_with_charge(
+            skill_id,
+            skill_level,
+            character_level,
+            two_handed,
+            None,
+        )
+    }
+
+    pub(super) fn load_character_skill_effects_with_charge(
+        &mut self,
+        skill_id: i32,
+        skill_level: u8,
+        character_level: u8,
+        two_handed: bool,
+        charge_element: Option<u8>,
+    ) -> Result<Vec<CharacterSkillEffectAnimation>, String> {
+        let charge_element = (skill_id == 1_211_002).then_some(charge_element).flatten();
+        let key = (
+            skill_id,
+            skill_level,
+            character_level,
+            two_handed,
+            charge_element,
+        );
         if let Some(animations) = self.skill_effect_cache.get(&key) {
             return Ok(animations.clone());
         }
@@ -1229,13 +1253,14 @@ impl ClientApp {
                 .unwrap_or_default();
             vec![CharacterSkillEffectAsset { z: 0, frames }]
         } else {
-            append_skill_use_effects(
+            append_skill_use_effects_with_charge(
                 &mut sprites,
                 &self.skill_archive,
                 skill_id,
                 skill_level,
                 character_level,
                 two_handed,
+                charge_element,
                 &mut self.remote_art_cache,
             )?
         };

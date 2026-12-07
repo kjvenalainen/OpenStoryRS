@@ -1,6 +1,34 @@
 use super::*;
 
+fn adjusted_resource_maximum(maximum: u16, bonus: i16, cap: u16) -> u16 {
+    let adjusted = i64::from(maximum) * (100 + i64::from(bonus.max(0))) / 100;
+    adjusted.min(i64::from(cap.max(maximum))) as u16
+}
+
+fn prepare_charge_buff_update(
+    buffs: &mut CharacterBuffs,
+    entries: &[openstory_protocol::CharacterBuffEntry],
+) {
+    if let Some(skill_id) = entries
+        .iter()
+        .map(|entry| entry.skill_id)
+        .find(|skill_id| openstory_core::combat::is_white_knight_charge_buff(*skill_id))
+    {
+        replace_white_knight_charge_buffs(buffs, skill_id);
+    }
+}
+
 impl ClientApp {
+    pub(super) fn has_crusader_combo_skill(&self) -> bool {
+        [SKILL_CRUSADER_COMBO, SKILL_HERO_ADVANCED_COMBO]
+            .into_iter()
+            .any(|skill_id| {
+                self.skills
+                    .get(&skill_id)
+                    .is_some_and(|skill| skill.level > 0)
+            })
+    }
+
     pub(super) fn update_boss_hp_gauge(&mut self, mob_id: i32, percentage: u8) {
         if self.boss_hp_health.is_some() {
             return;
@@ -54,6 +82,7 @@ impl ClientApp {
             .unwrap_or_else(|| format!("Monster {mob_id}"));
         let panel = match build_boss_hp_gauge_panel_with_colors(
             &self.legacy_ui_archive,
+            &self.mob_archive,
             &self.font,
             mob_id,
             &name,
@@ -237,9 +266,8 @@ impl ClientApp {
             .find(|entry| {
                 entry.key.group == openstory_protocol::BuffMaskGroup::Second
                     && entry.key.flag == BUFFSTAT_COMBO
-                    && entry.skill_id == SKILL_CRUSADER_COMBO
             })
-            .map(|entry| i32::from(entry.value));
+            .map(|entry| combo_visible_orbs(i32::from(entry.value)));
         let mount_changed = update.entries.iter().any(|entry| {
             entry.key.group == openstory_protocol::BuffMaskGroup::First
                 && entry.key.flag == STATUS_MONSTER_RIDING
@@ -254,6 +282,9 @@ impl ClientApp {
             .filter_map(|entry| mob_disease_skill_parts(entry.skill_id))
             .collect::<HashSet<_>>();
         let now = Instant::now();
+        // A charge can contribute more than the WK_CHARGE stat. Clear the old
+        // source once before applying any entries, regardless of their flags.
+        prepare_charge_buff_update(&mut self.active_buffs, &update.entries);
         for entry in update.entries {
             if entry.key.group == openstory_protocol::BuffMaskGroup::First
                 && entry.key.flag == BUFFSTAT_ENERGY_CHARGE
@@ -268,11 +299,6 @@ impl ClientApp {
                 );
                 continue;
             }
-            if entry.key.group == openstory_protocol::BuffMaskGroup::Second
-                && entry.key.flag == BUFFSTAT_WK_CHARGE
-            {
-                replace_white_knight_charge_buffs(&mut self.active_buffs, entry.skill_id);
-            }
             let _ = self.active_buffs.apply(
                 character_buff_key(entry.key.group, entry.key.flag),
                 entry.value,
@@ -281,7 +307,9 @@ impl ClientApp {
                 now,
             );
         }
-        if let Some(combo_count) = combo_count {
+        if let Some(combo_count) = combo_count
+            && self.has_crusader_combo_skill()
+        {
             self.show_combo_orbs(None, combo_count);
         }
         if character_has_buff(
@@ -313,7 +341,7 @@ impl ClientApp {
         self.refresh_status_texture();
     }
 
-    fn retain_active_disease_visuals(&mut self) {
+    pub(super) fn retain_active_disease_visuals(&mut self) {
         let active: HashSet<_> = self
             .active_buffs
             .values()
@@ -467,14 +495,10 @@ impl ClientApp {
     }
 
     pub(super) fn effective_resource_maxima(&self, hp: u16, mp: u16) -> (u16, u16) {
-        let adjusted = |maximum: u16, flag| {
-            let bonus = self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, flag);
-            ((i32::from(maximum) * (100 + i32::from(bonus.max(0)))) / 100)
-                .clamp(0, i32::from(u16::MAX)) as u16
-        };
+        let bonus = |flag| self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, flag);
         (
-            adjusted(hp, 0x0000_2000_0000_0000),
-            adjusted(mp, 0x0000_4000_0000_0000),
+            adjusted_resource_maximum(hp, bonus(0x0000_2000_0000_0000), 30_000),
+            adjusted_resource_maximum(mp, bonus(0x0000_4000_0000_0000), u16::MAX),
         )
     }
 
@@ -488,11 +512,14 @@ impl ClientApp {
             ))
             .is_some_and(|buff| buff.value > 0);
         self.active_buffs.expire(now);
-        if !character_has_buff(
-            &self.active_buffs,
-            openstory_protocol::BuffMaskGroup::Second,
-            BUFFSTAT_COMBO,
-        ) {
+        if self
+            .active_buffs
+            .get_active(
+                &character_buff_key(openstory_protocol::BuffMaskGroup::Second, BUFFSTAT_COMBO),
+                now,
+            )
+            .is_none()
+        {
             self.show_combo_orbs(None, 0);
         }
         self.retain_active_disease_visuals();
@@ -1348,5 +1375,101 @@ impl ClientApp {
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod resource_maximum_tests {
+    use super::{
+        CharacterBuffs, adjusted_resource_maximum, character_buff_key, prepare_charge_buff_update,
+    };
+    use openstory_protocol::{BuffMaskGroup, BuffStatKey, CharacterBuffEntry};
+    use std::time::Instant;
+
+    #[test]
+    fn charge_update_replaces_all_old_source_stats_before_applying_new_ones() {
+        let now = Instant::now();
+        let mut buffs = CharacterBuffs::default();
+        let stat = BuffStatKey {
+            group: BuffMaskGroup::Second,
+            flag: 1,
+        };
+        let other = BuffStatKey {
+            group: BuffMaskGroup::First,
+            flag: 2,
+        };
+        let charge = BuffStatKey {
+            group: BuffMaskGroup::Second,
+            flag: openstory_core::combat::BUFFSTAT_WK_CHARGE,
+        };
+        let key = |key: BuffStatKey| character_buff_key(key.group, key.flag);
+        buffs.apply(key(stat), 3, 1_211_003, 60_000, now);
+        buffs.apply(key(charge), 1, 1_211_003, 60_000, now);
+        buffs.apply(key(other), 5, 123, 60_000, now);
+        let entries = [stat, charge].map(|key| CharacterBuffEntry {
+            key,
+            value: 7,
+            skill_id: 1_211_005,
+            duration_ms: 60_000,
+        });
+        prepare_charge_buff_update(&mut buffs, &entries);
+        for entry in entries {
+            buffs.apply(
+                key(entry.key),
+                entry.value,
+                entry.skill_id,
+                entry.duration_ms,
+                now,
+            );
+        }
+        assert_eq!(buffs.value(&key(stat), now), 7);
+        assert_eq!(
+            buffs.get_active(&key(charge), now).unwrap().skill_id,
+            1_211_005
+        );
+        buffs.cancel_skill(1_211_005);
+        assert!(!buffs.contains_key(&key(stat)));
+        assert!(!buffs.contains_key(&key(charge)));
+        assert_eq!(buffs.value(&key(other), now), 5);
+    }
+
+    #[test]
+    fn charge_update_without_charge_flag_still_replaces_previous_charge() {
+        let now = Instant::now();
+        let stat = BuffStatKey {
+            group: BuffMaskGroup::Second,
+            flag: 1,
+        };
+        let key = character_buff_key(stat.group, stat.flag);
+        let mut buffs = CharacterBuffs::default();
+        buffs.apply(key, 3, 1_211_003, 60_000, now);
+        let entry = CharacterBuffEntry {
+            key: stat,
+            value: 7,
+            skill_id: 1_211_005,
+            duration_ms: 60_000,
+        };
+        prepare_charge_buff_update(&mut buffs, &[entry]);
+        buffs.apply(key, entry.value, entry.skill_id, entry.duration_ms, now);
+        buffs.cancel_skill(entry.skill_id);
+        assert!(buffs.is_empty());
+    }
+
+    #[test]
+    fn hyper_body_hp_bonus_respects_the_cap() {
+        assert_eq!(adjusted_resource_maximum(10_000, 60, 30_000), 16_000);
+        assert_eq!(adjusted_resource_maximum(20_000, 60, 30_000), 30_000);
+        assert_eq!(adjusted_resource_maximum(30_000, 60, 30_000), 30_000);
+        assert_eq!(adjusted_resource_maximum(31_000, 60, 30_000), 31_000);
+        assert_eq!(adjusted_resource_maximum(20_000, 0, 30_000), 20_000);
+    }
+
+    #[test]
+    fn mp_bonus_keeps_its_existing_limit() {
+        assert_eq!(adjusted_resource_maximum(20_000, 60, u16::MAX), 32_000);
+        assert_eq!(
+            adjusted_resource_maximum(u16::MAX, i16::MAX, u16::MAX),
+            u16::MAX
+        );
     }
 }

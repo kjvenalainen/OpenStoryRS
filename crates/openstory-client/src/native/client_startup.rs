@@ -143,6 +143,8 @@ impl ClientApp {
             skill_effect_cache: HashMap::new(),
             skill_point_effect_cache: HashMap::new(),
             mob_skill_visual_cache: HashMap::new(),
+            player_mob_visual_cache: HashMap::new(),
+            doom_mob_visual_cache: None,
             mob_disease_effect_cache: HashMap::new(),
             character_effect_cache: HashMap::new(),
             field_effect_cache: HashMap::new(),

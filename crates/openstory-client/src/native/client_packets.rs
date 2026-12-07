@@ -1732,6 +1732,9 @@ impl ClientApp {
                         teleport_rock,
                         monster_book,
                     }) => {
+                        self.active_buffs = CharacterBuffs::default();
+                        self.show_combo_orbs(None, 0);
+                        self.retain_active_disease_visuals();
                         self.scriptable_npc_ids.clear();
                         self.marked_inventory_items.clear();
                         self.npc_shop = None;
@@ -1795,6 +1798,7 @@ impl ClientApp {
                                     character
                                 })
                         });
+                        self.refresh_map_hud();
                         eprintln!(
                             "OpenStory: entered field as character {character_id} at map {} portal {}",
                             stats.map_id, stats.portal
@@ -3175,6 +3179,8 @@ impl ClientApp {
                             scene.apply_mob_status(update);
                         }
                         self.show_mob_status_visuals(object_id, &entries);
+                        self.show_player_mob_status_impacts(object_id, &entries, true);
+                        self.show_doom_mob_visual(object_id, &entries);
                     }
                     Err(error) => eprintln!("OpenStory: invalid mob status update: {error}"),
                 }

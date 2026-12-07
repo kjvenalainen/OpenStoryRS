@@ -50,9 +50,10 @@ fn warrior_attack_bonuses(
     );
     let (charge_multiplier, element) = charge.and_then(|buff| {
         let element = weapon_charge_element(buff.skill_id)?;
-        let level = learned_skill_level(archive, skills, buff.skill_id)?;
-        let damage = integer_property(&level, "damage")?;
-        Some(((damage.max(0) as f64) / 100.0, Some(element)))
+        let multiplier = learned_skill_level(archive, skills, buff.skill_id)
+            .and_then(|level| integer_property(&level, "damage"))
+            .map_or(1.0, |damage| damage.max(0) as f64 / 100.0);
+        Some((multiplier, Some(element)))
     }).unwrap_or((1.0, None));
     (combo_multiplier * charge_multiplier, element)
 }
@@ -78,6 +79,20 @@ fn weapon_charge_element(skill_id: i32) -> Option<u8> {
         1_221_003 | 1_221_004 | 11_111_007 => Some(b'H'),
         _ => None,
     }
+}
+
+fn charged_blow_damage_multiplier(
+    archive: &NxArchive,
+    skills: &HashMap<i32, openstory_protocol::SkillEntry>,
+    skill_id: i32,
+    original: f64,
+) -> f64 {
+    if skill_id != 1_211_002 {
+        return original;
+    }
+    learned_skill_level(archive, skills, 1_220_010)
+        .and_then(|level| integer_property(&level, "damage"))
+        .map_or(original, |damage| damage.max(0) as f64 / 100.0)
 }
 
 

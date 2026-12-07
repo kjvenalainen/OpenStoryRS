@@ -287,6 +287,97 @@ fn monster_buffs_change_damage_and_defense_then_restore_on_cancel() {
 }
 
 #[test]
+fn monster_attack_buff_uses_servers_five_hundred_percent_limit() {
+    let mut scene = scene_with_mob();
+    scene.mobs.get_mut(&1).unwrap().traits.physical_attack = 100;
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x1000,
+        entries: vec![openstory_protocol::MobStatusEntry {
+            group,
+            flag: 0x1000,
+            value: 1000,
+            skill_id: 100 | (1 << 16),
+            duration: 5000,
+        }],
+    });
+    assert_eq!(scene.mobs[&1].combat_traits().physical_attack, 500);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x1000,
+    });
+    assert_eq!(scene.mobs[&1].combat_traits().physical_attack, 100);
+}
+
+#[test]
+fn simultaneous_mob_status_visuals_survive_hits_and_cancel_independently() {
+    let mut scene = scene_with_mob();
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    let frames = vec![ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    }];
+    for flag in [0x80, 0x100, 0x200, 0x10] {
+        scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+            object_id: 1,
+            first_mask: 0,
+            second_mask: flag,
+            entries: vec![openstory_protocol::MobStatusEntry {
+                group, flag, value: 1, skill_id: 2_101_005, duration: 5000,
+            }],
+        });
+        scene.show_mob_skill_visual(1, frames.clone(), 2, Some((group, flag)));
+    }
+    assert_eq!(scene.mobs[&1].status_tint(), [0.25, 0.7, 0.25]);
+    for _ in 0..40 {
+        scene.show_mob_skill_visual(1, frames.clone(), 2, None);
+    }
+    assert_eq!(scene.mobs[&1].hit_effects.iter().filter(|effect| effect.status.is_some()).count(), 4);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1, first_mask: 0, second_mask: 0x80,
+    });
+    scene.advance_mobs(1);
+    let mob = &scene.mobs[&1];
+    assert_eq!(mob.status_tint(), [0.25, 0.7, 0.5]);
+    assert_eq!(mob.hit_effects.iter().filter(|effect| effect.status.is_some()).count(), 3);
+    assert!(mob.hit_effects.iter().all(|effect| effect.status != Some((group, 0x80))));
+}
+
+#[test]
+fn mage_and_bowman_freeze_sources_remain_frozen_until_server_cancels() {
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    for skill_id in [
+        2_201_004, 2_211_002, 2_211_006, 2_221_007, 2_221_003, 2_121_003,
+        2_121_006, 2_121_005, 3_211_003, 3_221_005,
+    ] {
+        let mut scene = scene_with_mob();
+        let demon = matches!(skill_id, 2_121_003 | 2_221_003);
+        let flags = if demon { vec![0x100, 0x200] } else { vec![0x100] };
+        scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+            object_id: 1,
+            first_mask: 0,
+            second_mask: if demon { 0x300 } else { 0x100 },
+            entries: flags.into_iter().map(|flag| openstory_protocol::MobStatusEntry {
+                group, flag, value: 1, skill_id, duration: -1,
+            }).collect(),
+        });
+        scene.advance_mobs(10);
+        assert!(scene.mobs[&1].is_frozen(), "skill {skill_id}");
+        assert!(scene.mobs[&1].is_immobilized(), "skill {skill_id}");
+        scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+            object_id: 1, first_mask: 0, second_mask: 0x100,
+        });
+        assert!(!scene.mobs[&1].is_frozen(), "skill {skill_id}");
+        if demon {
+            assert!(scene.mobs[&1].statuses.contains(&(group, 0x200)));
+        }
+    }
+}
+
+#[test]
 fn mob_buff_visuals_repeat_until_cancel_and_healing_is_shown_without_hit_reaction() {
     let mut scene = scene_with_mob();
     let status = (openstory_protocol::MobStatusMaskGroup::Second, 0x1000);
@@ -447,6 +538,15 @@ fn render_mob_magic_previews() {
         ("mob-magic-projectile", 3_220_000, MobMotion::Attack(2)),
         ("mob-magic-heal", 5_130_101, MobMotion::Stand),
         ("mob-magic-area", 7_220_005, MobMotion::Attack(1)),
+        ("armor-crash-impact", 5_130_101, MobMotion::Stand),
+        ("magic-crash-impact", 5_130_101, MobMotion::Stand),
+        ("shout-stun", 5_130_101, MobMotion::Stand),
+        ("freeze-and-darkness", 5_130_101, MobMotion::Stand),
+        ("blind-darkness", 5_130_101, MobMotion::Stand),
+        ("monster-seal", 5_130_101, MobMotion::Stand),
+        ("monster-shadow-web", 5_130_101, MobMotion::Stand),
+        ("monster-threaten", 5_130_101, MobMotion::Stand),
+        ("monster-doom", 5_130_101, MobMotion::Stand),
     ] {
         let mut art = Vec::new();
         let mut cache = MapArtCache::default();
@@ -487,7 +587,91 @@ fn render_mob_magic_previews() {
                 .collect();
             mob.combat.attacks.insert(index, attack);
         }
-        if name == "mob-magic-buff" {
+        if name == "shout-stun" {
+            scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+                object_id: 1,
+                first_mask: 0,
+                second_mask: 0x80,
+                entries: vec![openstory_protocol::MobStatusEntry {
+                    group: openstory_protocol::MobStatusMaskGroup::Second,
+                    flag: 0x80,
+                    value: 1,
+                    skill_id: 1_111_008,
+                    duration: 2000,
+                }],
+            });
+            assert_eq!(scene.mobs[&1].motion, MobMotion::Hit);
+        } else if name == "freeze-and-darkness" {
+            let group = openstory_protocol::MobStatusMaskGroup::Second;
+            for (flag, skill_id) in [(0x100, 2_201_004), (0x10, 3_221_006)] {
+                scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+                    object_id: 1, first_mask: 0, second_mask: flag,
+                    entries: vec![openstory_protocol::MobStatusEntry {
+                        group, flag, value: 1, skill_id, duration: -1,
+                    }],
+                });
+            }
+            let (frames, pos, repeat) = append_player_mob_status_impact(
+                &mut art, &skills, 3_221_006, &mut cache,
+            ).unwrap().unwrap();
+            let draws: Vec<_> = art.iter().enumerate().map(|(i, s)| (i, s.rect)).collect();
+            scene.show_mob_skill_visual(1, projectile_frames_runtime(frames, &draws), pos, repeat.then_some((group, 0x10)));
+            scene.mobs.get_mut(&1).unwrap().hit_effects[0].frame_index = 3;
+        } else if name == "monster-doom" {
+            let (frames, no_flip, faces_right, _, _) =
+                append_mob_animations(&mut art, &mobs, 100_101, &mut cache).unwrap();
+            let draws: Vec<_> = art.iter().enumerate().map(|(i, s)| (i, s.rect)).collect();
+            let mob = scene.mobs.get_mut(&1).unwrap();
+            mob.doom_animations = Some((
+                Arc::new(mob_frames_runtime(frames, &draws)),
+                no_flip,
+                faces_right,
+            ));
+            mob.statuses
+                .insert((openstory_protocol::MobStatusMaskGroup::Second, 0x10000));
+        } else if matches!(
+            name,
+            "blind-darkness" | "monster-seal" | "monster-shadow-web" | "monster-threaten"
+        ) {
+            let (skill, flag) = match name {
+                "blind-darkness" => (3_221_006, 0x10),
+                "monster-seal" => (2_111_004, 0x400),
+                "monster-shadow-web" => (4_111_003, 0x20000),
+                _ => (1_201_006, 0x1),
+            };
+            let status = (openstory_protocol::MobStatusMaskGroup::Second, flag);
+            scene.mobs.get_mut(&1).unwrap().statuses.insert(status);
+            let (frames, pos, repeat) =
+                append_player_mob_status_impact(&mut art, &skills, skill, &mut cache)
+                    .unwrap()
+                    .unwrap();
+            assert!((1..=3).contains(&pos));
+            assert!(frames.len() > 1);
+            let draws: Vec<_> = art.iter().enumerate().map(|(i, s)| (i, s.rect)).collect();
+            scene.show_mob_skill_visual(
+                1,
+                projectile_frames_runtime(frames, &draws),
+                pos,
+                repeat.then_some(status),
+            );
+            scene.mobs.get_mut(&1).unwrap().hit_effects[0].frame_index = 3;
+        } else if name == "armor-crash-impact" || name == "magic-crash-impact" {
+            let skill_id = if name == "armor-crash-impact" {
+                1_111_007
+            } else {
+                1_211_009
+            };
+            let (frames, pos, repeat) =
+                append_player_mob_status_impact(&mut art, &skills, skill_id, &mut cache)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(pos, 2);
+            assert!(!repeat);
+            assert!(frames.len() > 1);
+            let draws: Vec<_> = art.iter().enumerate().map(|(i, s)| (i, s.rect)).collect();
+            scene.show_mob_skill_visual(1, projectile_frames_runtime(frames, &draws), pos, None);
+            scene.mobs.get_mut(&1).unwrap().hit_effects[0].frame_index = 8;
+        } else if name == "mob-magic-buff" {
             for (kind, status) in [
                 ("effect", None),
                 (
@@ -575,11 +759,12 @@ fn render_mob_magic_previews() {
             });
         };
         let mob = &scene.mobs[&1];
-        for &(index, rect) in &mob.animations[&mob.motion][mob.frame_index].sprites {
+        let (frame, no_flip, faces_right) = mob.display_frame().unwrap();
+        for &(index, rect) in &frame.sprites {
             emit(
                 index,
                 rect,
-                !mob.no_flip && mob.server_flip != mob.faces_right,
+                !no_flip && mob.server_flip != faces_right,
                 (mob.x as f32, mob.y as f32),
             );
         }
@@ -622,9 +807,22 @@ fn render_mob_magic_previews() {
                 emit(
                     index,
                     rect,
-                    projectile.facing_left,
+                    projectile.flip_x(),
                     (projectile.x as f32, projectile.y as f32),
                 );
+            }
+        }
+        drop(emit);
+        if matches!(name, "shout-stun" | "freeze-and-darkness") {
+            let mob = &scene.mobs[&1];
+            let tint = mob.status_tint();
+            let count = mob.animations[&mob.motion][mob.frame_index].sprites.len();
+            for sprite in sprites.iter_mut().take(count) {
+                for pixel in Arc::make_mut(&mut sprite.pixels).chunks_exact_mut(4) {
+                    for channel in 0..3 {
+                        pixel[channel] = (f32::from(pixel[channel]) * tint[2 - channel]) as u8;
+                    }
+                }
             }
         }
         let mut pixels = compose_scene(&background, CANVAS_WIDTH, CANVAS_HEIGHT);
@@ -858,6 +1056,530 @@ fn threaten_marks_mob_as_debuffed_until_status_cancellation() {
         second_mask: 0x3,
     });
     assert_eq!(scene.mobs[&1].status_tint(), [1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn doom_neutralizes_elemental_resistances_until_cancelled() {
+    let mut scene = scene_with_mob();
+    scene.mobs.get_mut(&1).unwrap().traits.elemental_resistances = [1, 2, 3, 0, 1, 2];
+    let snail_frame = MobFrameRuntime {
+        delay: Duration::from_millis(100),
+        head_offset: None,
+        sprites: vec![(
+            55,
+            scene.mobs[&1].animations[&MobMotion::Stand][0].sprites[0].1,
+        )],
+    };
+    scene.mobs.get_mut(&1).unwrap().doom_animations = Some((
+        Arc::new(HashMap::from([(MobMotion::Stand, vec![snail_frame])])),
+        false,
+        false,
+    ));
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x10000,
+        entries: vec![openstory_protocol::MobStatusEntry {
+            group,
+            flag: 0x10000,
+            value: 1,
+            skill_id: 2_311_005,
+            duration: 5000,
+        }],
+    });
+    assert_eq!(scene.mobs[&1].combat_traits().elemental_resistances, [0; 6]);
+    assert_eq!(scene.mobs[&1].display_frame().unwrap().0.sprites[0].0, 55);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x10000,
+    });
+    assert_eq!(
+        scene.mobs[&1].combat_traits().elemental_resistances,
+        [1, 2, 3, 0, 1, 2]
+    );
+    assert_eq!(scene.mobs[&1].display_frame().unwrap().0.sprites[0].0, 0);
+}
+
+#[test]
+fn doom_uses_snail_attack_and_speed_until_the_server_cancels_it() {
+    let mut scene = attacking_scene();
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.traits.physical_attack = 250;
+    mob.traits.speed = 0.2;
+    mob.traits.body_attack = false;
+    mob.x = 0.0;
+    mob.body.x = 0.0;
+    let mut snail = mob.traits;
+    snail.physical_attack = 17;
+    snail.magic_attack = 0;
+    snail.speed = 0.05;
+    snail.fly_speed = 0.025;
+    snail.body_attack = true;
+    mob.combat.doom_traits = Some(snail);
+    mob.schedule_attack(1);
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x10000,
+        entries: vec![openstory_protocol::MobStatusEntry {
+            group,
+            flag: 0x10000,
+            value: 1,
+            skill_id: 2_311_005,
+            duration: 5000,
+        }],
+    });
+    let mob = &scene.mobs[&1];
+    assert!(mob.combat.pending_attack.is_none());
+    let traits = mob.combat_traits();
+    assert_eq!(traits.physical_attack, 17);
+    assert_eq!(traits.speed, 0.05);
+    assert!(traits.body_attack);
+    assert!(mob.prevents_mob_skills());
+    scene.advance_mobs(1);
+    assert!(scene.mobs[&1].combat.pending_attack.is_none());
+    let contact = scene
+        .check_mob_touch(Duration::ZERO, false, false, 1, 0)
+        .unwrap();
+    assert_eq!(contact.attack_index, None);
+    assert_eq!(contact.raw_damage, 17.0);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x10000,
+    });
+    let traits = scene.mobs[&1].combat_traits();
+    assert_eq!(traits.physical_attack, 250);
+    assert_eq!(traits.speed, 0.2);
+    assert!(!traits.body_attack);
+}
+
+#[test]
+fn doom_slows_controlled_monster_movement() {
+    let distance = |doomed: bool| {
+        let mut scene = scene_with_mob();
+        scene.footholds = Some(
+            FootholdTree::new(vec![Foothold {
+                id: 1,
+                previous: 0,
+                next: 0,
+                layer: 1,
+                x1: -1000,
+                y1: 0,
+                x2: 1000,
+                y2: 0,
+            }])
+            .unwrap(),
+        );
+        let mob = scene.mobs.get_mut(&1).unwrap();
+        mob.control_mode = 1;
+        mob.traits.can_move = true;
+        mob.traits.speed = 0.2;
+        mob.server_flip = true;
+        mob.body.foothold_id = 1;
+        mob.body.on_ground = true;
+        mob.motion = MobMotion::Move;
+        mob.animations.insert(
+            MobMotion::Move,
+            vec![MobFrameRuntime {
+                delay: Duration::from_secs(10),
+                head_offset: None,
+                sprites: Vec::new(),
+            }],
+        );
+        let mut snail = mob.traits;
+        snail.speed = 0.05;
+        mob.combat.doom_traits = Some(snail);
+        if doomed {
+            mob.statuses
+                .insert((openstory_protocol::MobStatusMaskGroup::Second, 0x10000));
+        }
+        scene.advance_mobs(40);
+        scene.mobs[&1].x - 100.0
+    };
+    let normal = distance(false);
+    let doomed = distance(true);
+    assert!(
+        doomed > 0.0 && doomed < normal,
+        "normal={normal}, doomed={doomed}"
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Doom's blue snail values"]
+fn doom_uses_blue_snail_nx_stats() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&directory).join("Mob.nx")).unwrap();
+    let (_, _, _, traits, _) = append_mob_animations(
+        &mut Vec::new(),
+        &archive,
+        100_101,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert_eq!(traits.physical_attack, 17);
+    assert_eq!(traits.speed, 0.05);
+    assert!(traits.body_attack);
+}
+
+#[test]
+fn seal_blocks_monster_skills_until_cancelled() {
+    for flag in [0x400, 0x0400_0000] {
+        let mut scene = scene_with_mob();
+        let mob = scene.mobs.get_mut(&1).unwrap();
+        mob.control_mode = 1;
+        mob.skill_actions.insert((100, 1), (1, 84));
+        let group = openstory_protocol::MobStatusMaskGroup::Second;
+        scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+            object_id: 1,
+            first_mask: 0,
+            second_mask: flag,
+            entries: vec![openstory_protocol::MobStatusEntry {
+                group,
+                flag,
+                value: 1,
+                skill_id: 2_111_004,
+                duration: 5000,
+            }],
+        });
+        let response = || openstory_protocol::MobMovementResponse {
+            object_id: 1,
+            move_id: 1,
+            use_skills: true,
+            current_mp: 100,
+            skill_id: 100,
+            skill_level: 1,
+        };
+        assert!(scene.apply_mob_movement_response(response()).is_none());
+        scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+            object_id: 1,
+            first_mask: 0,
+            second_mask: flag,
+        });
+        assert!(scene.apply_mob_movement_response(response()).is_some());
+    }
+}
+
+#[test]
+fn neutralised_and_hypnotised_monsters_cannot_damage_player() {
+    for (group, flag) in [
+        (openstory_protocol::MobStatusMaskGroup::First, 0x2),
+        (openstory_protocol::MobStatusMaskGroup::Second, 0x1000_0000),
+    ] {
+        for cast in [false, true] {
+            let mut scene = if cast {
+                attacking_scene()
+            } else {
+                scene_with_mob()
+            };
+            let mob = scene.mobs.get_mut(&1).unwrap();
+            mob.traits.body_attack = true;
+            mob.traits.accuracy = 100;
+            mob.x = 0.0;
+            mob.body.x = 0.0;
+            if cast {
+                scene.advance_mobs(1);
+            }
+            scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+                object_id: 1,
+                first_mask: if group == openstory_protocol::MobStatusMaskGroup::First {
+                    flag
+                } else {
+                    0
+                },
+                second_mask: if group == openstory_protocol::MobStatusMaskGroup::Second {
+                    flag
+                } else {
+                    0
+                },
+                entries: vec![openstory_protocol::MobStatusEntry {
+                    group,
+                    flag,
+                    value: 1,
+                    skill_id: 1,
+                    duration: 5000,
+                }],
+            });
+            assert!(
+                scene
+                    .check_mob_touch(Duration::from_millis(400), false, false, 1, 1)
+                    .is_none()
+            );
+            scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+                object_id: 1,
+                first_mask: if group == openstory_protocol::MobStatusMaskGroup::First {
+                    flag
+                } else {
+                    0
+                },
+                second_mask: if group == openstory_protocol::MobStatusMaskGroup::Second {
+                    flag
+                } else {
+                    0
+                },
+            });
+            if cast {
+                scene.mobs.get_mut(&1).unwrap().schedule_attack(1);
+            }
+            assert!(
+                scene
+                    .check_mob_touch(Duration::from_millis(400), false, false, 1, 1)
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn blind_reduces_accuracy_by_percentage_until_cancelled() {
+    let mut scene = scene_with_mob();
+    scene.mobs.get_mut(&1).unwrap().traits.accuracy = 137;
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    let mut entry = openstory_protocol::MobStatusEntry {
+        group,
+        flag: 0x10,
+        value: 30,
+        skill_id: 3_221_006,
+        duration: 5000,
+    };
+    let update = |entry: openstory_protocol::MobStatusEntry| openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: entry.flag,
+        entries: vec![entry],
+    };
+    scene.apply_mob_status(update(entry.clone()));
+    assert_eq!(scene.mobs[&1].combat_traits().accuracy, 95);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x10,
+    });
+    assert_eq!(scene.mobs[&1].combat_traits().accuracy, 137);
+
+    // Other accuracy statuses retain their ordinary additive interpretation.
+    entry.skill_id = 100 | (1 << 16);
+    entry.value = 20;
+    scene.apply_mob_status(update(entry.clone()));
+    assert_eq!(scene.mobs[&1].combat_traits().accuracy, 157);
+    // Some servers send a dedicated Blind flag alongside a separate accuracy buff.
+    entry.flag = 0x0200_0000;
+    entry.skill_id = 3_221_006;
+    entry.value = 30;
+    scene.apply_mob_status(update(entry.clone()));
+    assert_eq!(scene.mobs[&1].combat_traits().accuracy, 109);
+    entry.value = 120;
+    scene.apply_mob_status(update(entry.clone()));
+    assert_eq!(scene.mobs[&1].combat_traits().accuracy, 0);
+    entry.value = -5;
+    scene.apply_mob_status(update(entry));
+    assert_eq!(scene.mobs[&1].combat_traits().accuracy, 157);
+}
+
+#[test]
+fn blind_accuracy_affects_contact_and_cast_attacks() {
+    for cast_attack in [false, true] {
+        for blinded in [false, true] {
+            let mut scene = if cast_attack {
+                attacking_scene()
+            } else {
+                scene_with_mob()
+            };
+            let mob = scene.mobs.get_mut(&1).unwrap();
+            mob.traits.accuracy = 100;
+            mob.traits.physical_attack = 100;
+            if !cast_attack {
+                mob.traits.body_attack = true;
+                mob.x = 0.0;
+                mob.body.x = 0.0;
+            }
+            if blinded {
+                scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+                    object_id: 1,
+                    first_mask: 0,
+                    second_mask: 0x10,
+                    entries: vec![openstory_protocol::MobStatusEntry {
+                        group: openstory_protocol::MobStatusMaskGroup::Second,
+                        flag: 0x10,
+                        value: 100,
+                        skill_id: 3_221_006,
+                        duration: 5000,
+                    }],
+                });
+            }
+            if cast_attack {
+                scene.advance_mobs(1);
+            }
+            let attack = scene
+                .check_mob_touch(Duration::from_millis(400), false, false, 1, 1)
+                .unwrap();
+            assert_eq!(attack.attack_index.is_some(), cast_attack);
+            assert_eq!(attack.damage == 0, blinded);
+        }
+    }
+}
+
+#[test]
+fn fire_charge_burn_uses_fire_visual_until_replaced_or_cancelled() {
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    let mut entry = openstory_protocol::MobStatusEntry {
+        group,
+        flag: 0x200,
+        value: 20,
+        skill_id: 1_211_003,
+        duration: 4000,
+    };
+    let mut scene = scene_with_mob();
+    for source in [1_211_003, 1_211_004] {
+        entry.skill_id = source;
+        assert_eq!(
+            player_mob_status_visual(&entry),
+            Some((12_111_005, Some((group, 0x200))))
+        );
+        scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+            object_id: 1,
+            first_mask: 0,
+            second_mask: 0x200,
+            entries: vec![entry.clone()],
+        });
+        assert_eq!(scene.mobs[&1].status_tint(), [1.0, 0.7, 0.45]);
+    }
+    scene.show_mob_skill_visual(
+        1,
+        vec![ProjectileFrameRuntime {
+            delay: Duration::from_millis(100),
+            sprites: Vec::new(),
+        }],
+        2,
+        Some((group, 0x200)),
+    );
+    entry.skill_id = 2_101_005;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x200,
+        entries: vec![entry.clone()],
+    });
+    assert!(scene.mobs[&1].hit_effects.is_empty());
+    assert_eq!(scene.mobs[&1].status_tint(), [0.5, 1.0, 0.5]);
+    assert_eq!(player_mob_status_visual(&entry).unwrap().0, 2_101_005);
+    entry.skill_id = 1_211_003;
+    entry.flag = 0x80;
+    assert_eq!(player_mob_status_visual(&entry).unwrap().0, 1_211_003);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x200,
+    });
+    assert_eq!(scene.mobs[&1].status_tint(), [1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn blind_visual_tracks_the_server_status_and_source() {
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    let mut entry = openstory_protocol::MobStatusEntry {
+        group,
+        flag: 0x10,
+        value: 10,
+        skill_id: 3_221_006,
+        duration: 5000,
+    };
+    assert_eq!(
+        player_mob_status_visual(&entry),
+        Some((3_221_006, Some((group, 0x10))))
+    );
+    entry.flag = 0x0200_0000;
+    assert_eq!(
+        player_mob_status_visual(&entry),
+        Some((3_221_006, Some((group, entry.flag))))
+    );
+    entry.group = openstory_protocol::MobStatusMaskGroup::First;
+    assert_eq!(
+        player_mob_status_visual(&entry),
+        Some((3_221_006, Some((entry.group, entry.flag))))
+    );
+    entry.group = group;
+    entry.flag = 0x10;
+    entry.skill_id = 42;
+    assert_eq!(player_mob_status_visual(&entry), None);
+
+    let mut scene = scene_with_mob();
+    entry.skill_id = 3_221_006;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: entry.flag,
+        entries: vec![entry.clone()],
+    });
+    let frame = ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    };
+    scene.show_mob_skill_visual(1, vec![frame.clone()], 2, Some((group, 0x10)));
+    for _ in 0..5 {
+        scene.advance_mobs(100);
+    }
+    assert_eq!(scene.mobs[&1].hit_effects.len(), 1);
+    entry.skill_id = 42;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: entry.flag,
+        entries: vec![entry.clone()],
+    });
+    assert!(scene.mobs[&1].hit_effects.is_empty());
+    entry.skill_id = 3_221_006;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: entry.flag,
+        entries: vec![entry],
+    });
+    scene.show_mob_skill_visual(1, vec![frame], 2, Some((group, 0x10)));
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x10,
+    });
+    scene.advance_mobs(1);
+    assert!(scene.mobs[&1].hit_effects.is_empty());
+}
+
+#[test]
+fn player_status_visuals_distinguish_monster_skill_sources() {
+    let mut entry = openstory_protocol::MobStatusEntry {
+        group: openstory_protocol::MobStatusMaskGroup::Second,
+        flag: 0x0400_0000,
+        value: 1,
+        skill_id: 1_111_007,
+        duration: 0,
+    };
+    for skill in [1_111_007, 1_211_009, 1_311_007, 2_111_004, 4_111_003] {
+        entry.skill_id = skill;
+        assert_eq!(
+            player_mob_status_visual(&entry),
+            Some((skill, Some((entry.group, entry.flag))))
+        );
+    }
+    entry.skill_id = 100 | (1 << 16);
+    assert_eq!(player_mob_status_visual(&entry), None);
+
+    let mut scene = scene_with_mob();
+    scene.show_mob_skill_visual(
+        1,
+        vec![ProjectileFrameRuntime {
+            delay: Duration::from_millis(100),
+            sprites: Vec::new(),
+        }],
+        2,
+        None,
+    );
+    assert_eq!(scene.mobs[&1].hit_effects.len(), 1);
+    scene.advance_mobs(100);
+    assert!(scene.mobs[&1].hit_effects.is_empty());
 }
 
 #[test]
@@ -1535,6 +2257,53 @@ fn client_damage_reductions_match_cosmic_order_and_rounding() {
         ),
         500
     );
+}
+
+#[test]
+fn stun_holds_surprised_pose_until_cancelled() {
+    let mut scene = scene_with_mob();
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.animations.insert(
+        MobMotion::Hit,
+        (0..2)
+            .map(|_| MobFrameRuntime {
+                delay: Duration::from_millis(8),
+                head_offset: None,
+                sprites: Vec::new(),
+            })
+            .collect(),
+    );
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x80,
+        entries: vec![openstory_protocol::MobStatusEntry {
+            group,
+            flag: 0x80,
+            value: 1,
+            skill_id: 1_111_008,
+            duration: 2000,
+        }],
+    });
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Hit);
+    scene.advance_mobs(20);
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Hit);
+    assert_eq!(scene.mobs[&1].frame_index, 0);
+    assert_eq!(scene.mobs[&1].elapsed, Duration::ZERO);
+
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x80,
+    });
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Stand);
+    scene.predict_guardian_stun(1, Duration::from_millis(100));
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Hit);
+    scene.advance_mobs(5);
+    assert_eq!(scene.mobs[&1].frame_index, 0);
+    scene.advance_mobs(10);
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Stand);
 }
 
 #[test]

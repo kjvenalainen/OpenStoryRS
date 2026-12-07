@@ -5225,6 +5225,31 @@ mod mob_combat_packet_tests {
     }
 
     #[test]
+    fn demon_status_packet_preserves_freeze_and_poison() {
+        for skill_id in [2_121_003, 2_221_003] {
+            let mut packet = PacketWriter::new(OPCODE_APPLY_MOB_STATUS);
+            packet.write_i32(42);
+            packet.write_bytes(&[0; 8]);
+            packet.write_u32(0);
+            packet.write_u32(0x100 | 0x200);
+            for value in [1, 7] {
+                packet.write_i16(value);
+                packet.write_i32(skill_id);
+                packet.write_i16(-1);
+            }
+            let bytes = packet.into_bytes();
+            let update = parse_mob_status(&bytes).unwrap();
+            assert_eq!(
+                update.entries.iter().map(|entry| (entry.flag, entry.value, entry.skill_id)).collect::<Vec<_>>(),
+                vec![(0x100, 1, skill_id), (0x200, 7, skill_id)]
+            );
+            for end in 0..bytes.len() {
+                assert!(parse_mob_status(&bytes[..end]).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn mob_status_and_healing_packets_reject_every_truncated_required_field() {
         let mut status = PacketWriter::new(OPCODE_APPLY_MOB_STATUS);
         status.write_i32(42);

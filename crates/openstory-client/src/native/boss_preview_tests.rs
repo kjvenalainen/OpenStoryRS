@@ -1,6 +1,37 @@
 use super::combat_preview_tests::scene_with_mob;
 use super::*;
 
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews boss portraits"]
+fn render_boss_portrait_previews() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let ui = NxArchive::open(Path::new(&data_dir).join("UI.nx")).unwrap();
+    let mobs = NxArchive::open(Path::new(&data_dir).join("Mob.nx")).unwrap();
+    let font = load_system_font().unwrap();
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
+    fs::create_dir_all(&output).unwrap();
+    for (id, name) in [(6_090_001, "Snow Witch"), (8_800_000, "Zakum")] {
+        let gauge =
+            build_boss_hp_gauge_panel_with_colors(&ui, &mobs, &font, id, name, 1.0, 1, 0).unwrap();
+        let blank =
+            build_boss_hp_gauge_panel_with_colors(&ui, &mobs, &font, -1, name, 1.0, 1, 0).unwrap();
+        assert!(
+            (15..40).any(|y| (17..42).any(|x| {
+                let index = (y * gauge.width as usize + x) * 4;
+                gauge.pixels[index..index + 4] != blank.pixels[index..index + 4]
+            })),
+            "missing portrait for {name}"
+        );
+        write_png(
+            &output.join(format!("boss-portrait-{id}.png")),
+            gauge.width,
+            gauge.height,
+            &gauge.pixels,
+        )
+        .unwrap();
+    }
+}
+
 fn spawn(object_id: i32, mob_id: i32) -> openstory_protocol::MapMobSpawn {
     openstory_protocol::MapMobSpawn {
         object_id,
@@ -530,6 +561,7 @@ fn render_boss_encounter_previews() {
         drop(paint);
         let gauge = build_boss_hp_gauge_panel_with_colors(
             &ui,
+            &mobs,
             &font,
             if name == "horntail-parts" {
                 8810018

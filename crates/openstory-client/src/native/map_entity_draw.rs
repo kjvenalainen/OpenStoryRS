@@ -619,16 +619,13 @@ fn append_map_entity_draws<'a>(
             }
             MapActor::Mob(mob) => {
                 if mob.combat.parent_object_id.is_some() { continue; }
-                let Some(frame) = mob
-                    .animations
-                    .get(&mob.motion)
-                    .and_then(|frames| frames.get(mob.frame_index))
+                let Some((frame, no_flip, faces_right)) = mob.display_frame()
                 else {
                     continue;
                 };
                 let offset_x = (mob.x - scene.player.x) as f32;
                 let offset_y = (mob.y - scene.player.y) as f32;
-                let flipped = !mob.no_flip && (mob.server_flip != mob.faces_right);
+                let flipped = !no_flip && (mob.server_flip != faces_right);
                 let tint = mob.status_tint();
                 let opacity = if let Some(remaining) = mob.fade_remaining {
                     (remaining.as_secs_f32() / MOB_FADE_DURATION.as_secs_f32()).clamp(0.0, 1.0)
@@ -996,10 +993,12 @@ fn append_map_entity_draws<'a>(
             }
             MapActor::CharacterSkillEffect(effect) => {
                 if !effect.remaining.is_zero() { continue; }
-                if *effect_budget == 0 {
-                    continue;
+                if effect.held_skill_id != Some(SKILL_CRUSADER_COMBO) {
+                    if *effect_budget == 0 {
+                        continue;
+                    }
+                    *effect_budget -= 1;
                 }
-                *effect_budget -= 1;
                 let Some(frame) = effect.frames.get(effect.frame_index) else {
                     continue;
                 };

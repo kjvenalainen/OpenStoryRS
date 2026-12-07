@@ -225,7 +225,7 @@ animation returns to stand when it finishes.
 NX archives. Drops animate while falling, float after landing, and fade or move to a looter
 when collected; meso icons animate from their NX frame data. Press Z near a drop to send
 `PICKUP_ITEM`. Reactor spawn, hit, and removal packets load art from `Reactor.nx`, including
-linked reactor definitions, place reactors on map footholds, and play their state-specific hit animations.
+linked reactor definitions, place reactors on map footholds using their artwork anchors, and play their state-specific hit animations.
 The Helios Tower elevator doors use their authored anchors and display the server's door state. Basic attacks
 send server-authoritative `DAMAGE_REACTOR` requests when a hittable reactor intersects the
 attack arc. Regular portals animate from `MapHelper.img`; hidden portals reveal their
@@ -382,7 +382,14 @@ before reporting damage. Cosmic must use the coordinated post-reduction packet c
 in `docs/damage-formula-server-compatibility.md`; older servers otherwise reduce damage twice.
 Local hits show damage/miss feedback with recoil. Reports are
 limited to one per 500 ms of continuous overlap while HP remains server-authoritative.
-Frozen, poisoned, and stunned mobs receive the legacy blue, green, and yellow tints. When
+Frozen, poisoned, and stunned mobs receive the legacy blue, green, and yellow tints.
+Player-applied monster statuses play their authored NX effects, including repeating effects
+while the server keeps the status active. Doom uses the blue snail's appearance, contact attack
+power, and movement speed, and neutralizes elemental resistances. Doom damage requires the
+matching Cosmic validation described in `docs/damage-formula-server-compatibility.md`.
+Seal and Crash prevent monster skill casts, and neutralized or hypnotized monsters
+cannot damage the player. See `docs/monster-status-audit.md` for status coverage and
+server-owned effects. When
 the server authorizes a controlled mob skill, the client sends the action selected from the
 mob's ordered `info/skill` entries and plays its matching NX animation and timed cast effect.
 Controlled mobs also select NX-authored attacks, with mirrored ranges, windup, projectiles,
@@ -397,7 +404,8 @@ smoke-screen and mob-skill areas use translucent placeholders.
 
 Boss encounters use the server's dedicated HP packet, keeping exact current/max HP and both
 NX gauge colors. The gauge persists until the boss dies, a replacement phase updates it,
-or the map changes; a living boss below one percent still has a visible bar. New spawns
+or the map changes; a living boss below one percent still has a visible bar. Bosses without
+a dedicated gauge portrait use a scaled idle sprite from their monster data. New spawns
 play their NX `regen` animation when available, respecting `noregen`. Fake bodies cannot be
 targeted or attack until the server makes them real. Linked phases wait for their parent to
 finish dying, and a reused object ID reloads the replacement template instead of retaining
@@ -429,10 +437,14 @@ remainder to storage after the inventory update. Inventory and storage contents 
 server-authoritative. Press K to open a class-tabbed skill book built from `Skill.nx` and `String.nx`.
 Hover a skill to see its description, current-level costs and effects, and next-level
 effects when below its mastery cap. Tooltips follow the pointer and stay inside the logical canvas.
+Passive recovery reports 10 HP per 10 seconds while inactive and 3 MP per 10 seconds,
+with learned warrior HP recovery, mage MP recovery, and Crusader, White Knight, and Dawn
+Warrior MP recovery bonuses. Warrior Endure also permits HP recovery on ropes and ladders. Recovery remains server-authoritative.
 Learned levels update from server packets, skill points can be spent, active skills can be
 used, and attack skills use their NX damage type, scaling, hit count, and target count in the
 attack request path. Using a keybound timed buff toggles automatic recasting, including
-weapon charges, Magic Guard, Soul Arrow, and other class buffs. Using it again disables
+Magic Guard, Soul Arrow, and other class buffs. Weapon charges are cast individually and
+must be reapplied after Charged Blow consumes them. Using an automatic buff again disables
 recasting while the current buff lasts until it expires or is canceled; holding the key does
 not repeatedly toggle it. Cleric Heal sends its healing cast and a separate magic attack
 against nearby undead, using the authored hit effect. The caster and reached party members
@@ -443,7 +455,8 @@ selection uses the skill level's NX hit rectangle and
 horizontal range multiplier for both mobs and reactors. Skill hit animations follow the NX
 character-level, skill-level, and weapon-hand variants and attach to each mob in the attack
 broadcast. Local casts also play the selected NX use effect and skill action, including
-level and weapon-hand variants. Explorer-specific body actions such as Rush, Assaulter,
+level and weapon-hand variants. Armor Crash plays its NX monster effect on targets whose
+status the server confirms. Explorer-specific body actions such as Rush, Assaulter,
 Savage Blow, and Assassinate use their authored sequences. Ninja Ambush uses the
 server's area-status cast, and Ninja Storm uses a close-range attack without throwing a
 basic star. Rush moves toward the last targeted monster along connected ground, stopping
@@ -485,6 +498,15 @@ Server quest-clear packets play the completion sound and NX light-pillar effect.
 weapon mastery, Bow Expert, Marksman Boost, Angel's Blessing, and Berserk contribute their
 NX values to local attacks. Explorer accuracy and avoidability passives, critical skills,
 Sharp Eyes, Stun Mastery, and mage Element Amplification also use their level or buff values.
+Weapon charges add their element and damage multiplier to physical attacks, and Charged
+Blow uses the active element's NX animation. Monster statuses and charge consumption on
+hits remain server-authoritative; elemental burn, freeze, and lightning effects require
+server support. Charged Blow uses the learned Advanced Charge damage percentage, and
+fire-charge burn uses a looping fire effect while ordinary poison remains green.
+Monsters affected by Marksman's Blind have their accuracy reduced by the
+server-provided percentage and show its looping NX effect until the status ends. The client
+requests charge cancellation after an empty Charged Blow when
+Advanced Charge is not learned, or when the equipped weapon type changes.
 Guardian and Shadow Shifter can block incoming hits. Guardian contact blocks report a versioned
 stun marker and predict the mob stun locally; authoritative stun and reconciliation require
 the coordinated server changes in `docs/damage-formula-server-compatibility.md`. Incoming
@@ -498,7 +520,8 @@ bounded target list in its skill request and pulls successful targets once the s
 assigns monster control. Its search area and pull speed are approximate.
 `GIVE_BUFF` and `CANCEL_BUFF` use bounded v83 mask
 decoding, retain timed statuses, and apply Maple Warrior, Weapon Attack, Accuracy, and
-Hyper Body HP/MP effects to local combat and HUD values. Booster combines with equipped
+Hyper Body HP/MP effects to local combat and HUD values, with its HP bonus capped at 30,000.
+Booster combines with equipped
 weapon speed for local attacks and remote attack animations. Player ailments now show in the
 HUD; stun blocks movement and attacks, confusion reverses horizontal input, slow reduces
 movement acceleration, and seal blocks skill use. Darkness does not reduce hit chance in the

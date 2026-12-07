@@ -1059,7 +1059,7 @@ struct MapSceneRuntime {
     touch_damage_cooldown: Duration,
     contact_attack_cooldowns: HashMap<i32, Duration>,
     local_invincibility_remaining: Duration,
-    idle_regen_elapsed: Duration,
+    passive_recovery: openstory_core::recovery::PassiveRecovery,
     regen_hit_lockout_remaining: Duration,
     local_chair: Option<LocalChairRuntime>,
     local_map_seat: Option<(i16, i16)>,
@@ -1252,7 +1252,7 @@ struct MapProjectileRuntime {
     target_x: f64,
     target_y: f64,
     facing_left: bool,
-    player_art: bool,
+    art_faces_left: bool,
 }
 
 struct MapMistRuntime {
@@ -1301,7 +1301,7 @@ fn mist_frame_index(frames: &[ProjectileFrameRuntime], elapsed: Duration, tile: 
 
 impl MapProjectileRuntime {
     fn flip_x(&self) -> bool {
-        self.facing_left != self.player_art
+        self.facing_left != self.art_faces_left
     }
 }
 
@@ -1343,6 +1343,18 @@ fn projectile_flight_duration(source_x: f64, target_x: f64, attack_speed: i8) ->
 struct ProjectileFrameRuntime {
     delay: Duration,
     sprites: Vec<(usize, SpriteRect)>,
+}
+
+fn combo_visible_orbs(value: i32) -> i32 {
+    value.saturating_sub(1).clamp(0, 10)
+}
+
+fn combo_orb_art_skill(count: i32, advanced_available: bool) -> i32 {
+    if count > 5 && advanced_available {
+        SKILL_HERO_ADVANCED_COMBO
+    } else {
+        SKILL_CRUSADER_COMBO
+    }
 }
 
 // The skill state sprites are centered on the character. Distribute them
@@ -1574,7 +1586,7 @@ impl MapReactorRuntime {
             // The door is authored as an overlay on the elevator cabin.
             spawn_y
         } else {
-            y - f64::from(GAMEPLAY_CAMERA_CENTER_Y - idle_rect.y)
+            y
         };
         Some(Self {
             reactor_id: spawn.reactor_id,
@@ -3560,6 +3572,7 @@ struct MapMobRuntime {
     frame_index: usize,
     elapsed: Duration,
     animations: HashMap<MobMotion, Vec<MobFrameRuntime>>,
+    doom_animations: Option<(Arc<HashMap<MobMotion, Vec<MobFrameRuntime>>>, bool, bool)>,
     skill_actions: HashMap<(u8, u8), (u8, i8)>,
     combat: MobCombatRuntime,
     nameplate: Option<(usize, SpriteRect)>,
@@ -4533,10 +4546,7 @@ impl MapMobRuntime {
     }
 
     fn current_bounds(&self) -> Option<(f64, f64, f64, f64)> {
-        let frame = self
-            .animations
-            .get(&self.motion)
-            .and_then(|frames| frames.get(self.frame_index))?;
+        let (frame, _, _) = self.display_frame()?;
         frame
             .sprites
             .iter()
@@ -4562,6 +4572,22 @@ impl MapMobRuntime {
             .contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x100))
     }
 
+    fn is_stunned(&self) -> bool {
+        !self.combat.guardian_stun_remaining.is_zero()
+            || self.statuses.contains(&(
+                openstory_protocol::MobStatusMaskGroup::Second,
+                0x80,
+            ))
+    }
+
+    fn immobilized_motion(&self) -> MobMotion {
+        if self.is_frozen() || self.is_stunned() {
+            MobMotion::Hit
+        } else {
+            MobMotion::Stand
+        }
+    }
+
     fn apply_immobilized_pose(&mut self) {
         if self.dying { return; }
         if self.is_frozen() {
@@ -4578,12 +4604,16 @@ impl MapMobRuntime {
             self.elapsed = Duration::ZERO;
             if self.control_mode > 0 { self.movement_dirty = true; }
         } else if self.is_immobilized() {
-            self.set_motion(MobMotion::Stand);
+            self.set_motion(self.immobilized_motion());
+            if self.is_stunned() {
+                self.frame_index = 0;
+                self.elapsed = Duration::ZERO;
+            }
         }
     }
 
     fn is_immobilized(&self) -> bool {
-        !self.combat.guardian_stun_remaining.is_zero() || [0x80, 0x100, 0x20000].into_iter().any(|flag| {
+        self.is_stunned() || [0x100, 0x20000].into_iter().any(|flag| {
             self.statuses
                 .contains(&(openstory_protocol::MobStatusMaskGroup::Second, flag))
         })
@@ -4591,20 +4621,30 @@ impl MapMobRuntime {
 
     fn status_tint(&self) -> [f32; 3] {
         let group = openstory_protocol::MobStatusMaskGroup::Second;
+        let mut tint = [1.0, 1.0, 1.0];
+        let mut apply = |color: [f32; 3]| {
+            for (channel, factor) in tint.iter_mut().zip(color) {
+                *channel *= factor;
+            }
+        };
         if self.statuses.contains(&(group, 0x100)) {
-            [0.5, 0.7, 1.0]
-        } else if self.statuses.contains(&(group, 0x200)) {
-            [0.5, 1.0, 0.5]
-        } else if self.statuses.contains(&(group, 0x80)) || !self.combat.guardian_stun_remaining.is_zero() {
-            [1.0, 1.0, 0.5]
-        } else if self.statuses.contains(&(group, 0x1))
-            || self.statuses.contains(&(group, 0x2))
-        {
-            // Weapon attack/defense down includes Page's Threaten status.
-            [1.0, 0.55, 0.55]
-        } else {
-            [1.0, 1.0, 1.0]
+            apply([0.5, 0.7, 1.0]);
         }
+        if self.statuses.contains(&(group, 0x200)) {
+            if self.combat.status_sources.get(&(group, 0x200)).is_some_and(|source| matches!(source, 1_211_003 | 1_211_004)) {
+                apply([1.0, 0.7, 0.45]);
+            } else {
+                apply([0.5, 1.0, 0.5]);
+            }
+        }
+        if self.statuses.contains(&(group, 0x80)) || !self.combat.guardian_stun_remaining.is_zero() {
+            apply([1.0, 1.0, 0.5]);
+        }
+        if self.statuses.contains(&(group, 0x1)) || self.statuses.contains(&(group, 0x2)) {
+            // Weapon attack/defense down includes Page's Threaten status.
+            apply([1.0, 0.55, 0.55]);
+        }
+        tint
     }
 
     fn random(&mut self) -> u32 {

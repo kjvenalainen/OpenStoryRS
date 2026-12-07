@@ -47,72 +47,81 @@ impl ClientApp {
     }
 
     pub(super) fn advance_idle_regeneration(&mut self, elapsed: Duration, is_dead: bool) {
-        const REGEN_INTERVAL: Duration = Duration::from_secs(10);
-        let character = self.active_character.as_ref().map(|character| {
-            (
-                i32::from(character.stats.level),
-                i32::from(character.stats.intelligence),
-                i32::from(character.stats.hp),
-                i32::from(character.stats.max_hp),
-                i32::from(character.stats.mp),
-                i32::from(character.stats.max_mp),
-            )
-        });
-        let hp_recovery_skill_level = self
-            .skills
-            .get(&2_000_000)
-            .map_or(0, |skill| skill.level.clamp(0, 255));
+        let Some(character) = self.active_character.as_ref() else {
+            return;
+        };
+        let job = character.stats.job;
+        let skill_value = |skill_id, property| {
+            passive_recovery_skill_value(&self.skill_archive, &self.skills, job, skill_id, property)
+        };
+        let mage_mp_skill_level = if openstory_core::combat::skill_job_can_use(job, 2_000_000) {
+            self.skills
+                .get(&2_000_000)
+                .map_or(0, |skill| skill.level.clamp(0, 255))
+        } else {
+            0
+        };
+        let warrior_hp_bonus = skill_value(1_000_000, "hp");
+        let crusader_mp_bonus = skill_value(1_110_000, "mp");
+        let other_mp_bonus =
+            skill_value(1_210_000, "mp").saturating_add(skill_value(11_110_000, "mp"));
+        let endure_seconds = skill_value(1_000_002, "time");
         let darksight = character_has_buff(
             &self.active_buffs,
             openstory_protocol::BuffMaskGroup::Second,
             STATUS_DARKSIGHT,
         );
-        let packet = {
-            let Some(scene) = self.map_scene.as_mut() else {
-                return;
-            };
-            scene.regen_hit_lockout_remaining =
-                scene.regen_hit_lockout_remaining.saturating_sub(elapsed);
-            if is_dead
-                || scene.attack_stance.is_some()
-                || !scene.local_invincibility_remaining.is_zero()
-                || darksight
-                || !scene.regen_hit_lockout_remaining.is_zero()
-            {
-                scene.idle_regen_elapsed = Duration::ZERO;
-                return;
-            }
-            scene.idle_regen_elapsed = scene.idle_regen_elapsed.saturating_add(elapsed);
-            if scene.idle_regen_elapsed < REGEN_INTERVAL {
-                return;
-            }
-            scene.idle_regen_elapsed = Duration::ZERO;
-            let Some((level, intelligence, hp, max_hp, mp, max_mp)) = character else {
-                return;
-            };
-            let chair_multiplier = if scene.local_chair.is_some() { 3 } else { 1 };
-            let missing_hp = (max_hp - hp).max(0);
-            let missing_mp = (max_mp - mp).max(0);
-            let heal_hp = ((level / 5 + 2).max(1) * chair_multiplier)
-                .min(missing_hp)
-                .min(100);
-            let heal_mp =
-                ((level / 5 + intelligence / 20 + 3 + level * hp_recovery_skill_level / 10).max(1)
-                    * chair_multiplier)
-                    .min(missing_mp)
-                    .min(999);
-            if heal_hp == 0 && heal_mp == 0 {
-                return;
-            }
-            Some(openstory_protocol::heal_over_time_packet(
-                heal_hp as i16,
-                heal_mp as i16,
-            ))
+        let Some(scene) = self.map_scene.as_mut() else {
+            return;
         };
-        if let Some(packet) = packet
+        scene.regen_hit_lockout_remaining =
+            scene.regen_hit_lockout_remaining.saturating_sub(elapsed);
+        let hp_blocked = scene.attack_stance.is_some()
+            || self.gameplay_input.charged_skill.is_some()
+            || !scene.local_invincibility_remaining.is_zero()
+            || darksight
+            || !scene.regen_hit_lockout_remaining.is_zero();
+        let seated = scene.is_locally_seated();
+        let idle_on_ground = seated
+            || (scene.local_ladder.is_none()
+                && scene.player.on_ground
+                && scene.player.horizontal_speed.abs() < 0.01
+                && scene.player.vertical_speed.abs() < 0.01
+                && !self.gameplay_input.left
+                && !self.gameplay_input.right
+                && self.gameplay_input.jump_buffer == 0);
+        let hp_interval = if hp_blocked {
+            None
+        } else if scene.local_ladder.is_some() {
+            (endure_seconds > 0).then(|| Duration::from_secs(endure_seconds as u64))
+        } else {
+            idle_on_ground.then(|| Duration::from_secs(10))
+        };
+        let (heal_hp, heal_mp) = scene.passive_recovery.advance(
+            elapsed,
+            openstory_core::recovery::RecoveryConditions {
+                dead: is_dead,
+                hp_interval,
+                level: i32::from(character.stats.level),
+                mage_mp_skill_level,
+                warrior_hp_bonus,
+                mp_skill_bonus: other_mp_bonus.saturating_add(if idle_on_ground && !hp_blocked {
+                    crusader_mp_bonus
+                } else {
+                    0
+                }),
+                chair_multiplier: if scene.local_chair.is_some() { 3 } else { 1 },
+                missing_hp: (i32::from(character.stats.max_hp) - i32::from(character.stats.hp))
+                    .max(0),
+                missing_mp: (i32::from(character.stats.max_mp) - i32::from(character.stats.mp))
+                    .max(0),
+            },
+        );
+        if (heal_hp != 0 || heal_mp != 0)
             && self.channel_connected
             && let Some(session) = self.session.as_ref()
-            && let Err(error) = session.send_packet(packet)
+            && let Err(error) =
+                session.send_packet(openstory_protocol::heal_over_time_packet(heal_hp, heal_mp))
         {
             eprintln!("OpenStory: could not send passive HP/MP recovery: {error}");
             self.channel_connected = false;
@@ -394,11 +403,7 @@ impl ClientApp {
             return;
         };
         let charged_skill = self.gameplay_input.charged_skill.map(|(id, _)| id);
-        scene.character_effects.retain(|effect| {
-            effect.character_id.is_some()
-                || effect.held_skill_id.is_none()
-                || effect.held_skill_id == charged_skill
-        });
+        scene.retain_local_charged_skill_effects(charged_skill);
         scene.player.traction = effective_ground_traction(scene.field_traction, anti_slip);
         scene.reset_flash_jump_on_ground();
         let local_character_id = self.active_character.as_ref().map(|character| character.id);
@@ -1370,11 +1375,13 @@ impl ClientApp {
                 1 => {
                     // The key-down handler already toggled buffs. Holding the key
                     // must not repeatedly flip their auto-recast state.
-                    if super::client_cash_skills::held_skill_is_toggleable_buff(
-                        &self.skill_archive,
-                        &self.skills,
-                        binding.action,
-                    ) {
+                    if openstory_core::combat::is_white_knight_charge_buff(binding.action)
+                        || super::client_cash_skills::held_skill_is_toggleable_buff(
+                            &self.skill_archive,
+                            &self.skills,
+                            binding.action,
+                        )
+                    {
                         continue;
                     }
                     if teleport_cast_blocked(binding.action, self.map_scene.as_ref()) {
@@ -1763,7 +1770,12 @@ impl ClientApp {
                 attack_stats.minimum_damage *= damage_percent as f64 / 100.0;
                 attack_stats.maximum_damage *= damage_percent as f64 / 100.0;
             } else if attack_stats.fixed_damage.is_none() {
-                attack_stats.skill_damage_multiplier = skill.damage_multiplier;
+                attack_stats.skill_damage_multiplier = charged_blow_damage_multiplier(
+                    &self.skill_archive,
+                    &self.skills,
+                    skill.id,
+                    skill.damage_multiplier,
+                );
             }
         }
         if matches!(skill_id, 5_211_004 | 5_211_005)
@@ -1906,11 +1918,12 @@ impl ClientApp {
             .flatten();
         let two_handed = character_weapon_id(&character.look).is_some_and(is_two_handed_weapon);
         let skill_effects = if skill_id > 0 {
-            match self.load_character_skill_effects(
+            match self.load_character_skill_effects_with_charge(
                 skill_id,
                 skill_level,
                 character.stats.level,
                 two_handed,
+                charge_element,
             ) {
                 Ok(animations) => animations,
                 Err(error) => {
@@ -2289,6 +2302,24 @@ impl ClientApp {
             .collect();
         let final_attack_targets: Vec<i32> =
             targets.iter().map(|target| target.object_id).collect();
+        let empty_charged_blow_charge = (skill_id == 1_211_002
+            && final_attack_targets.is_empty()
+            && !self
+                .skills
+                .get(&1_220_010)
+                .is_some_and(|skill| skill.level > 0))
+        .then(|| {
+            self.active_buffs
+                .get_active(
+                    &character_buff_key(
+                        openstory_protocol::BuffMaskGroup::Second,
+                        STATUS_WK_CHARGE,
+                    ),
+                    now,
+                )
+                .map(|buff| buff.skill_id)
+        })
+        .flatten();
         if skill_id == 3_101_005 {
             mob_hit_sound_events.retain(|(id, _, _, _)| final_attack_targets.contains(id));
             if !bomb_hit {
@@ -2557,6 +2588,15 @@ impl ClientApp {
                         self.channel_connected = false;
                     }
                     Ok(()) => {
+                        // The legacy server consumes the charge only when an attack
+                        // hits a target. End it explicitly for an empty swing.
+                        if let Some(charge_id) = empty_charged_blow_charge
+                            && let Err(error) = session
+                                .send_packet(openstory_protocol::cancel_buff_packet(charge_id))
+                        {
+                            eprintln!("OpenStory: could not consume weapon charge: {error}");
+                            self.channel_connected = false;
+                        }
                         if let Some(target_x) = rush_target {
                             let duration = scene
                                 .avatar_frames
@@ -5068,6 +5108,8 @@ impl ClientApp {
         self.skill_effect_cache.clear();
         self.skill_point_effect_cache.clear();
         self.mob_disease_effect_cache.clear();
+        self.player_mob_visual_cache.clear();
+        self.doom_mob_visual_cache = None;
         self.character_effect_cache.clear();
         self.field_effect_cache.clear();
         self.skill_hit_effect_cache.clear();
@@ -5095,8 +5137,10 @@ impl ClientApp {
             &character_buff_key(openstory_protocol::BuffMaskGroup::Second, BUFFSTAT_COMBO),
             Instant::now(),
         ) {
-            let count = i32::from(buff.value);
-            self.show_combo_orbs(None, count);
+            let count = combo_visible_orbs(i32::from(buff.value));
+            if self.has_crusader_combo_skill() {
+                self.show_combo_orbs(None, count);
+            }
         }
         self.minimap_search.scene_replaced(map_changed);
         self.event_list_open = false;
@@ -5198,6 +5242,67 @@ fn equipped_shoes_prevent_slipping(
             .and_then(|info| integer_property(&info, "fs"))
             .is_some_and(|value| value > 0)
     })
+}
+
+fn passive_recovery_skill_value(
+    archive: &NxArchive,
+    skills: &HashMap<i32, openstory_protocol::SkillEntry>,
+    job: u16,
+    skill_id: i32,
+    property: &str,
+) -> i32 {
+    if !openstory_core::combat::skill_job_can_use(job, skill_id) {
+        return 0;
+    }
+    learned_skill_level(archive, skills, skill_id)
+        .and_then(|level| integer_property(&level, property))
+        .unwrap_or(0)
+        .clamp(0, i64::from(i32::MAX)) as i32
+}
+
+#[cfg(test)]
+mod passive_recovery_asset_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks recovery skill levels in Skill.nx"]
+    fn recovery_skills_use_learned_levels_and_matching_jobs() {
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let entries = [
+            (1_000_000, 16),
+            (1_000_002, 5),
+            (1_110_000, 20),
+            (1_210_000, 10),
+            (11_110_000, 1),
+        ]
+        .into_iter()
+        .map(|(id, level)| {
+            (
+                id,
+                openstory_protocol::SkillEntry {
+                    id,
+                    level,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+        for (job, skill, property, expected) in [
+            (112, 1_000_000, "hp", 50),
+            (112, 1_000_002, "time", 19),
+            (112, 1_110_000, "mp", 30),
+            (122, 1_210_000, "mp", 20),
+            (1111, 11_110_000, "mp", 2),
+            (122, 1_110_000, "mp", 0),
+            (200, 1_000_000, "hp", 0),
+        ] {
+            assert_eq!(
+                passive_recovery_skill_value(&archive, &entries, job, skill, property),
+                expected
+            );
+        }
+    }
 }
 
 fn auto_potion_needed(current: u16, maximum: u16, warning_threshold: u8) -> bool {

@@ -246,7 +246,10 @@ impl ClientApp {
         update: openstory_protocol::ForeignCharacterBuffUpdate,
     ) {
         if let Some(combo) = update.combo {
-            self.show_combo_orbs(Some(update.character_id), i32::from(combo));
+            self.show_combo_orbs(
+                Some(update.character_id),
+                combo_visible_orbs(i32::from(combo)),
+            );
         }
         let mount = update.mount_item_id.map(|item_id| {
             self.load_remote_mount(item_id).unwrap_or_else(|error| {
@@ -2806,6 +2809,8 @@ impl ClientApp {
             .is_some_and(|scene| scene.refresh_existing_mob(&spawn))
         {
             self.show_mob_status_visuals(spawn.object_id, &spawn.statuses);
+            self.show_player_mob_status_impacts(spawn.object_id, &spawn.statuses, false);
+            self.show_doom_mob_visual(spawn.object_id, &spawn.statuses);
             return;
         }
         let mut sprites = Vec::new();
@@ -2887,6 +2892,7 @@ impl ClientApp {
             frame_index: 0,
             elapsed: Duration::ZERO,
             animations,
+            doom_animations: None,
             skill_actions,
             combat: MobCombatRuntime {
                 untargetable: !spawn.targetable,
@@ -2950,7 +2956,9 @@ impl ClientApp {
         if spawn.is_new_spawn || spawn.spawn_effect == -3 {
             mob.start_regen();
         }
-        if spawn.control_mode > 0 && mob.can_act() && mob.motion == MobMotion::Stand {
+        if mob.is_immobilized() {
+            mob.apply_immobilized_pose();
+        } else if spawn.control_mode > 0 && mob.can_act() && mob.motion == MobMotion::Stand {
             mob.choose_next_move();
         }
         if let Some(scene) = self.map_scene.as_mut() {
@@ -2968,6 +2976,8 @@ impl ClientApp {
             }
         }
         self.show_mob_status_visuals(spawn.object_id, &spawn.statuses);
+        self.show_player_mob_status_impacts(spawn.object_id, &spawn.statuses, false);
+        self.show_doom_mob_visual(spawn.object_id, &spawn.statuses);
     }
 
     pub(super) fn spawn_summon(&mut self, spawn: openstory_protocol::MapSummonSpawn) {
@@ -4239,11 +4249,26 @@ impl ClientApp {
         if count <= 0 || self.map_scene.is_none() {
             return;
         }
-        let advanced = character_id.is_none()
-            && self
-                .skills
-                .get(&1_120_003)
-                .is_some_and(|skill| skill.level > 0);
+        // Remote skill levels are unavailable, so their job and charge count
+        // determine whether the advanced art can be shown.
+        let advanced_available = if let Some(id) = character_id {
+            self.map_scene
+                .as_ref()
+                .and_then(|scene| scene.remote_players.get(&id))
+                .is_some_and(|player| {
+                    character_can_use_skill(player.job, SKILL_HERO_ADVANCED_COMBO)
+                })
+        } else {
+            self.active_character.as_ref().is_some_and(|character| {
+                character_can_use_skill(character.stats.job, SKILL_HERO_ADVANCED_COMBO)
+                    && self
+                        .skills
+                        .get(&SKILL_HERO_ADVANCED_COMBO)
+                        .is_some_and(|skill| skill.level > 0)
+            })
+        };
+        let skill_id = combo_orb_art_skill(count, advanced_available);
+        let advanced = skill_id == SKILL_HERO_ADVANCED_COMBO;
         let key = (126, i8::from(advanced));
         let art = if let Some(cached) = self.character_effect_cache.get(&key) {
             cached
@@ -4251,11 +4276,6 @@ impl ClientApp {
                 .map(|animation| animation.frames.clone())
                 .unwrap_or_default()
         } else {
-            let skill_id = if advanced {
-                1_120_003
-            } else {
-                SKILL_CRUSADER_COMBO
-            };
             let path = format!("{:03}.img/skill/{skill_id:07}/state", skill_id / 10_000);
             let loaded = (|| -> Result<Vec<ProjectileFrameRuntime>, String> {
                 let node = self

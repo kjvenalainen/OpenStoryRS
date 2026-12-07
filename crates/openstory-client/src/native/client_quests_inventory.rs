@@ -727,11 +727,16 @@ impl ClientApp {
             return;
         }
         if skill.id == 1_211_002
-            && !character_has_buff(
-                &self.active_buffs,
-                openstory_protocol::BuffMaskGroup::Second,
-                STATUS_WK_CHARGE,
-            )
+            && !self
+                .active_buffs
+                .get_active(
+                    &character_buff_key(
+                        openstory_protocol::BuffMaskGroup::Second,
+                        STATUS_WK_CHARGE,
+                    ),
+                    now,
+                )
+                .is_some_and(|buff| weapon_charge_element(buff.skill_id).is_some())
         {
             self.push_chat_line(
                 "[Notice] Charged Blow requires an active elemental charge.".to_owned(),
@@ -2380,6 +2385,7 @@ impl ClientApp {
         };
         let mut equips = Vec::new();
         let mut weapon_id = 0;
+        let previous_weapon_type = character.look.weapon_id / 10_000;
         let mut weapon_sticker_id = 0;
         for item in inventory.equipped() {
             if (180..=183).contains(&(item.item_id / 10_000)) {
@@ -2410,6 +2416,25 @@ impl ClientApp {
             character.look.masked_equips.clear();
             character.look.weapon_id = weapon_id;
             character.look.weapon_sticker_id = weapon_sticker_id;
+        }
+        if previous_weapon_type != 0
+            && previous_weapon_type != weapon_id / 10_000
+            && let Some(charge) = self
+                .active_buffs
+                .get_active(
+                    &character_buff_key(
+                        openstory_protocol::BuffMaskGroup::Second,
+                        STATUS_WK_CHARGE,
+                    ),
+                    Instant::now(),
+                )
+                .filter(|buff| openstory_core::combat::is_white_knight_charge_buff(buff.skill_id))
+            && let Some(session) = self.session.as_ref()
+            && let Err(error) =
+                session.send_packet(openstory_protocol::cancel_buff_packet(charge.skill_id))
+        {
+            eprintln!("OpenStory: could not cancel weapon charge after equipment change: {error}");
+            self.channel_connected = false;
         }
         look_changed
     }

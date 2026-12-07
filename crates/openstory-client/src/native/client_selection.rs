@@ -841,7 +841,7 @@ impl ClientApp {
         if hp_delta.is_some_and(|delta| delta < 0)
             && let Some(scene) = self.map_scene.as_mut()
         {
-            scene.idle_regen_elapsed = Duration::ZERO;
+            scene.passive_recovery.reset_hp();
             scene.regen_hit_lockout_remaining = Duration::from_secs(3);
         }
         if let Some(amount) = hp_healed

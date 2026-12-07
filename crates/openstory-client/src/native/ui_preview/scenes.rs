@@ -4225,7 +4225,15 @@ fn build_native_window_scene(
         "panel-stats" | "panel-stats-auto-assign" | "panel-stats-detail"
     ) {
         let character = preview_character();
-        let pixels = render_status_panel(font, ui_archive, &character, false);
+        let inventory = preview_equipped_inventory();
+        let mut status_inventory = inventory.clone();
+        status_inventory.items[0].equip = Some(openstory_protocol::EquipInventoryData {
+            stats: [12, 8, 3, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ..Default::default()
+        });
+        let equipment_stats =
+            player_equipment_stats(&character, Some(&status_inventory), character_archive);
+        let pixels = render_status_panel(font, ui_archive, &character, &equipment_stats, false);
         sprites.push(DecodedSprite {
             texture_key: "rendered-window:status-panel".to_owned(),
             rect: SpriteRect {
@@ -4253,7 +4261,6 @@ fn build_native_window_scene(
             });
         }
         if matches!(name, "panel-stats" | "panel-stats-detail") {
-            let inventory = preview_equipped_inventory();
             let skills = HashMap::new();
             let mut active_buffs = CharacterBuffs::default();
             if name == "panel-stats-detail" {

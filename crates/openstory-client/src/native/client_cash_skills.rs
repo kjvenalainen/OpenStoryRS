@@ -169,6 +169,9 @@ pub(super) fn held_skill_is_toggleable_buff(
     skills: &HashMap<i32, openstory_protocol::SkillEntry>,
     skill_id: i32,
 ) -> bool {
+    if openstory_core::combat::is_white_knight_charge_buff(skill_id) {
+        return false;
+    }
     let Some(stats) = learned_skill_level(archive, skills, skill_id) else {
         return false;
     };
@@ -1518,7 +1521,9 @@ impl ClientApp {
                         required_weapon,
                         passive,
                         attack,
-                        stat_buff: !attack && stat_buff,
+                        stat_buff: !attack
+                            && stat_buff
+                            && !openstory_core::combat::is_white_knight_charge_buff(id),
                         magic_damage,
                         attack_count,
                         bullet_count,
@@ -1878,6 +1883,37 @@ mod stat_buff_classification_tests {
     }
 
     #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks mage and bowman freeze skill routing"]
+    fn freeze_attacks_use_attack_packets() {
+        use super::*;
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        for id in [
+            2_201_004, // Cold Beam
+            2_211_002, // Ice Strike
+            2_211_006, // Element Composition
+            2_221_007, // Blizzard
+            2_221_003, // Ice Demon
+            2_121_003, // Fire Demon
+            2_121_006, // Paralyze
+            3_211_003, // Blizzard
+        ] {
+            let skill = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let stats = skill.resolve("level/1").unwrap().unwrap();
+            let has_hit = skill.child("hit").unwrap().is_some();
+            let buff = is_toggleable_buff_skill(id, &stats);
+            assert!(
+                skill_cast_is_attack(id, &stats, buff, has_hit, false, false, false),
+                "skill {id} must send an attack"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires OPENSTORY_DATA_DIR"]
     fn cold_beam_and_meditation_use_their_asset_metadata() {
         use super::*;
@@ -1931,12 +1967,11 @@ mod stat_buff_classification_tests {
         assert!(!held_skill_is_toggleable_buff(&archive, &held, 2_201_003));
         assert!(!held_skill_is_toggleable_buff(&archive, &held, 4_001_344));
         for id in [
-            1_101_007, 1_111_002, 1_211_003, 1_301_007, 1_121_000, 1_121_002, 2_001_002, 2_101_001,
-            2_311_003, 2_121_004, 3_101_002, 3_201_002, 3_101_004, 3_121_002, 3_121_007, 3_121_008,
-            4_001_003, 4_111_002, 4_211_005, 5_101_006, 5_111_005, 5_121_009, 5_201_003,
-            11_111_001, 12_001_001, 13_101_003, 14_111_000, 15_101_006, 11_101_002, 13_101_002,
-            1_004, 1_010, 1_013, 1_014, 1_017, 1_018, 1_019, 1_031, 5_001_005, 5_201_005,
-            5_221_006,
+            1_101_007, 1_111_002, 1_301_007, 1_121_000, 1_121_002, 2_001_002, 2_101_001, 2_311_003,
+            2_121_004, 3_101_002, 3_201_002, 3_101_004, 3_121_002, 3_121_007, 3_121_008, 4_001_003,
+            4_111_002, 4_211_005, 5_101_006, 5_111_005, 5_121_009, 5_201_003, 11_111_001,
+            12_001_001, 13_101_003, 14_111_000, 11_101_002, 13_101_002, 1_004, 1_010, 1_013, 1_014,
+            1_017, 1_018, 1_019, 1_031, 5_001_005, 5_201_005, 5_221_006,
         ] {
             let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
             let skill = archive
@@ -2023,6 +2058,47 @@ mod stat_buff_classification_tests {
     }
 
     #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks charge skill routing"]
+    fn weapon_charges_are_single_cast_buffs() {
+        use super::*;
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        for id in (1_211_003..=1_211_008).chain([1_221_003, 1_221_004, 11_111_007, 15_101_006]) {
+            let skill = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let stats = skill.resolve("level/1").unwrap().unwrap();
+            let learned = HashMap::from([(
+                id,
+                openstory_protocol::SkillEntry {
+                    id,
+                    level: 1,
+                    ..Default::default()
+                },
+            )]);
+            assert!(
+                is_toggleable_buff_skill(id, &stats),
+                "{id} must be classified as a buff"
+            );
+            assert!(
+                !held_skill_is_toggleable_buff(&archive, &learned, id),
+                "{id} must not auto-recast"
+            );
+            assert!(!skill_cast_is_attack(
+                id,
+                &stats,
+                true,
+                skill.child("hit").unwrap().is_some(),
+                false,
+                false,
+                false
+            ));
+        }
+    }
+
+    #[test]
     #[ignore = "requires OPENSTORY_DATA_DIR; compares Explorer buff routing with server skillType"]
     fn explorer_server_buff_skill_types_are_held_as_buffs() {
         use super::*;
@@ -2055,6 +2131,7 @@ mod stat_buff_classification_tests {
                 if integer_property(&level, "time").is_none_or(|time| time <= 0)
                     || skill.child("summon").unwrap().is_some()
                     || is_puppet_skill(skill_id)
+                    || openstory_core::combat::is_white_knight_charge_buff(skill_id)
                 {
                     continue;
                 }

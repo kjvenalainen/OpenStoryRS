@@ -187,7 +187,16 @@ struct BossHpGaugePanel {
 }
 
 
-fn build_boss_hp_gauge_panel_with_colors(archive: &NxArchive, font: &fontdue::Font, mob_id: i32, name: &str, fraction: f64, color: u8, background_color: u8) -> Result<BossHpGaugePanel, String> {
+fn build_boss_hp_gauge_panel_with_colors(
+    archive: &NxArchive,
+    mob_archive: &NxArchive,
+    font: &fontdue::Font,
+    mob_id: i32,
+    name: &str,
+    fraction: f64,
+    color: u8,
+    background_color: u8,
+) -> Result<BossHpGaugePanel, String> {
     const WIDTH: usize = 420;
     const HEIGHT: usize = 56;
     const BAR_X: i32 = 60;
@@ -212,6 +221,17 @@ fn build_boss_hp_gauge_panel_with_colors(archive: &NxArchive, font: &fontdue::Fo
         .is_some()
     {
         composite_ui_bitmap(&mut pixels, WIDTH, HEIGHT, archive, &icon_path, 17, 15)?;
+    } else if let Some((width, height, portrait)) = boss_fallback_portrait(mob_archive, mob_id) {
+        composite_bgra_pixels(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            &portrait,
+            width,
+            height,
+            17 + (25 - width as i32) / 2,
+            15 + (25 - height as i32) / 2,
+        );
     }
 
     composite_ui_bitmap(
@@ -244,12 +264,25 @@ fn build_boss_hp_gauge_panel_with_colors(archive: &NxArchive, font: &fontdue::Fo
     )?;
 
     let fill_start = BAR_X + 4;
-    let fraction = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let fill_width = ((f64::from(BAR_WIDTH - 9) * fraction).ceil() as i32).clamp(0, BAR_WIDTH - 9);
     let color = if (1..=7).contains(&color) { color } else { 1 };
     if (1..=7).contains(&background_color) {
-        for (layer, y) in [(0, BAR_Y+5),(1,BAR_Y+4)] {
-            composite_tiled_ui_bitmap(&mut pixels, WIDTH, HEIGHT, archive, &format!("UIWindow.img/MobGage/Gage/{background_color}/{layer}"), fill_start, fill_start + BAR_WIDTH - 9, y)?;
+        for (layer, y) in [(0, BAR_Y + 5), (1, BAR_Y + 4)] {
+            composite_tiled_ui_bitmap(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                archive,
+                &format!("UIWindow.img/MobGage/Gage/{background_color}/{layer}"),
+                fill_start,
+                fill_start + BAR_WIDTH - 9,
+                y,
+            )?;
         }
     }
     let gauge_base = format!("UIWindow.img/MobGage/Gage/{color}/0");
@@ -283,6 +316,36 @@ fn build_boss_hp_gauge_panel_with_colors(archive: &NxArchive, font: &fontdue::Fo
         height: HEIGHT as u32,
         pixels,
     })
+}
+
+// Some v83 monsters have no dedicated gauge icon. Fit their first idle frame
+// into the same 25-pixel square, preserving transparency and aspect ratio.
+fn boss_fallback_portrait(archive: &NxArchive, mob_id: i32) -> Option<(usize, usize, Vec<u8>)> {
+    let (mob, _, _) = resolve_mob_source(archive, mob_id).ok()?;
+    let node = ["stand", "fly", "move"]
+        .into_iter()
+        .filter_map(|motion| mob.child(motion).ok().flatten())
+        .find_map(|motion| first_bitmap_node(&motion).ok().flatten())?;
+    let bitmap = node.bitmap().ok().flatten()?;
+    let (source_width, source_height) = (usize::from(bitmap.width()), usize::from(bitmap.height()));
+    if source_width == 0 || source_height == 0 {
+        return None;
+    }
+    let source = bitmap.decode_bgra_shared().ok()?;
+    let longest = source_width.max(source_height);
+    let width = (source_width * 25 / longest).max(1);
+    let height = (source_height * 25 / longest).max(1);
+    let mut pixels = vec![0; width * height * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let source_index =
+                ((y * source_height / height) * source_width + x * source_width / width) * 4;
+            let target_index = (y * width + x) * 4;
+            pixels[target_index..target_index + 4]
+                .copy_from_slice(&source[source_index..source_index + 4]);
+        }
+    }
+    Some((width, height, pixels))
 }
 
 fn composite_ui_bitmap(

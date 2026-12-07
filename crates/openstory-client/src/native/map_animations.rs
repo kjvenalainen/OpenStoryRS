@@ -813,6 +813,7 @@ fn append_item_aura_animations(
     Ok(aura)
 }
 
+#[cfg(test)]
 fn append_skill_use_effects(
     sprites: &mut Vec<DecodedSprite>,
     archive: &NxArchive,
@@ -820,6 +821,21 @@ fn append_skill_use_effects(
     skill_level: u8,
     character_level: u8,
     two_handed: bool,
+    cache: &mut MapArtCache,
+) -> Result<Vec<CharacterSkillEffectAsset>, String> {
+    append_skill_use_effects_with_charge(
+        sprites, archive, skill_id, skill_level, character_level, two_handed, None, cache,
+    )
+}
+
+fn append_skill_use_effects_with_charge(
+    sprites: &mut Vec<DecodedSprite>,
+    archive: &NxArchive,
+    skill_id: i32,
+    skill_level: u8,
+    character_level: u8,
+    two_handed: bool,
+    charge_element: Option<u8>,
     cache: &mut MapArtCache,
 ) -> Result<Vec<CharacterSkillEffectAsset>, String> {
     let skill_path = format!("{:03}.img/skill/{skill_id:07}", skill_id / 10_000);
@@ -831,6 +847,14 @@ fn append_skill_use_effects(
         return Ok(Vec::new());
     };
     let mut sources = Vec::new();
+    if skill_id == 1_211_002
+        && let Some(variant) = charge_element.and_then(charged_blow_effect_variant)
+        && let Some(effect) = skill
+            .resolve(&format!("effect/{variant}"))
+            .map_err(|error| error.to_string())?
+    {
+        sources.push((format!("skill:{skill_path}/effect/{variant}"), effect));
+    }
     if let Some(char_levels) = skill
         .child("CharLevel")
         .map_err(|error| error.to_string())?
@@ -943,6 +967,16 @@ fn append_skill_use_effects(
         }
     }
     Ok(animations)
+}
+
+fn charged_blow_effect_variant(element: u8) -> Option<u8> {
+    match element.to_ascii_uppercase() {
+        b'F' => Some(2),
+        b'I' => Some(1),
+        b'L' => Some(3),
+        b'H' => Some(5),
+        _ => None,
+    }
 }
 
 fn shift_magic_claw_use_effect(sprites: &mut [DecodedSprite], first_sprite: usize, skill_id: i32) {

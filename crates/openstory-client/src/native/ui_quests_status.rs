@@ -2206,6 +2206,7 @@ fn render_status_panel(
     font: &fontdue::Font,
     ui_archive: &NxArchive,
     character: &openstory_protocol::CharacterInfo,
+    equipment_stats: &[i64; 15],
     waiting_for_stats: bool,
 ) -> Vec<u8> {
     const WIDTH: usize = STATUS_PANEL_WIDTH as usize;
@@ -2248,10 +2249,10 @@ fn render_status_panel(
         (format!("{} / {}", stats.mp, stats.max_mp), 59, 130),
         (stats.experience.to_string(), 59, 149),
         (stats.fame.to_string(), 59, 167),
-        (stats.strength.to_string(), 59, 244),
-        (stats.dexterity.to_string(), 59, 262),
-        (stats.intelligence.to_string(), 59, 280),
-        (stats.luck.to_string(), 59, 298),
+        (format!("{} ({:+})", stats.strength, equipment_stats[0]), 59, 244),
+        (format!("{} ({:+})", stats.dexterity, equipment_stats[1]), 59, 262),
+        (format!("{} ({:+})", stats.intelligence, equipment_stats[2]), 59, 280),
+        (format!("{} ({:+})", stats.luck, equipment_stats[3]), 59, 298),
     ];
     for (value, x, y) in values {
         let has_ap_button =

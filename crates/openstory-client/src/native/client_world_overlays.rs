@@ -1516,10 +1516,13 @@ impl ClientApp {
             self.status_detail_texture = None;
             return;
         };
+        let equipment_stats =
+            player_equipment_stats(character, self.inventory.as_ref(), &self.character_archive);
         let pixels = render_status_panel(
             &self.font,
             &self.ui_archive,
             character,
+            &equipment_stats,
             self.status_waiting_for_stats,
         );
         let Some(renderer) = self.renderer.as_ref() else {

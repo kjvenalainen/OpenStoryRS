@@ -200,7 +200,7 @@ impl MapSceneRuntime {
             touch_damage_cooldown: Duration::ZERO,
             contact_attack_cooldowns: HashMap::new(),
             local_invincibility_remaining: Duration::ZERO,
-            idle_regen_elapsed: Duration::ZERO,
+            passive_recovery: openstory_core::recovery::PassiveRecovery::default(),
             regen_hit_lockout_remaining: Duration::ZERO,
             local_chair: None,
             local_map_seat: None,
@@ -1891,7 +1891,9 @@ impl MapSceneRuntime {
         let candidate = self
             .mobs
             .iter()
-            .filter(|(_, mob)| mob.can_act() && mob.traits.body_attack)
+            .filter(|(_, mob)| {
+                mob.can_act() && mob.combat_traits().body_attack && !mob.prevents_player_damage()
+            })
             .filter_map(|(object_id, mob)| {
                 let (mob_left, mob_top, mob_right, mob_bottom) = mob.current_bounds()?;
                 let overlaps = player_left < mob_right
@@ -2158,7 +2160,7 @@ impl MapSceneRuntime {
         target_y: f64,
         attack_speed: i8,
         launch_delay: Duration,
-        player_art: bool,
+        art_faces_left: bool,
     ) {
         if frames.is_empty() {
             return;
@@ -2178,7 +2180,7 @@ impl MapSceneRuntime {
             target_x,
             target_y,
             facing_left,
-            player_art,
+            art_faces_left,
         });
     }
 
@@ -2703,6 +2705,15 @@ impl MapSceneRuntime {
         });
     }
 
+    pub(super) fn retain_local_charged_skill_effects(&mut self, charged_skill: Option<i32>) {
+        self.character_effects.retain(|effect| {
+            effect.character_id.is_some()
+                || effect.held_skill_id.is_none()
+                || effect.held_skill_id == Some(SKILL_CRUSADER_COMBO)
+                || effect.held_skill_id == charged_skill
+        });
+    }
+
     pub(super) fn advance_character_effects(&mut self, updates: u8) {
         let delta = Duration::from_millis(8 * u64::from(updates));
         self.character_effects.retain_mut(|effect| {
@@ -2801,8 +2812,8 @@ impl MapSceneRuntime {
             if animation.frames.is_empty() {
                 continue;
             }
-            if mob.hit_effects.len() >= 32 {
-                mob.hit_effects.remove(0);
+            if !make_room_for_mob_effect(&mut mob.hit_effects, false) {
+                continue;
             }
             let (anchor_x, anchor_y) = if animation.pos == 0 {
                 head_anchor
@@ -3086,7 +3097,7 @@ impl MapSceneRuntime {
                 return true;
             }
             for _ in 0..updates {
-                let animation_ended = if mob.is_frozen() && !mob.dying {
+                let animation_ended = if (mob.is_frozen() || mob.is_stunned()) && !mob.dying {
                     false
                 } else {
                     advance_mob_animation(mob, Duration::from_millis(8))
@@ -3368,7 +3379,7 @@ impl MapSceneRuntime {
             mob.server_flip = fragment.stance & 1 == 0;
             mob.server_stance = fragment.stance;
             let desired = if mob.is_immobilized() {
-                MobMotion::Stand
+                mob.immobilized_motion()
             } else {
                 mob_motion_for_stance(fragment.stance)
             };
@@ -3381,7 +3392,10 @@ impl MapSceneRuntime {
             }
         }
         if !mob.is_immobilized() {
-            if let Some(action) = mob_motion_for_movement(mob, &movement) {
+            if let Some(action) = mob_motion_for_movement(mob, &movement)
+                && !(mob.is_doomed()
+                    && matches!(action, MobMotion::Attack(_) | MobMotion::Skill(_)))
+            {
                 mob.set_action_motion(action);
                 if let MobMotion::Attack(index) = action {
                     mob.combat.attack_option = movement.option as u16;
@@ -3404,6 +3418,7 @@ impl MapSceneRuntime {
         if mob.control_mode <= 0
             || !mob.can_act()
             || mob.is_immobilized()
+            || mob.prevents_mob_skills()
             || matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_))
         {
             return None;
@@ -3750,6 +3765,15 @@ impl MapSceneRuntime {
             return;
         };
         for entry in update.entries {
+            let key = (entry.group, entry.flag);
+            if mob
+                .combat
+                .status_sources
+                .get(&key)
+                .is_some_and(|source| *source != entry.skill_id)
+            {
+                mob.hit_effects.retain(|effect| effect.status != Some(key));
+            }
             if entry.group == openstory_protocol::MobStatusMaskGroup::Second && entry.flag == 0x80 {
                 mob.combat.guardian_stun_remaining = Duration::ZERO;
             }
@@ -3760,6 +3784,14 @@ impl MapSceneRuntime {
             mob.combat
                 .status_sources
                 .insert((entry.group, entry.flag), entry.skill_id);
+            if entry.group == openstory_protocol::MobStatusMaskGroup::Second
+                && entry.flag == 0x10000
+            {
+                mob.combat.pending_attack = None;
+                if matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_)) {
+                    mob.set_motion(MobMotion::Stand);
+                }
+            }
             if entry.group == openstory_protocol::MobStatusMaskGroup::Second && entry.flag == 0x200
             {
                 mob.combat.poison_tick_remaining = Some(Duration::from_secs(1));
@@ -3868,6 +3900,15 @@ impl MapSceneRuntime {
             mob.return_foothold = None;
         }
         for status in &spawn.statuses {
+            let key = (status.group, status.flag);
+            if mob
+                .combat
+                .status_sources
+                .get(&key)
+                .is_some_and(|source| *source != status.skill_id)
+            {
+                mob.hit_effects.retain(|effect| effect.status != Some(key));
+            }
             mob.statuses.insert((status.group, status.flag));
             mob.combat
                 .status_values
@@ -3896,10 +3937,8 @@ impl MapSceneRuntime {
             mob.return_foothold = None;
             mob.server_flip = spawn.stance & 1 == 0;
             mob.server_stance = spawn.stance;
-            let desired = if mob.is_frozen() {
-                MobMotion::Hit
-            } else if mob.is_immobilized() {
-                MobMotion::Stand
+            let desired = if mob.is_immobilized() {
+                mob.immobilized_motion()
             } else {
                 mob_motion_for_stance(spawn.stance)
             };

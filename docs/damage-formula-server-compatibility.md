@@ -58,6 +58,18 @@ Example: PAD 100, WDEF 100 produces pre-buff damage 24. With 20% Invincible,
 and Meso Guard, apply each step with integer truncation and report 4. A separate
 core test uses input 1000 and these modifiers and expects 164 (219 on a boss).
 
+### Doom contact damage
+
+When a monster has the server-owned `DOOM` status, OpenStoryRS uses the existing
+blue snail (`Mob.nx/0100101.img`) for its contact attack power and movement speed.
+Cosmic's post-reduction validation must likewise use the blue snail's WZ
+`PADamage` as the base before applying the monster's attack statuses and player
+defenses. Apply this only to sessions that negotiated the post-reduction client
+contract; legacy sessions retain their existing validation. Without the matching
+server change, Cosmic can reject a valid Doom hit and raise a damage-hack alert.
+Doom's precise attack and movement behavior is inferred from the transformed
+monster's existing data; Cosmic does not currently supply separate values.
+
 ### Shield Guardian block and stun
 
 The client now implements Hero Guardian `1120005` and Paladin Guardian

@@ -1,6 +1,182 @@
 use super::*;
 
 #[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Advanced Charge and renders burn artwork"]
+fn advanced_charge_damage_and_burn_preview() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&directory).join("Skill.nx")).unwrap();
+    let mut skills = HashMap::new();
+    assert_eq!(
+        charged_blow_damage_multiplier(&archive, &skills, 1_211_002, 2.0),
+        2.0
+    );
+    for (level, server_percent) in [(1, 260), (5, 300), (10, 350)] {
+        skills.insert(
+            1_220_010,
+            openstory_protocol::SkillEntry {
+                id: 1_220_010,
+                level,
+                ..Default::default()
+            },
+        );
+        let authored = integer_property(
+            &learned_skill_level(&archive, &skills, 1_220_010).unwrap(),
+            "damage",
+        )
+        .unwrap() as f64
+            / 100.0;
+        assert_eq!(authored, f64::from(server_percent) / 100.0);
+        assert_eq!(
+            charged_blow_damage_multiplier(&archive, &skills, 1_211_002, 2.0),
+            authored
+        );
+        assert_eq!(
+            charged_blow_damage_multiplier(&archive, &skills, 1_211_003, 2.0),
+            2.0
+        );
+    }
+    let mut sprites = Vec::new();
+    let (frames, _, repeat) = append_player_mob_status_impact(
+        &mut sprites,
+        &archive,
+        12_111_005,
+        &mut MapArtCache::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(repeat && !frames.is_empty());
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (column, frame) in frames.iter().take(4).enumerate() {
+        for sprite in &sprites[frame.sprites.clone()] {
+            let mut rect = sprite.rect;
+            rect.x += column as f32 * 225.0 - 300.0;
+            rect.y -= 200.0;
+            composite_sprite(
+                &mut canvas,
+                1024,
+                768,
+                &DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                },
+            );
+        }
+    }
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/fire-charge-burn.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_png(&path, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+fn white_knight_charge_elements_select_charged_blow_effects() {
+    for (skill, element, variant) in [
+        (1_211_003, b'F', 2),
+        (1_211_004, b'F', 2),
+        (1_211_005, b'I', 1),
+        (1_211_006, b'I', 1),
+        (1_211_007, b'L', 3),
+        (1_211_008, b'L', 3),
+        (1_221_003, b'H', 5),
+        (1_221_004, b'H', 5),
+    ] {
+        assert_eq!(weapon_charge_element(skill), Some(element));
+        assert_eq!(charged_blow_effect_variant(element), Some(variant));
+    }
+    assert_eq!(charged_blow_effect_variant(b'X'), None);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks weapon charge damage and expiry"]
+fn white_knight_charges_apply_elemental_damage_until_expiry() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&directory).join("Skill.nx")).unwrap();
+    let now = Instant::now();
+    let key = character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_WK_CHARGE);
+    for (id, element) in [(1_211_003, b'F'), (1_211_005, b'I'), (1_211_007, b'L')] {
+        let skills = HashMap::from([(
+            id,
+            openstory_protocol::SkillEntry {
+                id,
+                level: 30,
+                ..Default::default()
+            },
+        )]);
+        let mut buffs = CharacterBuffs::default();
+        buffs.apply(key, 1, id, 1000, now);
+        let (damage, actual_element) = warrior_attack_bonuses(&archive, &skills, &buffs, now);
+        let level = learned_skill_level(&archive, &skills, id).unwrap();
+        assert_eq!(
+            damage,
+            integer_property(&level, "damage").unwrap() as f64 / 100.0
+        );
+        assert_eq!(actual_element, Some(element));
+        assert_eq!(
+            warrior_attack_bonuses(&archive, &skills, &buffs, now + Duration::from_secs(1)),
+            (1.0, None)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/charged-blow.png"]
+fn charged_blow_displays_each_authored_element() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&directory).join("Skill.nx")).unwrap();
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, element) in [b'F', b'I', b'L', b'H'].into_iter().enumerate() {
+        let mut sprites = Vec::new();
+        let effects = append_skill_use_effects_with_charge(
+            &mut sprites,
+            &archive,
+            1_211_002,
+            1,
+            100,
+            false,
+            Some(element),
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        assert_eq!(effects.len(), 1);
+        assert!(!effects[0].frames.is_empty());
+        for (column, frame) in effects[0].frames.iter().take(4).enumerate() {
+            for sprite in &sprites[frame.sprites.clone()] {
+                let mut rect = sprite.rect;
+                rect.x += column as f32 * 225.0 - 350.0;
+                rect.y += row as f32 * 155.0 - 390.0;
+                composite_sprite(
+                    &mut canvas,
+                    1024,
+                    768,
+                    &DecodedSprite {
+                        texture_key: sprite.texture_key.clone(),
+                        rect,
+                        depth_order: sprite.depth_order,
+                        texture_width: sprite.texture_width,
+                        texture_height: sprite.texture_height,
+                        pixels: sprite.pixels.clone(),
+                    },
+                );
+            }
+        }
+    }
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/charged-blow.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_png(&path, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; checks warrior damage buffs against v83 assets"]
 fn warrior_damage_buffs_follow_learned_levels_and_expire() {
     let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
@@ -144,10 +320,7 @@ fn soul_arrow_projectiles_follow_active_buff_and_weapon() {
 #[test]
 fn white_knight_charges_replace_each_other_and_charge_blow_cancels_them() {
     let now = Instant::now();
-    let key = character_buff_key(
-        openstory_protocol::BuffMaskGroup::Second,
-        BUFFSTAT_WK_CHARGE,
-    );
+    let key = character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_WK_CHARGE);
     let mut buffs = CharacterBuffs::default();
     for skill_id in [1_211_003, 1_221_003, 1_211_007, 1_221_004, 1_211_005] {
         replace_white_knight_charge_buffs(&mut buffs, skill_id);
@@ -158,7 +331,7 @@ fn white_knight_charges_replace_each_other_and_charge_blow_cancels_them() {
 
     // Cosmic consumes WK_CHARGE when Charge Blow hits; its cancel packet uses
     // this same mask, so every White Knight charge source disappears together.
-    buffs.cancel_masks(0, BUFFSTAT_WK_CHARGE);
+    buffs.cancel_masks(0, STATUS_WK_CHARGE);
     assert!(buffs.is_empty());
 }
 
@@ -823,6 +996,7 @@ pub(super) fn scene_with_mob() -> MapSceneRuntime {
                     )],
                 }],
             )]),
+            doom_animations: None,
             skill_actions: HashMap::new(),
             combat: MobCombatRuntime::default(),
             nameplate: None,
@@ -2303,6 +2477,27 @@ fn charged_effect_cancellation_only_removes_the_matching_player_and_skill() {
     );
     scene.cancel_charged_skill_effect(None, 3_221_001);
     assert_eq!(scene.character_effects.len(), 1);
+}
+
+#[test]
+fn combo_effect_survives_local_charged_skill_cleanup() {
+    let mut scene = scene_with_mob();
+    let frame = ProjectileFrameRuntime {
+        delay: Duration::from_millis(100),
+        sprites: Vec::new(),
+    };
+    scene.show_charged_skill_effect(None, SKILL_CRUSADER_COMBO, vec![frame.clone()]);
+    scene.show_charged_skill_effect(None, 3_221_001, vec![frame]);
+    scene.retain_local_charged_skill_effects(None);
+    assert_eq!(scene.character_effects.len(), 1);
+    assert_eq!(
+        scene.character_effects[0].held_skill_id,
+        Some(SKILL_CRUSADER_COMBO)
+    );
+    scene.advance_character_effects(20);
+    assert_eq!(scene.character_effects.len(), 1);
+    scene.cancel_charged_skill_effect(None, SKILL_CRUSADER_COMBO);
+    assert!(scene.character_effects.is_empty());
 }
 
 #[test]
@@ -4890,13 +5085,64 @@ fn combo_orb_animation_tracks_count_and_loops() {
 }
 
 #[test]
+fn combo_zero_value_has_no_orbs() {
+    let now = Instant::now();
+    let key = character_buff_key(openstory_protocol::BuffMaskGroup::Second, BUFFSTAT_COMBO);
+    let mut buffs = CharacterBuffs::default();
+    buffs.apply(key, 0, SKILL_CRUSADER_COMBO, 1_000, now);
+    assert!(buffs.get_active(&key, now).is_some());
+    assert_eq!(combo_visible_orbs(0), 0);
+    assert_eq!(combo_visible_orbs(1), 0);
+    assert_eq!(combo_visible_orbs(2), 1);
+    assert_eq!(combo_visible_orbs(6), 5);
+    assert_eq!(combo_orb_art_skill(5, true), SKILL_CRUSADER_COMBO);
+    assert_eq!(combo_orb_art_skill(6, true), SKILL_HERO_ADVANCED_COMBO);
+    assert_eq!(combo_orb_art_skill(6, false), SKILL_CRUSADER_COMBO);
+    assert!(!character_can_use_skill(111, SKILL_HERO_ADVANCED_COMBO));
+    assert!(character_can_use_skill(112, SKILL_HERO_ADVANCED_COMBO));
+
+    let art = (0..2)
+        .map(|index| ProjectileFrameRuntime {
+            delay: Duration::from_millis(100),
+            sprites: vec![(
+                index,
+                SpriteRect {
+                    x: 512.0,
+                    y: GAMEPLAY_CAMERA_CENTER_Y,
+                    width: 42.0,
+                    height: 42.0,
+                    blend_mode: BlendMode::Alpha,
+                },
+            )],
+        })
+        .collect::<Vec<_>>();
+    let mut scene = scene_with_mob();
+    scene.show_charged_skill_effect(
+        None,
+        SKILL_CRUSADER_COMBO,
+        combo_orb_frames(&art, combo_visible_orbs(0)),
+    );
+    scene.advance_character_effects(10);
+    assert!(scene.character_effects.is_empty());
+    assert!(
+        buffs
+            .get_active(&key, now + Duration::from_secs(1))
+            .is_none()
+    );
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/combo-orbs.png"]
 fn preview_crusader_combo_orbs() {
     let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
     let skill = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
     let character = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
     let mut orb_sprites = Vec::new();
-    let path = "111.img/skill/1111002/state";
+    let path = if std::env::var_os("OPENSTORY_PREVIEW_ADVANCED_COMBO").is_some() {
+        "112.img/skill/1120003/state"
+    } else {
+        "111.img/skill/1111002/state"
+    };
     let node = skill.root().resolve(path).unwrap().unwrap();
     let assets =
         append_summon_frames_from_node(&mut orb_sprites, &node, path, &mut MapArtCache::default())
@@ -4925,7 +5171,12 @@ fn preview_crusader_combo_orbs() {
     for pixel in canvas.chunks_exact_mut(4) {
         pixel[3] = 255;
     }
-    for (column, count) in [1, 3, 5, 10].into_iter().enumerate() {
+    let counts = if path.starts_with("112") {
+        [6, 7, 8, 10]
+    } else {
+        [0, 1, 3, 5]
+    };
+    for (column, count) in counts.into_iter().enumerate() {
         for (row, phase) in [0, 6, 12].into_iter().enumerate() {
             let offset_x = column as f32 * 240.0 - 360.0;
             let offset_y = row as f32 * 180.0 - 350.0;
@@ -4942,7 +5193,12 @@ fn preview_crusader_combo_orbs() {
                 copy.rect.y += offset_y;
                 composite_sprite(&mut canvas, 1024, 768, &copy);
             }
-            for (index, rect) in &combo_orb_frames(&art, count)[phase].sprites {
+            let frames = combo_orb_frames(&art, count);
+            for (index, rect) in frames
+                .get(phase)
+                .into_iter()
+                .flat_map(|frame| &frame.sprites)
+            {
                 let sprite = &orb_sprites[*index];
                 let mut copy = DecodedSprite {
                     texture_key: sprite.texture_key.clone(),
@@ -4958,8 +5214,11 @@ fn preview_crusader_combo_orbs() {
             }
         }
     }
-    let output =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/combo-orbs.png");
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join(if path.starts_with("112") {
+        "../../target/ui-previews/combo-orbs-advanced.png"
+    } else {
+        "../../target/ui-previews/combo-orbs.png"
+    });
     std::fs::create_dir_all(output.parent().unwrap()).unwrap();
     write_png(&output, 1024, 768, &canvas).unwrap();
 }
