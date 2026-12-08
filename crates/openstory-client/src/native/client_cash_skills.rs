@@ -39,7 +39,6 @@ fn is_known_maintained_buff(skill_id: i32) -> bool {
             | 5_101_006
             | 5_001_005
             | 5_201_003
-            | 5_201_005
             | 11_101_001
             | 11_101_002
             | 13_101_002
@@ -120,6 +119,27 @@ fn is_known_maintained_buff(skill_id: i32) -> bool {
     )
 }
 
+fn skill_required_weapon(node: &openstory_assets::NxNode) -> Option<i32> {
+    // Some v83 skill nodes use a trailing space in this property name.
+    integer_property(node, "weapon")
+        .or_else(|| integer_property(node, "weapon "))
+        .and_then(|value| i32::try_from(value.saturating_add(100)).ok())
+        .filter(|weapon_type| is_valid_weapon_type(*weapon_type))
+}
+
+pub(super) fn skill_weapon_requirement(
+    skill_id: i32,
+    node: &openstory_assets::NxNode,
+) -> Option<i32> {
+    skill_required_weapon(node).or(match skill_id {
+        // The v83 booster descriptions require these weapons, but their NX
+        // nodes omit the weapon property used by other pirate skills.
+        5_101_006 => Some(148),
+        5_201_003 => Some(149),
+        _ => None,
+    })
+}
+
 fn is_stat_buff_skill_stats(stats: &openstory_assets::NxNode) -> bool {
     if integer_property(stats, "time").is_none_or(|duration| duration <= 0) {
         return false;
@@ -166,8 +186,23 @@ fn can_auto_recast_skill(skill_id: i32, stat_buff: bool) -> bool {
     stat_buff && !is_beginner_skill(skill_id)
 }
 
+fn skill_book_auto_recast(skill_id: i32, attack: bool, stat_buff: bool, has_summon: bool) -> bool {
+    can_auto_recast_skill(
+        skill_id,
+        !attack
+            && stat_buff
+            && !has_summon
+            && !openstory_core::combat::is_white_knight_charge_buff(skill_id),
+    )
+}
+
+pub(super) fn is_dash_skill(skill_id: i32) -> bool {
+    matches!(skill_id, 5_001_005 | 15_001_003)
+}
+
 fn is_toggleable_buff_skill(skill_id: i32, stats: &openstory_assets::NxNode) -> bool {
-    !is_puppet_skill(skill_id)
+    !is_dash_skill(skill_id)
+        && !is_puppet_skill(skill_id)
         && integer_property(stats, "time").is_some_and(|time| time > 0)
         && (is_known_maintained_buff(skill_id) || is_stat_buff_skill_stats(stats))
 }
@@ -1357,9 +1392,7 @@ impl ClientApp {
                     .unwrap_or_else(|| format!("Skill {id}"));
                 let learned = self.skills.get(&id).copied().unwrap_or_default();
                 let skill_level = learned.level.max(0);
-                let required_weapon = integer_property(&node, "weapon")
-                    .and_then(|value| i32::try_from(value.saturating_add(100)).ok())
-                    .filter(|weapon_type| is_valid_weapon_type(*weapon_type));
+                let required_weapon = skill_weapon_requirement(id, &node);
                 let level_node_name = skill_level.max(1).to_string();
                 let stats = levels
                     .child(&level_node_name)
@@ -1463,6 +1496,11 @@ impl ClientApp {
                                 .unwrap_or_else(|| u16::from(bullet_count))
                         };
                         let item_requirement = integer_property(&stats, "itemCon")
+                            .or_else(|| {
+                                matches!(id, 5_211_004 | 5_211_005)
+                                    .then(|| integer_property(&stats, "itemConsume"))
+                                    .flatten()
+                            })
                             .and_then(|item_id| i32::try_from(item_id).ok())
                             .filter(|item_id| *item_id > 0)
                             .map(|item_id| {
@@ -1524,12 +1562,7 @@ impl ClientApp {
                         required_weapon,
                         passive,
                         attack,
-                        stat_buff: can_auto_recast_skill(
-                            id,
-                            !attack
-                                && stat_buff
-                                && !openstory_core::combat::is_white_knight_charge_buff(id),
-                        ),
+                        stat_buff: skill_book_auto_recast(id, attack, stat_buff, has_summon),
                         magic_damage,
                         attack_count,
                         bullet_count,
@@ -1989,7 +2022,7 @@ mod stat_buff_classification_tests {
             2_121_004, 3_101_002, 3_201_002, 3_101_004, 3_121_002, 3_121_007, 3_121_008, 4_001_003,
             4_111_002, 4_211_005, 5_101_006, 5_111_005, 5_121_009, 5_201_003, 11_111_001,
             12_001_001, 13_101_003, 14_111_000, 11_101_002, 13_101_002, 1_004, 1_010, 1_013, 1_014,
-            1_017, 1_018, 1_019, 1_031, 5_001_005, 5_201_005, 5_221_006,
+            1_017, 1_018, 1_019, 1_031, 5_221_006,
         ] {
             let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
             let skill = archive
@@ -2152,6 +2185,7 @@ mod stat_buff_classification_tests {
                 if integer_property(&level, "time").is_none_or(|time| time <= 0)
                     || skill.child("summon").unwrap().is_some()
                     || is_puppet_skill(skill_id)
+                    || is_dash_skill(skill_id)
                     || openstory_core::combat::is_white_knight_charge_buff(skill_id)
                 {
                     continue;
@@ -2354,5 +2388,251 @@ mod monster_status_cast_tests {
         }
         assert!(!is_server_monster_status_cast(4_111_003));
         assert!(!is_server_monster_status_cast(4_121_003));
+    }
+}
+
+#[cfg(test)]
+mod dash_skill_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn dash_is_not_a_toggle_or_an_attack() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&dir).join("Skill.nx")).unwrap();
+        for id in [5_001_005, 15_001_003] {
+            let path = format!("{:03}.img/skill/{id:07}/level/1", id / 10_000);
+            let stats = archive.root().resolve(&path).unwrap().unwrap();
+            assert!(!is_toggleable_buff_skill(id, &stats));
+            assert!(!skill_cast_is_attack(
+                id, &stats, false, false, false, false, false
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod first_job_pirate_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn level_one_attacks_and_gun_requirement_follow_nx() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&dir).join("Skill.nx")).unwrap();
+        for id in [5_001_001, 5_001_002, 5_001_003] {
+            let node = archive
+                .root()
+                .resolve(&format!("500.img/skill/{id:07}"))
+                .unwrap()
+                .unwrap();
+            let level = node.resolve("level/1").unwrap().unwrap();
+            assert!(
+                skill_cast_is_attack(id, &level, false, true, false, false, false),
+                "skill {id}"
+            );
+            assert_eq!(
+                skill_required_weapon(&node),
+                if id == 5_001_003 { Some(149) } else { None }
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod grenade_skill_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR"]
+    fn grenade_is_a_chargeable_attack_in_the_real_skill_data() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&dir).join("Skill.nx")).unwrap();
+        let skill = archive
+            .root()
+            .resolve("520.img/skill/5201002")
+            .unwrap()
+            .unwrap();
+        let level = skill.resolve("level/1").unwrap().unwrap();
+        assert!(is_release_charged_skill(5_201_002));
+        assert!(skill_cast_is_attack(
+            5_201_002, &level, false, true, false, false, false
+        ));
+        assert!(!is_toggleable_buff_skill(5_201_002, &level));
+        assert_eq!(integer_property(&level, "mpCon"), Some(15));
+    }
+}
+
+#[cfg(test)]
+mod first_job_pirate_metadata_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks first-job Pirate skill values"]
+    fn skill_levels_match_their_cast_roles_and_description_values() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+        for (id, level, expected) in [
+            (5_000_000, 10, vec![("x", 10), ("y", 10)]),
+            (
+                5_001_001,
+                10,
+                vec![("damage", 210), ("mpCon", 9), ("mobCount", 1)],
+            ),
+            (
+                5_001_002,
+                10,
+                vec![("damage", 150), ("mpCon", 11), ("mobCount", 4)],
+            ),
+            (
+                5_001_003,
+                10,
+                vec![("damage", 70), ("mpCon", 5), ("bulletCount", 2)],
+            ),
+            (
+                5_001_005,
+                10,
+                vec![("mpCon", 5), ("time", 20), ("x", 30), ("y", 10)],
+            ),
+        ] {
+            let node = archive
+                .root()
+                .resolve(&format!("500.img/skill/{id:07}/level/{level}"))
+                .unwrap()
+                .unwrap();
+            for (property, value) in expected {
+                assert_eq!(
+                    integer_property(&node, property),
+                    Some(value),
+                    "skill {id} {property}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod second_job_pirate_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks second-job Pirate cast metadata"]
+    fn second_job_cast_roles_and_weapon_requirements_follow_nx() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&dir).join("Skill.nx")).unwrap();
+        for (id, attack, buff, weapon) in [
+            (5_101_002, true, false, None),
+            (5_101_003, true, false, None),
+            (5_101_004, true, false, None),
+            (5_101_005, false, false, None),
+            (5_101_006, false, true, Some(148)),
+            (5_101_007, false, false, None),
+            (5_201_001, true, false, Some(149)),
+            (5_201_002, true, false, None),
+            (5_201_003, false, true, Some(149)),
+            (5_201_004, true, false, Some(149)),
+            (5_201_005, false, false, None),
+            (5_201_006, true, false, Some(149)),
+        ] {
+            let node = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let stats = node.resolve("level/1").unwrap().unwrap();
+            let is_buff = is_toggleable_buff_skill(id, &stats);
+            assert_eq!(is_buff, buff, "skill {id}");
+            assert_eq!(
+                skill_cast_is_attack(
+                    id,
+                    &stats,
+                    is_buff,
+                    node.child("hit").unwrap().is_some(),
+                    false,
+                    false,
+                    false
+                ),
+                attack,
+                "skill {id}"
+            );
+            assert_eq!(skill_weapon_requirement(id, &node), weapon, "skill {id}");
+        }
+        let uppercut = archive
+            .root()
+            .resolve("510.img/skill/5101003/level/1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(integer_property(&uppercut, "attackCount"), Some(2));
+    }
+}
+
+#[cfg(test)]
+mod third_job_pirate_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks third-job Pirate cast roles"]
+    fn third_job_skill_metadata_selects_expected_cast_paths() {
+        let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&dir).join("Skill.nx")).unwrap();
+        for (id, attack, buff, summon) in [
+            (5_111_002, true, false, false),
+            (5_111_004, true, false, false),
+            (5_111_005, false, true, false),
+            (5_111_006, true, false, false),
+            (5_211_001, false, false, true),
+            (5_211_002, false, false, true),
+            (5_211_004, true, false, false),
+            (5_211_005, true, false, false),
+            (5_211_006, true, false, false),
+        ] {
+            let node = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            let stats = node.resolve("level/1").unwrap().unwrap();
+            let is_buff = is_toggleable_buff_skill(id, &stats);
+            let has_summon = node.child("summon").unwrap().is_some();
+            if !summon {
+                assert_eq!(is_buff, buff, "buff role {id}");
+            }
+            assert_eq!(has_summon, summon, "summon role {id}");
+            if summon {
+                assert!(
+                    !skill_book_auto_recast(id, attack, is_buff, has_summon),
+                    "summon {id} must cast normally"
+                );
+            }
+            assert_eq!(
+                skill_cast_is_attack(
+                    id,
+                    &stats,
+                    is_buff,
+                    node.child("hit").unwrap().is_some(),
+                    has_summon,
+                    false,
+                    false
+                ),
+                attack,
+                "attack role {id}"
+            );
+        }
+        let burst = archive
+            .root()
+            .resolve("521.img/skill/5210000/level/1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(integer_property(&burst, "bulletCount"), Some(3));
+        assert_eq!(integer_property(&burst, "damage"), Some(115));
+        for (id, capsule) in [(5_211_004, 2_331_000), (5_211_005, 2_331_001)] {
+            let stats = archive
+                .root()
+                .resolve(&format!("521.img/skill/{id:07}/level/1"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(integer_property(&stats, "itemConsume"), Some(capsule));
+        }
     }
 }

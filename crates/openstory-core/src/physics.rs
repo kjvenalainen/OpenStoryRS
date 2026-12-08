@@ -158,6 +158,16 @@ impl PhysicsEngine {
     /// Advances one legacy 8 ms simulation tick. Call from the shared fixed-step
     /// clock, not once per rendered frame.
     pub fn move_body(self, tree: &FootholdTree, body: &mut PhysicsBody) {
+        self.move_body_with_airborne_edge_origin(tree, body, None);
+    }
+
+    /// Keeps an airborne body's horizontal movement over its takeoff platform.
+    pub fn move_body_with_airborne_edge_origin(
+        self,
+        tree: &FootholdTree,
+        body: &mut PhysicsBody,
+        edge_origin: Option<u16>,
+    ) {
         body.previous_x = body.x;
         body.previous_y = body.y;
         let refresh_support =
@@ -186,7 +196,7 @@ impl PhysicsEngine {
         {
             self.move_along_ground(tree, body, floor, body.x + body.horizontal_speed);
         } else {
-            self.move_through_air(tree, body);
+            self.move_through_air(tree, body, edge_origin);
         }
         self.update_support(tree, body);
         self.update_jump_down(tree, body);
@@ -233,6 +243,7 @@ impl PhysicsEngine {
         body: &PhysicsBody,
         target_x: f64,
         linked_walls: bool,
+        use_current_edge: bool,
     ) -> Option<f64> {
         if target_x == body.x {
             return None;
@@ -247,7 +258,11 @@ impl PhysicsEngine {
         } else {
             f64::from(bounds.right_wall)
         };
-        if !crosses(body.x, target_x, wall, left) && body.flags.turn_at_edges {
+        if use_current_edge
+            && !body.on_ground
+            && !crosses(body.x, target_x, wall, left)
+            && body.flags.turn_at_edges
+        {
             wall = tree.edge_for(body.foothold_id, left);
         }
         crosses(body.x, target_x, wall, left).then_some(wall)
@@ -265,7 +280,8 @@ impl PhysicsEngine {
         }
 
         let left = target_x < body.x;
-        let target_x = if let Some(limit) = self.horizontal_limit(tree, body, target_x, true) {
+        let target_x = if let Some(limit) = self.horizontal_limit(tree, body, target_x, true, false)
+        {
             body.stop_horizontal();
             limit
         } else {
@@ -310,11 +326,35 @@ impl PhysicsEngine {
         }
     }
 
-    fn move_through_air(self, tree: &FootholdTree, body: &mut PhysicsBody) {
+    fn move_through_air(
+        self,
+        tree: &FootholdTree,
+        body: &mut PhysicsBody,
+        edge_origin: Option<u16>,
+    ) {
         let start = (body.x, body.y);
         let end_x = body.x + body.horizontal_speed;
         let target_y = body.y + body.vertical_speed;
-        let mut limit = self.horizontal_limit(tree, body, end_x, true);
+        let mut limit = self.horizontal_limit(tree, body, end_x, true, edge_origin.is_none());
+        if body.flags.turn_at_edges
+            && let Some(origin) = edge_origin.and_then(|id| tree.get(id)).copied()
+            && end_x != body.x
+        {
+            let left = end_x < body.x;
+            let mut floor = origin;
+            while !tree.has_wall_at_edge(floor, left) {
+                let Some(next) = tree.floor_across_edge(floor, left, end_x) else {
+                    break;
+                };
+                floor = next;
+            }
+            let edge = floor.edge(left).0;
+            if crosses(body.x, end_x, edge, left)
+                && limit.is_none_or(|other| (edge - body.x).abs() < (other - body.x).abs())
+            {
+                limit = Some(edge);
+            }
+        }
         if let Some(wall) =
             tree.first_movement_wall_crossing(start, (end_x, target_y), body.foothold_layer)
             && limit
@@ -476,6 +516,70 @@ mod tests {
             x2,
             y2,
         }
+    }
+
+    #[test]
+    fn jumping_body_stays_over_takeoff_platform_with_lower_floor_below() {
+        let tree = FootholdTree::new(vec![
+            floor(1, 0, 0, 0, 100, 50, 100),
+            floor(2, 0, 0, 50, 100, 100, 100),
+            floor(3, 0, 0, -200, 200, 300, 200),
+        ])
+        .unwrap();
+        for (start, speed) in [(95.0, 4.0), (5.0, -4.0)] {
+            let mut body = PhysicsBody::new(start, 100.0);
+            body.foothold_id = if speed > 0.0 { 2 } else { 1 };
+            body.on_ground = true;
+            body.horizontal_speed = speed;
+            body.apply_force(0.0, -5.0);
+            let origin = body.foothold_id;
+            for _ in 0..100 {
+                body.flags.turn_at_edges = true;
+                PhysicsEngine.move_body_with_airborne_edge_origin(&tree, &mut body, Some(origin));
+                assert!((0.0..=100.0).contains(&body.x), "escaped at {}", body.x);
+                if body.on_ground {
+                    break;
+                }
+            }
+            assert!(body.on_ground);
+            assert_ne!(body.foothold_id, 3);
+        }
+    }
+
+    #[test]
+    fn edge_turning_walks_across_unlinked_continuous_floors() {
+        let tree = FootholdTree::new(vec![
+            floor(1, 0, 0, 0, 100, 50, 100),
+            floor(2, 0, 0, 50, 100, 100, 100),
+        ])
+        .unwrap();
+        let mut body = PhysicsBody::new(49.0, 100.0);
+        body.on_ground = true;
+        body.foothold_id = 1;
+        body.horizontal_speed = 3.0;
+        body.flags.turn_at_edges = true;
+        PhysicsEngine.move_body(&tree, &mut body);
+        assert!(body.x > 50.0);
+        assert_eq!(body.foothold_id, 2);
+    }
+
+    #[test]
+    fn jumping_body_can_cross_a_continuous_takeoff_platform() {
+        let tree = FootholdTree::new(vec![
+            floor(1, 0, 0, 0, 100, 50, 100),
+            floor(2, 0, 0, 50, 100, 100, 100),
+            floor(3, 0, 0, -100, 200, 200, 200),
+        ])
+        .unwrap();
+        let mut body = PhysicsBody::new(48.0, 100.0);
+        body.on_ground = true;
+        body.foothold_id = 1;
+        body.horizontal_speed = 4.0;
+        body.flags.turn_at_edges = true;
+        body.apply_force(0.0, -5.0);
+        PhysicsEngine.move_body_with_airborne_edge_origin(&tree, &mut body, Some(1));
+        assert!(body.x > 50.0);
+        assert!(!body.on_ground);
     }
 
     #[test]

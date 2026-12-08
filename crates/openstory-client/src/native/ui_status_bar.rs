@@ -483,6 +483,47 @@ fn composite_bgra_pixels(
     }
 }
 
+// Draw the v83 bottom-panel HP track, fill, and graduation at a compact width.
+fn draw_compact_status_hp_gauge(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    archive: &NxArchive,
+    left: usize,
+    top: usize,
+    fraction: f32,
+) -> Result<(), String> {
+    const GAUGE_WIDTH: usize = 63;
+    const GAUGE_HEIGHT: usize = 16;
+    let mut sprites = Vec::new();
+    for (path, crop) in [
+        ("StatusBar.img/gauge/gray", None),
+        ("StatusBar.img/gauge/bar", Some((2, 15, 105, 16))),
+        ("StatusBar.img/gauge/graduation", Some((2, 15, 105, 16))),
+    ] {
+        append_status_bar_bitmap(&mut sprites, archive, path, 0.0, 0.0, 1.0, 1.0, crop)?;
+    }
+    let filled = (fraction.clamp(0.0, 1.0) * GAUGE_WIDTH as f32) as usize;
+    for (index, sprite) in sprites.iter().enumerate() {
+        let mut scaled = vec![0; GAUGE_WIDTH * GAUGE_HEIGHT * 4];
+        let source_width = sprite.texture_width as usize;
+        let source_height = sprite.texture_height as usize;
+        for y in 0..GAUGE_HEIGHT {
+            for x in 0..GAUGE_WIDTH {
+                if index == 1 && x >= filled {
+                    continue;
+                }
+                let source = ((y * source_height / GAUGE_HEIGHT) * source_width
+                    + x * source_width / GAUGE_WIDTH) * 4;
+                let target = (y * GAUGE_WIDTH + x) * 4;
+                scaled[target..target + 4].copy_from_slice(&sprite.pixels[source..source + 4]);
+            }
+        }
+        composite_bgra_pixels(pixels, width, height, &scaled, GAUGE_WIDTH, GAUGE_HEIGHT, left as i32, top as i32);
+    }
+    Ok(())
+}
+
 struct StatusBarNumberGlyph {
     width: u32,
     height: u32,

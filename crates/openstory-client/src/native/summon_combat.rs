@@ -202,8 +202,18 @@ impl MapSceneRuntime {
                 if summon.owner_id != owner_id || summon.movement_type == 0 {
                     continue;
                 }
-                let target_x = self.player.x + if self.facing_right { -40.0 } else { 40.0 };
-                let target_y = self.player.y - if summon.movement_type == 3 { 55.0 } else { 0.0 };
+                let target = (summon.skill_id == 5_211_002).then(|| {
+                    self.mobs.values().filter(|mob| mob.can_target())
+                        .filter_map(|mob| {
+                            let dx = mob.x - summon.x;
+                            let dy = mob.y - summon.y;
+                            let distance = dx * dx + dy * dy;
+                            (distance <= 400.0 * 400.0).then_some((distance, mob.x, mob.y - 40.0))
+                        })
+                        .min_by(|left, right| left.0.total_cmp(&right.0))
+                }).flatten();
+                let target_x = target.map_or(self.player.x + if self.facing_right { -40.0 } else { 40.0 }, |target| target.1);
+                let target_y = target.map_or(self.player.y - if summon.movement_type == 3 { 55.0 } else { 0.0 }, |target| target.2);
                 let dx = target_x - summon.x;
                 let dy = target_y - summon.y;
                 if !summon.attack_playing {
@@ -223,7 +233,7 @@ impl MapSceneRuntime {
                     // Hovering summons should turn with their owner, even when
                     // they are already within the follow dead zone. Even
                     // stance bytes are flipped by the summon renderer.
-                    summon.stance = if self.facing_right { 0 } else { 1 };
+                    summon.stance = if target.is_some() { u8::from(dx < 0.0) } else if self.facing_right { 0 } else { 1 };
                     summon.body.x = summon.x;
                     summon.body.y = summon.y;
                     summon.body.horizontal_speed = 0.0;

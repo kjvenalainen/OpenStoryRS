@@ -1614,6 +1614,7 @@ impl ClientApp {
         {
             return;
         }
+        let processing_started = Instant::now();
         loop {
             let event = self.session.as_ref().and_then(|session| session.try_recv());
             let Some(event) = event else {
@@ -1730,11 +1731,13 @@ impl ClientApp {
             if self.map_load_receiver.is_some()
                 || self.pending_map_scene_upload.is_some()
                 || self.map_loading_started_at.is_some()
+                || processing_started.elapsed() >= Duration::from_millis(4)
             {
                 break;
             }
         }
         self.flush_inventory_ui_refresh();
+        self.flush_ability_stats_ui_refresh();
     }
 }
 

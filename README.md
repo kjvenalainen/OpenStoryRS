@@ -375,7 +375,8 @@ attack bonus it provides, use the v83 ranged packet and range, and animate the p
 Remote ranged attacks also animate their server-reported projectile; the server owns ammo
 consumption. Fighter, Page, Spearman, Hunter, and Crossbowman Final Attack
 can follow a damaging non-area skill when the matching weapon is equipped, using the learned NX chance
-and damage. Ranger and Sniper Mortal Blow can follow a regular attack or single-target
+and damage. Ranger and Sniper Mortal Blow can turn a point-blank regular attack into a
+ranged shot, using its learned success chance and damage. Its instant-kill effect can follow a regular attack or single-target
 skill against a non-boss monster within 140 pixels in front of the character.
 The client checks Mortal Blow's learned kill chance before Final Attack and schedules at most
 one follow-up. To account for whole-percent HP reports, Mortal Blow requires reported HP
@@ -453,8 +454,18 @@ with learned warrior HP recovery, mage MP recovery, and Crusader, White Knight, 
 Warrior MP recovery bonuses. Warrior Endure also permits HP recovery on ropes and ladders. Recovery remains server-authoritative.
 Learned levels update from server packets, skill points can be spent, active skills can be
 used, and attack skills use their NX damage type, scaling, hit count, and target count in the
-attack request path. Using a keybound timed buff toggles automatic recasting, including
-Magic Guard, Soul Arrow, and other class buffs. Weapon charges are cast individually and
+attack request path. Pirate knuckle attacks use the authored attack animations; Double Shot
+requires a gun and bullets. Hold Grenade's assigned key and release it to throw; longer
+holds reach farther, with the throw distance currently approximated over one second.
+Knuckler Booster requires a knuckler, and Gun Booster requires a gun.
+Backspin Blow, Corkscrew Blow, and Recoil Shot move the character during their
+attacks; their travel distances are approximations and respect grounded walls and
+edges. Wings limits falling speed using its NX level data. Oak Barrel shows the
+disguise after the server grants or broadcasts its morph buff.
+Using a keybound timed buff toggles automatic recasting, including
+Magic Guard, Soul Arrow, and other class buffs. Pirate and Thunder Breaker Dash activate
+by tapping the same horizontal direction twice, and their bonuses appear in movement stats.
+Weapon charges are cast individually and
 must be reapplied after Charged Blow consumes them. Using an automatic buff again disables
 recasting while the current buff lasts until it expires or is canceled; holding the key does
 not repeatedly toggle it. Cleric Heal sends its healing cast and a separate magic attack
@@ -524,7 +535,12 @@ the coordinated server changes in `docs/damage-formula-server-compatibility.md`.
 damage reductions are applied by the client before reporting damage; Magic Guard's HP/MP
 split remains server-owned.
 Energy Charge tracks the server's gauge for Marauder and Thunder Breaker, applies full-charge
-stat bonuses, and reports body-contact attacks with a separate per-monster cooldown. Body
+stat and knockback-resistance bonuses, and reports body-contact attacks with a separate per-monster cooldown.
+Transformation displays its local NX morph, and Shockwave requires an active transformation.
+Burst Fire upgrades Double Shot for Outlaws with a gun. Homing Beacon marks and prioritizes
+the server-reported target when it is within attack range. Gaviota seeks nearby monsters.
+Flamethrower and Ice Splitter require their matching elemental capsule to precede other
+eligible bullets in the USE inventory, matching the server's projectile selection. Body
 Pressure also reports contact attacks. Energy skills are gated until the gauge is full. The Thief Taunt skills
 send the targeted status attack expected by the server. Monster Magnet includes a
 bounded target list in its skill request and pulls successful targets once the server

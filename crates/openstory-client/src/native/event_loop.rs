@@ -982,6 +982,43 @@ impl ApplicationHandler for ClientApp {
                     }
                     return;
                 }
+                if self.show_party_panel
+                    && self.dialog_window_hit_test(DialogWindow::Party, screen_cursor)
+                {
+                    let x = cursor.x - PARTY_PANEL_X;
+                    let y = cursor.y - PARTY_PANEL_Y;
+                    if ui_foundation::BUDDY_CLOSE_BUTTON.contains(x, y) {
+                        self.show_party_panel = false;
+                    } else if let Some(index) =
+                        (0..4).find(|&index| ui_foundation::buddy_tab(index).contains(x, y))
+                    {
+                        match index {
+                            0 => {
+                                self.show_party_panel = false;
+                                self.show_buddy_panel = true;
+                                self.refresh_buddy_texture();
+                                self.raise_dialog_window(DialogWindow::Buddy);
+                            }
+                            2 => {
+                                self.show_party_panel = false;
+                                self.show_guild_panel = true;
+                                self.refresh_guild_texture();
+                                self.raise_dialog_window(DialogWindow::Guild);
+                            }
+                            3 => {
+                                self.show_party_panel = false;
+                                self.show_alliance_panel = true;
+                                self.refresh_alliance_texture();
+                                self.raise_dialog_window(DialogWindow::Alliance);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                    return;
+                }
                 if self.show_buddy_panel
                     && self.dialog_window_hit_test(DialogWindow::Buddy, screen_cursor)
                 {

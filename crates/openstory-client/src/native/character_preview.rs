@@ -154,6 +154,10 @@ fn append_character_animations(
         ("sit", AvatarMotion::Sit),
     ];
     for &(stance_id, stance_name) in character_weapon_attack_stances(archive, look)? {
+        // The gun's shot is an authored action sequence, not body artwork.
+        if stance_name == "shot" {
+            continue;
+        }
         stance_motions.push((stance_name, AvatarMotion::Attack(stance_id)));
     }
     for (stance, motion) in stance_motions {
@@ -196,8 +200,10 @@ fn append_character_animations(
     {
         let pirate = character_weapon_id(look).is_some_and(|id| matches!(id / 10_000, 148 | 149));
         let actions = if pirate { PIRATE_ACTIONS } else { MAGIC_ACTIONS };
-        for &action in actions.iter().chain(EXPLORER_ACTIONS.iter()) {
-            let Some(visual_stance) = explorer_action_visual_stance(action).or_else(|| {
+        for &action in actions.iter().chain(EXPLORER_ACTIONS.iter()).chain(
+            if pirate { &["shot"][..] } else { &[] },
+        ) {
+            let Some(visual_stance) = (action == "shot").then_some(10).or_else(|| explorer_action_visual_stance(action)).or_else(|| {
                 if pirate {
                     pirate_action_visual_stance(action)
                 } else {
@@ -430,11 +436,19 @@ fn weapon_projectile_prefix(weapon_type: i32) -> Option<i32> {
     }
 }
 
+fn weapon_projectile_matches(weapon_type: i32, item_id: i32) -> bool {
+    if weapon_type == 149 {
+        item_id / 10_000 == 233
+    } else {
+        weapon_projectile_prefix(weapon_type).is_some_and(|prefix| item_id / 1_000 == prefix)
+    }
+}
+
 fn weapon_projectile_count(
     inventory: Option<&openstory_protocol::InventorySnapshot>,
     weapon_type: i32,
 ) -> u16 {
-    let Some(prefix) = weapon_projectile_prefix(weapon_type) else {
+    let Some(_) = weapon_projectile_prefix(weapon_type) else {
         return 0;
     };
     inventory.map_or(0, |inventory| {
@@ -444,7 +458,7 @@ fn weapon_projectile_count(
             .filter(|item| {
                 item.inventory_type == openstory_protocol::InventoryType::Use
                     && item.count > 0
-                    && item.item_id / 1_000 == prefix
+                    && weapon_projectile_matches(weapon_type, item.item_id)
             })
             .fold(0_u16, |total, item| total.saturating_add(item.count))
     })

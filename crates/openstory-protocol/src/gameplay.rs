@@ -811,6 +811,7 @@ pub struct RemoteCharacterSpawn {
     pub stance: u8,
     /// Mount item ID sent in the v83 foreign-character spawn body, or zero when unmounted.
     pub riding_mount: i32,
+    pub morph_id: Option<i16>,
     pub combo: Option<u8>,
     pub pets: Vec<MapPetSpawn>,
     pub mini_room: Option<CharacterMiniRoom>,
@@ -1465,6 +1466,7 @@ pub struct CharacterBuffEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CharacterBuffUpdate {
     pub entries: Vec<CharacterBuffEntry>,
+    pub homing_target: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1488,6 +1490,7 @@ pub struct ForeignCharacterBuffUpdate {
     /// Present for Monster Riding's custom foreign-buff payload.
     pub mount_item_id: Option<i32>,
     pub combo: Option<i16>,
+    pub morph_id: Option<i16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1524,6 +1527,7 @@ pub fn parse_foreign_character_buff(
             hidden: None,
             mount_item_id: Some(mount_item_id),
             combo: None,
+            morph_id: None,
         });
     }
     for bit in 0..64 {
@@ -1532,11 +1536,15 @@ pub fn parse_foreign_character_buff(
         }
     }
     let mut combo = None;
+    let mut morph_id = None;
     for bit in 0..64 {
         if second_mask & (1_u64 << bit) != 0 {
             let value = packet.read_i16()?;
             if bit == 53 {
                 combo = Some(value);
+            }
+            if bit == 1 {
+                morph_id = Some(value);
             }
         }
     }
@@ -1546,6 +1554,7 @@ pub fn parse_foreign_character_buff(
         hidden: (second_mask & DARK_SIGHT != 0).then_some(true),
         mount_item_id: None,
         combo,
+        morph_id,
     })
 }
 
@@ -1641,6 +1650,35 @@ pub fn parse_character_buff_update(bytes: &[u8]) -> Result<CharacterBuffUpdate, 
     let mut entries =
         Vec::with_capacity(first_mask.count_ones() as usize + second_mask.count_ones() as usize);
 
+    // Pirate Dash uses a distinct wire layout: a two-byte prefix followed by
+    // 32-bit values and a duration in seconds for each first-mask flag.
+    const DASH_FLAGS: u64 = 0x0018_0000_0000_0000;
+    if first_mask != 0 && first_mask & !DASH_FLAGS == 0 && second_mask == 0 {
+        packet.skip(2)?;
+        let mut mask = first_mask;
+        while mask != 0 {
+            let flag = 1_u64 << mask.trailing_zeros();
+            let value = packet.read_i32()?;
+            let skill_id = packet.read_i32()?;
+            packet.skip(5)?;
+            let duration_ms = i32::from(packet.read_u16()?).saturating_mul(1000);
+            entries.push(CharacterBuffEntry {
+                key: BuffStatKey {
+                    group: BuffMaskGroup::First,
+                    flag,
+                },
+                value: value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                skill_id,
+                duration_ms,
+            });
+            mask &= !flag;
+        }
+        return Ok(CharacterBuffUpdate {
+            entries,
+            homing_target: None,
+        });
+    }
+
     // Battleship is represented by three overlapping server bits, but carries
     // one record. The legacy client treats this exact mask as a special case.
     if second_mask == BUFFSTAT_BATTLESHIP {
@@ -1659,7 +1697,16 @@ pub fn parse_character_buff_update(bytes: &[u8]) -> Result<CharacterBuffUpdate, 
         )?;
     }
 
-    Ok(CharacterBuffUpdate { entries })
+    let homing_target = if first_mask & 0x0080_0000_0000_0000 != 0 {
+        packet.skip(5)?;
+        Some(packet.read_i32()?)
+    } else {
+        None
+    };
+    Ok(CharacterBuffUpdate {
+        entries,
+        homing_target,
+    })
 }
 
 pub fn parse_character_buff_cancel(bytes: &[u8]) -> Result<CharacterBuffCancel, PacketError> {
@@ -3636,8 +3683,9 @@ pub fn parse_remote_character_spawn(bytes: &[u8]) -> Result<RemoteCharacterSpawn
 
     let morphed = packet.read_i32()? == 2;
     let buff_mask = packet.read_u32()?;
+    let mut morph_id = None;
     let combo = if morphed {
-        packet.skip(2)?;
+        morph_id = Some(packet.read_i16()?);
         None
     } else if buff_mask & 0x0020_0000 != 0 {
         Some(packet.read_u8()?)
@@ -3677,6 +3725,7 @@ pub fn parse_remote_character_spawn(bytes: &[u8]) -> Result<RemoteCharacterSpawn
     };
 
     Ok(RemoteCharacterSpawn {
+        morph_id,
         id,
         name,
         guild_name,
@@ -5240,7 +5289,11 @@ mod mob_combat_packet_tests {
             let bytes = packet.into_bytes();
             let update = parse_mob_status(&bytes).unwrap();
             assert_eq!(
-                update.entries.iter().map(|entry| (entry.flag, entry.value, entry.skill_id)).collect::<Vec<_>>(),
+                update
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.flag, entry.value, entry.skill_id))
+                    .collect::<Vec<_>>(),
                 vec![(0x100, 1, skill_id), (0x200, 7, skill_id)]
             );
             for end in 0..bytes.len() {
@@ -5476,5 +5529,303 @@ mod combo_foreign_tests {
         for length in 0..bytes.len() {
             assert!(parse_foreign_character_buff(&bytes[..length]).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod dash_packet_tests {
+    use super::*;
+
+    #[test]
+    fn parses_pirate_dash_and_rejects_truncation() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&OPCODE_GIVE_BUFF.to_le_bytes());
+        bytes.extend_from_slice(&0x0018_0000_0000_0000_u64.to_le_bytes());
+        bytes.extend_from_slice(&0_u64.to_le_bytes());
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        for value in [40_i32, 20] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+            bytes.extend_from_slice(&5_001_005_i32.to_le_bytes());
+            bytes.extend_from_slice(&[0; 5]);
+            bytes.extend_from_slice(&30_u16.to_le_bytes());
+        }
+        let update = parse_character_buff_update(&bytes).unwrap();
+        assert_eq!(update.entries.len(), 2);
+        assert_eq!(update.entries[0].key.flag, 0x0008_0000_0000_0000);
+        assert_eq!(update.entries[0].value, 40);
+        assert_eq!(update.entries[1].key.flag, 0x0010_0000_0000_0000);
+        assert_eq!(update.entries[1].value, 20);
+        assert_eq!(update.entries[1].skill_id, 5_001_005);
+        assert_eq!(update.entries[1].duration_ms, 30_000);
+        for length in 0..bytes.len() {
+            assert!(parse_character_buff_update(&bytes[..length]).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod first_job_pirate_packet_tests {
+    use super::*;
+
+    #[test]
+    fn first_job_attacks_encode_expected_v83_target_and_hit_fields() {
+        for (skill_id, attack_type, hits) in [
+            (5_001_001, AttackType::Close, 1),
+            (5_001_002, AttackType::Close, 1),
+            (5_001_003, AttackType::Ranged, 2),
+        ] {
+            let attack = PlayerAttackPacket {
+                attack_type,
+                hit_count: hits,
+                skill_id,
+                charge: 0,
+                display: 7,
+                to_left: true,
+                stance: 8,
+                speed: 6,
+                targets: vec![AttackDamageTarget {
+                    object_id: 1234,
+                    damage_lines: (0..hits).map(|n| 100 + i32::from(n)).collect(),
+                }],
+            };
+            let bytes = build_player_attack_packet(&attack).unwrap();
+            let mut packet = PacketReader::new(&bytes);
+            assert_eq!(
+                packet.read_u16().unwrap(),
+                if attack_type == AttackType::Ranged {
+                    OPCODE_RANGED_ATTACK
+                } else {
+                    OPCODE_CLOSE_ATTACK
+                }
+            );
+            assert_eq!(packet.read_u8().unwrap(), 0);
+            assert_eq!(packet.read_u8().unwrap(), 0x10 | hits);
+            assert_eq!(packet.read_i32().unwrap(), skill_id);
+            packet.skip(8).unwrap();
+            assert_eq!(packet.read_u8().unwrap(), 7);
+            assert_eq!(packet.read_u8().unwrap(), 1);
+            assert_eq!(packet.read_u8().unwrap(), 8);
+            assert_eq!(packet.read_u8().unwrap(), 0);
+            assert_eq!(packet.read_u8().unwrap(), 6);
+            packet
+                .skip(if attack_type == AttackType::Ranged {
+                    9
+                } else {
+                    4
+                })
+                .unwrap();
+            assert_eq!(packet.read_i32().unwrap(), 1234);
+            packet.skip(14).unwrap();
+            for hit in 0..hits {
+                assert_eq!(packet.read_i32().unwrap(), 100 + i32::from(hit));
+            }
+            assert_eq!(packet.read_i32().unwrap(), 0);
+            assert!(packet.read_u8().is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod second_job_pirate_packet_tests {
+    use super::*;
+
+    #[test]
+    fn second_job_pirate_attacks_keep_target_data_aligned() {
+        for (id, attack_type, hits, charged) in [
+            (5_101_002, AttackType::Close, 1, false),
+            (5_101_003, AttackType::Close, 2, false),
+            (5_101_004, AttackType::Close, 1, true),
+            (5_201_001, AttackType::Ranged, 1, false),
+            (5_201_002, AttackType::Ranged, 1, true),
+            (5_201_004, AttackType::Ranged, 1, false),
+            (5_201_006, AttackType::Ranged, 1, false),
+        ] {
+            let bytes = build_player_attack_packet(&PlayerAttackPacket {
+                attack_type,
+                hit_count: hits,
+                skill_id: id,
+                charge: 725,
+                display: 0,
+                to_left: false,
+                stance: 1,
+                speed: 6,
+                targets: vec![AttackDamageTarget {
+                    object_id: 42,
+                    damage_lines: vec![123; usize::from(hits)],
+                }],
+            })
+            .unwrap();
+            let mut packet = PacketReader::new(&bytes);
+            assert_eq!(
+                packet.read_u16().unwrap(),
+                if attack_type == AttackType::Close {
+                    OPCODE_CLOSE_ATTACK
+                } else {
+                    OPCODE_RANGED_ATTACK
+                }
+            );
+            packet.skip(1).unwrap();
+            assert_eq!(packet.read_u8().unwrap(), 0x10 | hits);
+            assert_eq!(packet.read_i32().unwrap(), id);
+            if charged {
+                assert_eq!(packet.read_i32().unwrap(), 725);
+            }
+            packet
+                .skip(
+                    13 + if attack_type == AttackType::Close {
+                        4
+                    } else {
+                        9
+                    },
+                )
+                .unwrap();
+            assert_eq!(packet.read_i32().unwrap(), 42, "skill {id}");
+            packet.skip(14).unwrap();
+            for _ in 0..hits {
+                assert_eq!(packet.read_i32().unwrap(), 123);
+            }
+            assert_eq!(packet.read_i32().unwrap(), 0);
+            assert!(packet.read_u8().is_err());
+        }
+    }
+
+    #[test]
+    fn second_job_pirate_nonattack_skills_use_standard_cast_layout() {
+        for id in [5_101_005, 5_101_006, 5_101_007, 5_201_003, 5_201_005] {
+            let bytes = crate::use_skill_packet(id, 10, 1234);
+            let mut packet = PacketReader::new(&bytes);
+            assert_eq!(packet.read_u16().unwrap(), crate::skills::OPCODE_USE_SKILL);
+            assert_eq!(packet.read_i32().unwrap(), 1234);
+            assert_eq!(packet.read_i32().unwrap(), id);
+            assert_eq!(packet.read_u8().unwrap(), 10);
+            assert!(packet.read_u8().is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod third_job_pirate_packet_tests {
+    use super::*;
+
+    #[test]
+    fn third_job_pirate_attack_packets_match_server_field_order() {
+        for (id, attack_type) in [
+            (5_111_002, AttackType::Close),
+            (5_111_004, AttackType::Close),
+            (5_111_006, AttackType::Close),
+            (5_211_004, AttackType::Ranged),
+            (5_211_005, AttackType::Ranged),
+            (5_211_006, AttackType::Ranged),
+            (5_210_000, AttackType::Ranged),
+        ] {
+            let hit_count = if id == 5_210_000 { 3 } else { 1 };
+            let bytes = build_player_attack_packet(&PlayerAttackPacket {
+                attack_type,
+                hit_count,
+                skill_id: id,
+                charge: 0,
+                display: 0,
+                to_left: false,
+                stance: 1,
+                speed: 6,
+                targets: vec![AttackDamageTarget {
+                    object_id: 42,
+                    damage_lines: vec![123; usize::from(hit_count)],
+                }],
+            })
+            .unwrap();
+            let mut packet = PacketReader::new(&bytes);
+            assert_eq!(
+                packet.read_u16().unwrap(),
+                if attack_type == AttackType::Close {
+                    OPCODE_CLOSE_ATTACK
+                } else {
+                    OPCODE_RANGED_ATTACK
+                }
+            );
+            packet.skip(1).unwrap();
+            assert_eq!(packet.read_u8().unwrap(), 0x10 | hit_count);
+            assert_eq!(packet.read_i32().unwrap(), id);
+            packet
+                .skip(
+                    13 + if attack_type == AttackType::Close {
+                        4
+                    } else {
+                        9
+                    },
+                )
+                .unwrap();
+            assert_eq!(packet.read_i32().unwrap(), 42, "skill {id}");
+            packet.skip(14).unwrap();
+            for _ in 0..hit_count {
+                assert_eq!(packet.read_i32().unwrap(), 123);
+            }
+            assert_eq!(packet.read_i32().unwrap(), 0);
+            assert!(packet.read_u8().is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod homing_beacon_packet_tests {
+    use super::*;
+
+    #[test]
+    fn homing_buff_preserves_full_object_id_and_rejects_short_packets() {
+        let mut packet = PacketWriter::new(OPCODE_GIVE_BUFF);
+        packet.write_i64(0x0080_0000_0000_0000);
+        packet.write_i64(0);
+        packet.write_i16(0x5678);
+        packet.write_i32(1);
+        packet.write_i32(5_211_006);
+        packet.write_i32(0);
+        packet.write_u8(0);
+        packet.write_i32(0x1234_5678);
+        packet.write_u8(0);
+        packet.write_u8(0);
+        packet.write_u8(0);
+        let bytes = packet.into_bytes();
+        assert_eq!(
+            parse_character_buff_update(&bytes).unwrap().homing_target,
+            Some(0x1234_5678)
+        );
+        for end in 0..bytes.len() - 3 {
+            assert!(
+                parse_character_buff_update(&bytes[..end]).is_err(),
+                "truncated at {end}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod foreign_morph_packet_tests {
+    use super::*;
+
+    #[test]
+    fn foreign_transformation_buff_preserves_morph_and_cancel_mask() {
+        let mut packet = PacketWriter::new(OPCODE_GIVE_FOREIGN_BUFF);
+        packet.write_i32(42);
+        packet.write_i64(0);
+        packet.write_i64(2);
+        packet.write_i16(1100);
+        let bytes = packet.into_bytes();
+        let update = parse_foreign_character_buff(&bytes).unwrap();
+        assert_eq!(update.character_id, 42);
+        assert_eq!(update.morph_id, Some(1100));
+        for end in 0..bytes.len() {
+            assert!(parse_foreign_character_buff(&bytes[..end]).is_err());
+        }
+        let mut packet = PacketWriter::new(OPCODE_CANCEL_FOREIGN_BUFF);
+        packet.write_i32(42);
+        packet.write_i64(0);
+        packet.write_i64(2);
+        assert_eq!(
+            parse_foreign_character_buff_cancel(&packet.into_bytes())
+                .unwrap()
+                .second_mask
+                & 2,
+            2
+        );
     }
 }

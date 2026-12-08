@@ -693,6 +693,81 @@ fn magic_cast_action_blocks_until_its_timed_animation_finishes() {
 }
 
 #[test]
+fn missing_attack_frames_do_not_lock_movement() {
+    let mut scene = scene_with_mob();
+    scene.avatar_frames.clear();
+    scene.start_attack(10, &mut []);
+    assert_eq!(scene.attack_stance, None);
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/gun-shot.png"]
+fn gun_shot_loads_and_finishes_its_authored_animation() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_492_000;
+    look.equips.push((-11, look.weapon_id));
+    let mut sprites = Vec::new();
+    let frames = append_character_animations(
+        &mut sprites,
+        &characters,
+        &look,
+        64.0,
+        100.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let shots: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame.motion == AvatarMotion::Attack(10))
+        .collect();
+    assert!(!shots.is_empty(), "gun shot must have drawable frames");
+    let mut canvas = vec![32_u8; 768 * 160 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (column, frame) in shots.iter().take(6).enumerate() {
+        for sprite in &sprites[frame.sprites.clone()] {
+            let mut rect = sprite.rect;
+            rect.x += column as f32 * 120.0;
+            let copy = DecodedSprite {
+                texture_key: sprite.texture_key.clone(),
+                rect,
+                depth_order: sprite.depth_order,
+                texture_width: sprite.texture_width,
+                texture_height: sprite.texture_height,
+                pixels: sprite.pixels.clone(),
+            };
+            composite_sprite(&mut canvas, 768, 160, &copy);
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/gun-shot.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 768, 160, &canvas).unwrap();
+    let mut scene = scene_with_mob();
+    scene.avatar_frames = shots
+        .iter()
+        .map(|frame| AvatarFrameRuntime {
+            motion: frame.motion,
+            delay: Duration::from_millis(u64::from(frame.delay_ms)),
+            face_offset: (0.0, 0.0),
+            sprites: Vec::new(),
+        })
+        .collect();
+    scene.start_attack(10, &mut []);
+    scene.advance_avatar_animation(
+        Duration::from_secs(10),
+        AvatarMotion::Attack(10),
+        AvatarMotion::Stand,
+        &mut [],
+    );
+    assert_eq!(scene.attack_stance, None);
+}
+
+#[test]
 fn warrior_finishers_require_combo_orbs_and_scale_with_the_server_values() {
     let now = Instant::now();
     let key = character_buff_key(
@@ -3251,19 +3326,84 @@ fn ranged_buffs_do_not_require_ammunition_but_attacks_do() {
     character.stats.mp = 100;
     character.look.weapon_id = 1_452_000;
     character.look.equips.push((-11, 1_452_000));
+    let now = Instant::now();
+    let buffs = CharacterBuffs::default();
     let mut skill = preview_skill_entry();
     skill.id = 3_101_004;
     skill.attack = false;
     skill.stat_buff = true;
     skill.bullet_cost = 1;
-    assert_eq!(skill_use_block_reason(&skill, &character, None), None);
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, None, &buffs, now),
+        None
+    );
     skill.id = 3_001_004;
     skill.attack = true;
     skill.stat_buff = false;
     assert_eq!(
-        skill_use_block_reason(&skill, &character, None),
+        skill_use_block_reason(&skill, &character, None, &buffs, now),
         Some("You do not have enough ammunition to use that skill.")
     );
+}
+
+#[test]
+fn soul_arrow_supplies_matching_weapon_ammunition_until_expiration() {
+    let now = Instant::now();
+    let key = character_buff_key(
+        openstory_protocol::BuffMaskGroup::Second,
+        0x0001_0000_0000_0000,
+    );
+    for (job, weapon_id, buff_id) in [(310, 1_452_000, 3_101_004), (320, 1_462_000, 3_201_004)] {
+        let mut character = openstory_protocol::CharacterInfo::default();
+        character.stats.job = job;
+        character.stats.hp = 100;
+        character.stats.mp = 100;
+        character.look.weapon_id = weapon_id;
+        character.look.equips.push((-11, weapon_id));
+        let mut skill = preview_skill_entry();
+        skill.id = 3_001_004;
+        skill.attack = true;
+        skill.bullet_cost = 1;
+        let mut buffs = CharacterBuffs::default();
+        buffs.apply(key, 1, buff_id, 1_000, now);
+        let weapon_type = weapon_id / 10_000;
+        assert_eq!(
+            weapon_attack_type(false, weapon_type, &buffs, now),
+            openstory_protocol::AttackType::Ranged
+        );
+        assert_eq!(
+            weapon_attack_type(false, weapon_type, &buffs, now + Duration::from_secs(1)),
+            openstory_protocol::AttackType::Close
+        );
+        assert_eq!(
+            weapon_attack_type(
+                false,
+                if weapon_type == 145 { 146 } else { 145 },
+                &buffs,
+                now
+            ),
+            openstory_protocol::AttackType::Close
+        );
+        assert_eq!(
+            skill_use_block_reason(&skill, &character, None, &buffs, now),
+            None
+        );
+        assert_eq!(
+            skill_use_block_reason(
+                &skill,
+                &character,
+                None,
+                &buffs,
+                now + Duration::from_secs(1)
+            ),
+            Some("You do not have enough ammunition to use that skill.")
+        );
+        buffs.cancel_masks(0, key.flag);
+        assert_eq!(
+            skill_use_block_reason(&skill, &character, None, &buffs, now),
+            Some("You do not have enough ammunition to use that skill.")
+        );
+    }
 }
 
 #[test]
@@ -4692,7 +4832,7 @@ fn energy_charge_updates_replace_old_gauge_and_reset() {
     update_energy_charge(&mut buffs, 102, 511, now);
     assert!(!energy_charge_active(&buffs, now));
     update_energy_charge(&mut buffs, 10_000, 511, now);
-    assert!(!energy_charge_active(&buffs, now));
+    assert!(energy_charge_active(&buffs, now));
     update_energy_charge(&mut buffs, 15_000, 511, now);
     assert!(energy_charge_active(&buffs, now));
     assert_eq!(buffs.len(), 1);
@@ -4736,10 +4876,20 @@ fn full_energy_charge_applies_its_attack_accuracy_and_avoidability() {
     let now = Instant::now();
     update_energy_charge(&mut buffs, 9_999, 511, now);
     assert_eq!(
+        energy_charge_stance(&archive, &skills, 511, &buffs, now),
+        0.0
+    );
+    assert_eq!(
         energy_charge_bonuses(&archive, &skills, 511, &buffs, now),
         (0, 0, 0)
     );
     update_energy_charge(&mut buffs, 15_000, 511, now);
+    let level = learned_skill_level(&archive, &skills, SKILL_ENERGY_CHARGE).unwrap();
+    let stance = integer_property(&level, "prop").unwrap() as f64 / 100.0;
+    assert_eq!(
+        energy_charge_stance(&archive, &skills, 511, &buffs, now),
+        stance
+    );
     assert_eq!(
         energy_charge_bonuses(&archive, &skills, 511, &buffs, now),
         (15, 10, 10)
@@ -5226,4 +5376,720 @@ fn preview_crusader_combo_orbs() {
     });
     std::fs::create_dir_all(output.parent().unwrap()).unwrap();
     write_png(&output, 1024, 768, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn dash_bonuses_change_movement_and_displayed_stats() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let characters = archive("Character.nx");
+    let items = archive("Item.nx");
+    let skills_archive = archive("Skill.nx");
+    let mut character = ui_preview::preview_character();
+    character.look.equips.clear();
+    character.look.weapon_id = 0;
+    let skills = HashMap::new();
+    let forced = ForcedEquipmentStats::default();
+    let mut buffs = CharacterBuffs::default();
+    let now = Instant::now();
+    for (flag, value) in [(0x0008_0000_0000_0000, 30), (0x0010_0000_0000_0000, 15)] {
+        buffs.apply(
+            character_buff_key(openstory_protocol::BuffMaskGroup::First, flag),
+            value,
+            5_001_005,
+            60_000,
+            now,
+        );
+    }
+    let movement = player_movement_forces(
+        &character,
+        None,
+        &characters,
+        &skills_archive,
+        &skills,
+        &buffs,
+        &forced,
+        false,
+    );
+    assert!((movement.2 - 1.3).abs() < 1e-9);
+    assert!((movement.1 - 5.025).abs() < 1e-9);
+    let detail = status_detail_combat_values(
+        &character,
+        None,
+        &characters,
+        &items,
+        &skills_archive,
+        &skills,
+        &buffs,
+        &forced,
+    );
+    assert_eq!((detail.speed, detail.jump), (130, 115));
+    buffs.cancel_skill(5_001_005);
+    let detail = status_detail_combat_values(
+        &character,
+        None,
+        &characters,
+        &items,
+        &skills_archive,
+        &skills,
+        &buffs,
+        &forced,
+    );
+    assert_eq!((detail.speed, detail.jump), (100, 100));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR"]
+fn pirate_attacks_have_packet_stances_and_authored_actions() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (weapon_id, class, attack_type, cases) in [
+        (
+            1_482_000,
+            8,
+            openstory_protocol::AttackType::Close,
+            &[(5_001_001, "straight"), (5_001_002, "somersault")][..],
+        ),
+        (
+            1_492_000,
+            9,
+            openstory_protocol::AttackType::Ranged,
+            &[(5_001_003, "doublefire")][..],
+        ),
+    ] {
+        let mut look = fixture_look();
+        look.equips.retain(|(slot, _)| *slot != -11);
+        look.weapon_id = weapon_id;
+        look.equips.push((-11, weapon_id));
+        let stances = character_weapon_attack_stances(&characters, &look).unwrap();
+        assert!(!stances.is_empty());
+        for &(id, action) in cases {
+            let packet_stance = character_skill_action_stance(&skills, &characters, &look, id, 1)
+                .unwrap()
+                .or_else(|| {
+                    regular_attack_stance(
+                        class,
+                        weapon_id / 10_000,
+                        attack_type == openstory_protocol::AttackType::Ranged,
+                        0,
+                    )
+                })
+                .unwrap();
+            assert!(stances.iter().any(|(stance, _)| *stance == packet_stance));
+            assert_eq!(
+                character_skill_visual_stance(&skills, &look, id, 1),
+                pirate_action_visual_stance(action)
+            );
+            let packet = openstory_protocol::build_player_attack_packet(
+                &openstory_protocol::PlayerAttackPacket {
+                    attack_type,
+                    hit_count: if id == 5_001_003 { 2 } else { 1 },
+                    skill_id: id,
+                    charge: 0,
+                    display: 0,
+                    to_left: false,
+                    stance: packet_stance,
+                    speed: 5,
+                    targets: vec![],
+                },
+            )
+            .unwrap();
+            assert!(!packet.is_empty());
+        }
+    }
+}
+
+#[test]
+fn double_shot_requires_a_gun_and_bullets() {
+    let mut character = openstory_protocol::CharacterInfo::default();
+    character.stats.job = 500;
+    character.stats.hp = 100;
+    character.stats.mp = 100;
+    let mut skill = preview_skill_entry();
+    skill.id = 5_001_003;
+    skill.level = 1;
+    skill.attack = true;
+    skill.required_weapon = Some(149);
+    skill.bullet_cost = 2;
+    let buffs = CharacterBuffs::default();
+    let now = Instant::now();
+    character.look.weapon_id = 1_482_000;
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, None, &buffs, now),
+        Some("You cannot use that skill with your current weapon.")
+    );
+    character.look.weapon_id = 1_492_000;
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, None, &buffs, now),
+        Some("You do not have enough ammunition to use that skill.")
+    );
+    let inventory = openstory_protocol::InventorySnapshot {
+        items: vec![openstory_protocol::InventoryItem {
+            inventory_type: openstory_protocol::InventoryType::Use,
+            item_id: 2_330_000,
+            count: 2,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, Some(&inventory), &buffs, now),
+        None
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; verifies and renders knuckle basic attacks"]
+fn knuckle_basic_attack_uses_real_weapon_stats_frames_and_packet() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let characters = archive("Character.nx");
+    let items = archive("Item.nx");
+    let skills = archive("Skill.nx");
+    let mut character = ui_preview::preview_character();
+    character.stats.job = 500;
+    character.stats.strength = 30;
+    character.stats.dexterity = 20;
+    character.look = fixture_look();
+    character.look.weapon_id = 1_482_000;
+    character.look.equips.retain(|(slot, _)| *slot != -11);
+    character.look.equips.push((-11, 1_482_000));
+    let stats = basic_attack_stats(
+        &character,
+        None,
+        &characters,
+        &items,
+        &skills,
+        &HashMap::new(),
+        &CharacterBuffs::default(),
+        &ForcedEquipmentStats::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(stats.attack_class, 8);
+    assert_eq!(stats.attack_type, openstory_protocol::AttackType::Close);
+    assert!(stats.maximum_damage > 0.0);
+    let mut sprites = Vec::new();
+    let frames = append_character_animations(
+        &mut sprites,
+        &characters,
+        &character.look,
+        128.0,
+        160.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let mut canvas = vec![0_u8; 480 * 240 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[32, 32, 32, 255]);
+    }
+    for index in 0..2 {
+        let stance =
+            regular_attack_stance(stats.attack_class, stats.weapon_type, false, index).unwrap();
+        let frame = frames
+            .iter()
+            .find(|frame| frame.motion == AvatarMotion::Attack(stance))
+            .expect("knuckle attack must have drawable avatar frames");
+        assert!(!frame.sprites.is_empty());
+        let range = normal_weapon_attack_range(&characters, &character.look, stance)
+            .unwrap_or([-400, -5, -50, 50]);
+        assert!(range[0] < range[1] && range[2] < range[3]);
+        let packet = openstory_protocol::build_player_attack_packet(
+            &openstory_protocol::PlayerAttackPacket {
+                attack_type: stats.attack_type,
+                hit_count: 1,
+                skill_id: 0,
+                charge: 0,
+                display: 0,
+                to_left: false,
+                stance,
+                speed: stats.speed,
+                targets: vec![],
+            },
+        )
+        .unwrap();
+        assert!(!packet.is_empty());
+        for sprite in &sprites[frame.sprites.clone()] {
+            let mut rect = sprite.rect;
+            rect.x += index as f32 * 180.0;
+            let copy = DecodedSprite {
+                texture_key: sprite.texture_key.clone(),
+                rect,
+                depth_order: sprite.depth_order,
+                texture_width: sprite.texture_width,
+                texture_height: sprite.texture_height,
+                pixels: sprite.pixels.clone(),
+            };
+            composite_sprite(&mut canvas, 480, 240, &copy);
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/knuckle-basic-attack.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 480, 240, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; renders grenade preparation and projectile"]
+fn grenade_preparation_and_projectile_use_authored_assets() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let dash = characters
+        .root()
+        .resolve("00002000.img/dash/0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(string_property(&dash, "action").as_deref(), Some("walk1"));
+    assert_eq!(integer_property(&dash, "frame"), Some(0));
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_492_000;
+    look.equips.push((-11, look.weapon_id));
+    let mut sprites = Vec::new();
+    let frames = append_character_animations(
+        &mut sprites,
+        &characters,
+        &look,
+        120.0,
+        160.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let pose = frames
+        .iter()
+        .find(|frame| frame.motion == AvatarMotion::Walk)
+        .unwrap();
+    assert!(!pose.sprites.is_empty());
+    let mut canvas = vec![32_u8; 480 * 240 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for sprite in &sprites[pose.sprites.clone()] {
+        composite_sprite(&mut canvas, 480, 240, sprite);
+    }
+    let mut projectile_sprites = Vec::new();
+    let projectile = append_skill_projectile_animation(
+        &mut projectile_sprites,
+        &skills,
+        5_201_002,
+        1,
+        &mut MapArtCache::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(projectile.len() > 1);
+    for sprite in &projectile_sprites[projectile[0].sprites.clone()] {
+        let mut rect = sprite.rect;
+        rect.x += 300.0;
+        rect.y += 120.0;
+        let copy = DecodedSprite {
+            texture_key: sprite.texture_key.clone(),
+            rect,
+            depth_order: sprite.depth_order,
+            texture_width: sprite.texture_width,
+            texture_height: sprite.texture_height,
+            pixels: sprite.pixels.clone(),
+        };
+        composite_sprite(&mut canvas, 480, 240, &copy);
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/grenade-preparation.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 480, 240, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks first-job Pirate hit timing against NX"]
+fn first_job_pirate_attack_hit_timing_follows_authored_actions() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (id, weapon, action, hits) in [
+        (5_001_001, 1_482_000, "straight", 1),
+        (5_001_002, 1_482_000, "somersault", 1),
+        (5_001_003, 1_492_000, "doublefire", 2),
+    ] {
+        let mut look = fixture_look();
+        look.equips.retain(|(slot, _)| *slot != -11);
+        look.weapon_id = weapon;
+        look.equips.push((-11, weapon));
+        let authored = body_action_hit_delays_ms(&characters, action).unwrap();
+        assert!(!authored.is_empty(), "{action} has no authored hit frame");
+        let delays = attack_hit_delays(&characters, &skills, &look, id, 1, 0, 6, Some(1.0), hits);
+        assert_eq!(delays[0], Duration::from_millis(u64::from(authored[0])));
+        if hits == 2 {
+            assert!(delays[1] >= delays[0] + Duration::from_millis(90));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks second-job Pirate action timing"]
+fn second_job_pirate_attacks_use_authored_hit_frames() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (id, weapon, action, hits) in [
+        (5_101_002, 1_482_000, "backspin", 1),
+        (5_101_003, 1_482_000, "doubleupper", 2),
+        (5_101_004, 1_482_000, "screw", 1),
+        (5_201_004, 1_492_000, "fake", 1),
+        (5_201_006, 1_492_000, "backstep", 1),
+    ] {
+        let mut look = fixture_look();
+        look.equips.retain(|(slot, _)| *slot != -11);
+        look.weapon_id = weapon;
+        look.equips.push((-11, weapon));
+        assert_eq!(
+            character_skill_visual_stance(&skills, &look, id, 1),
+            pirate_action_visual_stance(action)
+        );
+        let authored = body_action_hit_delays_ms(&characters, action).unwrap();
+        assert!(!authored.is_empty(), "{action} has no authored hit frame");
+        let delays = attack_hit_delays(&characters, &skills, &look, id, 1, 0, 6, Some(1.0), hits);
+        assert_eq!(delays[0], Duration::from_millis(u64::from(authored[0])));
+        if hits == 2 {
+            assert!(delays[1] >= delays[0] + Duration::from_millis(90));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks second-job booster weapon restrictions"]
+fn pirate_boosters_reject_the_wrong_weapon() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let buffs = CharacterBuffs::default();
+    for (id, job, required_weapon, valid, invalid) in [
+        (5_101_006, 510, 148, 1_482_000, 1_492_000),
+        (5_201_003, 520, 149, 1_492_000, 1_482_000),
+    ] {
+        let node = archive
+            .root()
+            .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+            .unwrap()
+            .unwrap();
+        let mut skill = preview_skill_entry();
+        skill.id = id;
+        skill.level = 1;
+        skill.required_weapon =
+            super::super::client_cash_skills::skill_weapon_requirement(id, &node);
+        assert_eq!(skill.required_weapon, Some(required_weapon));
+        let mut character = openstory_protocol::CharacterInfo::default();
+        character.stats.job = job;
+        character.stats.hp = 100;
+        character.stats.mp = 100;
+        character.look.weapon_id = invalid;
+        assert_eq!(
+            skill_use_block_reason(&skill, &character, None, &buffs, Instant::now()),
+            Some("You cannot use that skill with your current weapon.")
+        );
+        character.look.weapon_id = valid;
+        assert_eq!(
+            skill_use_block_reason(&skill, &character, None, &buffs, Instant::now()),
+            None
+        );
+    }
+}
+
+#[test]
+fn second_job_pirate_movement_follows_facing_and_charge() {
+    let range = Some([-160, 0, -50, 0]);
+    assert_eq!(pirate_attack_displacement(5_101_002, None, 0), -60.0);
+    assert_eq!(pirate_attack_displacement(5_201_006, None, 0), -80.0);
+    assert_eq!(pirate_attack_displacement(5_101_004, range, 0), 60.0);
+    assert_eq!(pirate_attack_displacement(5_101_004, range, 1_000), 160.0);
+    assert_eq!(pirate_attack_displacement(5_101_004, range, 10_000), 160.0);
+    assert_eq!(pirate_attack_displacement(5_001_001, range, 1_000), 0.0);
+}
+
+#[test]
+fn wings_limits_falling_only_while_active_and_airborne() {
+    let now = Instant::now();
+    let mut body = PhysicsBody::new(0.0, 0.0);
+    body.on_ground = false;
+    body.vertical_speed = 5.0;
+    let mut glide = Some((now + Duration::from_secs(5), wings_fall_speed(100)));
+    prepare_wings_glide(&mut body, &mut glide, now);
+    assert!((body.vertical_speed + 0.14 - 0.8).abs() < 0.00001);
+    body.vertical_speed = -2.0;
+    prepare_wings_glide(&mut body, &mut glide, now);
+    assert_eq!(body.vertical_speed, -2.0);
+    body.vertical_speed = 5.0;
+    prepare_wings_glide(&mut body, &mut glide, now + Duration::from_secs(5));
+    assert_eq!(body.vertical_speed, 5.0);
+    assert!(glide.is_none());
+    glide = Some((now + Duration::from_secs(5), 0.8));
+    body.on_ground = true;
+    prepare_wings_glide(&mut body, &mut glide, now);
+    assert!(glide.is_none());
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/oak-barrel.png"]
+fn oak_barrel_morph_uses_authored_motion_frames() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Morph.nx")).unwrap();
+    let mut canvas = vec![32_u8; 768 * 240 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (index, action) in ["stand", "walk", "prone"].into_iter().enumerate() {
+        let node = archive
+            .root()
+            .resolve(&format!("1002.img/{action}/0"))
+            .unwrap()
+            .unwrap();
+        let mut sprites = Vec::new();
+        append_map_art_sprite(
+            &mut sprites,
+            &node,
+            &format!("oak:{action}"),
+            128.0 + index as f32 * 240.0,
+            180.0,
+            255,
+            false,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        assert!(!sprites.is_empty(), "missing {action} morph");
+        for sprite in &sprites {
+            composite_sprite(&mut canvas, 768, 240, sprite);
+        }
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/oak-barrel.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 768, 240, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks third-job Pirate action timing"]
+fn third_job_pirate_attacks_use_authored_hit_frames() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    for (id, weapon, action) in [
+        (5_111_002, 1_482_000, "eburster"),
+        (5_111_004, 1_482_000, "edrain"),
+        (5_111_006, 1_482_000, "shockwave"),
+        (5_211_004, 1_492_000, "fireburner"),
+        (5_211_005, 1_492_000, "coolingeffect"),
+        (5_211_006, 1_492_000, "homing"),
+        (5_210_000, 1_492_000, "triplefire"),
+    ] {
+        let mut look = fixture_look();
+        look.equips.retain(|(slot, _)| *slot != -11);
+        look.weapon_id = weapon;
+        look.equips.push((-11, weapon));
+        assert_eq!(
+            character_skill_visual_stance(&skills, &look, id, 1),
+            pirate_action_visual_stance(action)
+        );
+        let authored = body_action_hit_delays_ms(&characters, action).unwrap();
+        assert!(!authored.is_empty(), "{action} has no authored hit frame");
+        let hits = if id == 5_210_000 { 3 } else { 1 };
+        let delays = attack_hit_delays(&characters, &skills, &look, id, 1, 0, 6, Some(1.0), hits);
+        assert_eq!(delays[0], Duration::from_millis(u64::from(authored[0])));
+        if hits == 3 {
+            assert!(delays[0] < delays[1] && delays[1] < delays[2]);
+        }
+    }
+}
+
+#[test]
+fn shockwave_requires_a_live_transformation_buff() {
+    let now = Instant::now();
+    let key = character_buff_key(openstory_protocol::BuffMaskGroup::Second, 0x2);
+    let mut buffs = CharacterBuffs::default();
+    assert!(!shockwave_transformation_active(&buffs, now));
+    buffs.apply(key, 1002, 5_101_007, 1_000, now);
+    assert!(!shockwave_transformation_active(&buffs, now));
+    buffs.apply(key, 1000, 5_111_005, 1_000, now);
+    assert!(shockwave_transformation_active(&buffs, now));
+    assert!(!shockwave_transformation_active(
+        &buffs,
+        now + Duration::from_secs(1)
+    ));
+    buffs.apply(key, 1001, 5_121_003, 1_000, now);
+    assert!(shockwave_transformation_active(&buffs, now));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/pirate-transformation.png"]
+fn pirate_transformation_has_authored_stand_and_attack_frames() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Morph.nx")).unwrap();
+    let mut canvas = vec![32_u8; 768 * 320 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (index, (morph, action)) in [(1000, "stand"), (1000, "shockwave"), (1100, "stand")]
+        .into_iter()
+        .enumerate()
+    {
+        let node = archive
+            .root()
+            .resolve(&format!("{morph}.img/{action}/0"))
+            .unwrap()
+            .unwrap();
+        let mut sprites = Vec::new();
+        append_map_art_sprite(
+            &mut sprites,
+            &node,
+            &format!("morph:{morph}/{action}"),
+            120.0 + index as f32 * 240.0,
+            230.0,
+            255,
+            false,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        assert!(!sprites.is_empty());
+        for sprite in &sprites {
+            composite_sprite(&mut canvas, 768, 320, sprite);
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/pirate-transformation.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 768, 320, &canvas).unwrap();
+}
+
+#[test]
+fn elemental_pirate_attacks_require_the_correct_first_eligible_capsule() {
+    let mut character = openstory_protocol::CharacterInfo::default();
+    character.stats.job = 521;
+    character.stats.level = 70;
+    character.stats.hp = 100;
+    character.stats.mp = 100;
+    character.look.weapon_id = 1_492_000;
+    let mut skill = preview_skill_entry();
+    skill.id = 5_211_004;
+    skill.level = 1;
+    skill.attack = true;
+    skill.required_weapon = Some(149);
+    skill.item_requirement = Some((2_331_000, 1));
+    skill.bullet_cost = 1;
+    let bullet = |id, slot| openstory_protocol::InventoryItem {
+        inventory_type: openstory_protocol::InventoryType::Use,
+        item_id: id,
+        slot,
+        count: 5,
+        ..Default::default()
+    };
+    let mut inventory = openstory_protocol::InventorySnapshot {
+        items: vec![bullet(2_331_000, 2)],
+        ..Default::default()
+    };
+    let buffs = CharacterBuffs::default();
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, Some(&inventory), &buffs, Instant::now()),
+        None
+    );
+    inventory.items.push(bullet(2_330_000, 1));
+    assert!(
+        skill_use_block_reason(&skill, &character, Some(&inventory), &buffs, Instant::now())
+            .is_some()
+    );
+    inventory.items[1].slot = 3;
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, Some(&inventory), &buffs, Instant::now()),
+        None
+    );
+    character.stats.level = 69;
+    assert!(
+        skill_use_block_reason(&skill, &character, Some(&inventory), &buffs, Instant::now())
+            .is_some()
+    );
+}
+
+#[test]
+fn burst_fire_replaces_only_a_learned_outlaws_gun_double_shot() {
+    let skills = HashMap::from([(
+        5_210_000,
+        openstory_protocol::SkillEntry {
+            id: 5_210_000,
+            level: 1,
+            ..Default::default()
+        },
+    )]);
+    assert!(burst_fire_replaces_double_shot(
+        5_001_003,
+        521,
+        Some(1_492_000),
+        &skills
+    ));
+    assert!(!burst_fire_replaces_double_shot(
+        5_001_003,
+        520,
+        Some(1_492_000),
+        &skills
+    ));
+    assert!(!burst_fire_replaces_double_shot(
+        5_001_003,
+        521,
+        Some(1_482_000),
+        &skills
+    ));
+    assert!(!burst_fire_replaces_double_shot(
+        5_001_003,
+        521,
+        Some(1_492_000),
+        &HashMap::new()
+    ));
+    assert!(!burst_fire_replaces_double_shot(
+        5_201_001,
+        521,
+        Some(1_492_000),
+        &skills
+    ));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/homing-beacon.png"]
+fn homing_beacon_mark_uses_authored_frames() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let node = archive
+        .root()
+        .resolve("521.img/skill/5211006/mob")
+        .unwrap()
+        .unwrap();
+    let mut sprites = Vec::new();
+    let frames = append_animation_frames_from_node_at(
+        &mut sprites,
+        &node,
+        "homing-preview",
+        512.0,
+        GAMEPLAY_CAMERA_CENTER_Y,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    assert!(!frames.is_empty());
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/homing-beacon.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &compose_scene(&sprites, 1024, 768)).unwrap();
+}
+
+#[test]
+fn homing_beacon_prioritizes_only_targets_in_the_attack_area() {
+    let mut scene = scene_with_mob();
+    let mut marked = scene_with_mob().mobs.remove(&1).unwrap();
+    marked.x = 150.0;
+    marked.body.x = 150.0;
+    scene.mobs.insert(42, marked);
+    scene.facing_right = true;
+    let mut targets = scene.nearest_attack_targets(15, [-400, 0, -150, 100], 1.0, 0, None);
+    assert_eq!(targets.len(), 2);
+    prioritize_homing_target(&mut targets, 42, 1);
+    assert_eq!(targets[0].0, 42);
+    scene.mobs.get_mut(&42).unwrap().x = 900.0;
+    let mut targets = scene.nearest_attack_targets(15, [-400, 0, -150, 100], 1.0, 0, None);
+    prioritize_homing_target(&mut targets, 42, 1);
+    assert_eq!(targets[0].0, 1);
 }

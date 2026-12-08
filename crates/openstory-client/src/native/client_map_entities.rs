@@ -306,7 +306,10 @@ impl ClientApp {
                 None
             })
         });
-        if update.hidden.is_none() && update.mount_item_id.is_none() {
+        let morph = update
+            .morph_id
+            .map(|id| self.load_character_morph(i32::from(id)).ok().flatten());
+        if update.hidden.is_none() && update.mount_item_id.is_none() && update.morph_id.is_none() {
             return;
         }
         if let Some(player) = self
@@ -319,6 +322,9 @@ impl ClientApp {
             }
             if update.mount_item_id.is_some() {
                 player.mount = mount.flatten();
+            }
+            if update.morph_id.is_some() {
+                player.morph = morph.flatten();
             }
         }
     }
@@ -340,7 +346,7 @@ impl ClientApp {
                 })
             });
         }
-        if !update.cancel_hidden && !update.cancel_mount {
+        if !update.cancel_hidden && !update.cancel_mount && update.second_mask & 0x2 == 0 {
             return;
         }
         if let Some(player) = self
@@ -353,6 +359,9 @@ impl ClientApp {
             }
             if update.cancel_mount {
                 player.mount = None;
+            }
+            if update.second_mask & 0x2 != 0 {
+                player.morph = None;
             }
         }
     }
@@ -4253,6 +4262,7 @@ impl ClientApp {
             }
             openstory_protocol::OpenUiRequest::BuddyList => {
                 self.show_buddy_panel = true;
+                self.show_party_panel = false;
                 self.refresh_buddy_texture();
             }
             openstory_protocol::OpenUiRequest::Messenger => self.open_messenger(),

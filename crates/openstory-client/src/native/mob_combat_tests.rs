@@ -2471,3 +2471,42 @@ fn explorer_defensive_passives_use_their_own_chance_and_shield_requirement() {
         );
     }
 }
+
+#[test]
+fn gaviota_seeks_a_nearby_monster_instead_of_the_owner() {
+    let mut scene = scene_with_mob();
+    scene.summons.insert(
+        99,
+        MapSummonRuntime {
+            owner_id: 42,
+            skill_id: 5_211_002,
+            skill_level: 1,
+            x: 0.0,
+            y: 0.0,
+            body: PhysicsBody::new(0.0, 0.0),
+            stance: 0,
+            movement_type: 3,
+            attacks: true,
+            puppet_hit_cooldown: Duration::ZERO,
+            attack_frames: Vec::new(),
+            attack_hit_effects: Arc::new(Vec::new()),
+            attack_projectile: Vec::new(),
+            attack_spec: None,
+            attack_cooldown: Duration::ZERO,
+            movement_ticks: 0,
+            last_sent_movement: None,
+            attack_playing: false,
+            frames: Vec::new(),
+            frame_index: 0,
+            elapsed: Duration::ZERO,
+        },
+    );
+    scene.player.x = -100.0;
+    let packets = scene.advance_owned_summon_follow(10, 42);
+    assert_eq!(packets.len(), 1);
+    assert!(
+        scene.summons[&99].x > 0.0,
+        "Gaviota should fly toward the monster to its right"
+    );
+    assert_eq!(scene.summons[&99].stance, 0);
+}

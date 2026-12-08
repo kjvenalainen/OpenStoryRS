@@ -31,7 +31,8 @@ pub fn fallback_weapon_attack_class(weapon_type: i32) -> u8 {
         146 => 4,
         140..=142 => 5,
         137..=138 => 6,
-        147..=148 => 7,
+        147 => 7,
+        148 => 8,
         149 => 9,
         _ => 0,
     }
@@ -62,7 +63,7 @@ pub fn regular_attack_stance(
             3 => &[11],
             4 => &[12],
             5 => &[15, 16, 30, 31, 32],
-            6 | 7 => &[23, 24],
+            6 | 7 | 8 => &[23, 24],
             9 => &[10],
             _ => &[],
         }
@@ -958,7 +959,7 @@ mod tests {
             (146, 4),
             (142, 5),
             (138, 6),
-            (148, 7),
+            (148, 8),
             (149, 9),
             (999, 0),
         ] {
@@ -974,6 +975,8 @@ mod tests {
         assert_eq!(regular_attack_stance(3, 145, false, 0), Some(30));
         assert_eq!(regular_attack_stance(3, 145, false, 1), Some(32));
         assert_eq!(regular_attack_stance(3, 145, true, 0), Some(11));
+        assert_eq!(regular_attack_stance(8, 148, false, 0), Some(23));
+        assert_eq!(regular_attack_stance(8, 148, false, 1), Some(24));
         assert_eq!(regular_attack_stance(0, 130, false, 0), None);
     }
 

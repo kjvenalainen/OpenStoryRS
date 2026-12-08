@@ -77,6 +77,7 @@ pub(super) const CASES: &[&str] = &[
     "panel-skill-inventory-beginner",
     "panel-skill-inventory-beginner-job",
     "panel-skill-tooltip",
+    "panel-skill-tooltip-mp-recovery",
     "panel-skill-tooltip-unlearned",
     "panel-skill-tooltip-max-level",
     "panel-skill-tooltip-edge",

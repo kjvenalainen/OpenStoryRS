@@ -151,9 +151,14 @@ impl MapSceneRuntime {
             local_name_label: None,
             local_death_art: None,
             local_mount: None,
+            local_morph: None,
+            local_morph_id: None,
             desired_avatar_motion: AvatarMotion::Stand,
             attack_stance: None,
             rush_movement: None,
+            wings_glide: None,
+            homing_target: None,
+            homing_marker: None,
             attack_animation_rate: 1.1,
             attack_count: 0,
             attack_random_state: ((scene.spawn.0 as i64 as u32).rotate_left(13)
@@ -258,6 +263,7 @@ impl MapSceneRuntime {
         vertical_knockback: f64,
     ) {
         self.rush_movement = None;
+        self.wings_glide = None;
         let released_ladder = self.local_ladder.take();
         let was_climbing = released_ladder.is_some();
         if was_climbing {
@@ -307,6 +313,17 @@ impl MapSceneRuntime {
             return;
         }
         let elapsed = Duration::from_millis(8 * u64::from(updates));
+        if let Some(marker) = self.homing_marker.as_mut() {
+            marker.elapsed += elapsed;
+            while let Some(frame) = marker.frames.get(marker.frame_index) {
+                let delay = frame.delay.max(Duration::from_millis(1));
+                if marker.elapsed < delay {
+                    break;
+                }
+                marker.elapsed -= delay;
+                marker.frame_index = (marker.frame_index + 1) % marker.frames.len();
+            }
+        }
         for animation in &mut self.map_art_animations {
             if animation.environment_name.as_ref().is_some_and(|name| {
                 self.map_backgrounds.iter().any(|background| {
@@ -629,6 +646,7 @@ impl MapSceneRuntime {
 
     pub(super) fn respawn_at_portal(&mut self, x: f64, spawn_y: f64) {
         self.rush_movement = None;
+        self.wings_glide = None;
         self.local_ladder = None;
         self.climb_cooldown = 0;
         self.cooldown_ladder = None;
@@ -680,9 +698,21 @@ impl MapSceneRuntime {
     }
 
     pub(super) fn start_attack(&mut self, stance: u8, draws: &mut [(usize, SpriteRect)]) {
-        self.attack_stance = Some(stance);
+        self.attack_stance = self
+            .avatar_frames
+            .iter()
+            .any(|frame| frame.motion == AvatarMotion::Attack(stance))
+            .then_some(stance);
         self.attack_count = self.attack_count.wrapping_add(1);
-        self.desired_avatar_motion = AvatarMotion::Attack(stance);
+        self.desired_avatar_motion = self
+            .attack_stance
+            .map_or(AvatarMotion::Stand, AvatarMotion::Attack);
+        if let Some(morph) = self.local_morph.as_mut()
+            && let Some(animation) = morph.animations.get_mut(&MountMotion::Attack(stance))
+        {
+            animation.frame_index = 0;
+            animation.elapsed = Duration::ZERO;
+        }
         self.active_avatar_frame =
             first_avatar_frame(&self.avatar_frames, self.desired_avatar_motion);
         self.avatar_elapsed = Duration::ZERO;
@@ -864,6 +894,12 @@ impl MapSceneRuntime {
                     action_animation_rate(&player.avatar_frames, stance, duration, default_rate)
                 });
             player.attack_stance = Some(stance);
+            if let Some(morph) = player.morph.as_mut()
+                && let Some(animation) = morph.animations.get_mut(&MountMotion::Attack(stance))
+            {
+                animation.frame_index = 0;
+                animation.elapsed = Duration::ZERO;
+            }
             player.desired_avatar_motion = AvatarMotion::Attack(stance);
             player.active_avatar_frame =
                 first_avatar_frame(&player.avatar_frames, player.desired_avatar_motion);
@@ -1066,6 +1102,16 @@ impl MapSceneRuntime {
                 aura_elapsed,
             );
         }
+        if let Some(morph) = self.local_morph.as_mut() {
+            morph.advance(
+                MountLookRuntime::motion_for_morph(self.desired_avatar_motion),
+                if matches!(self.desired_avatar_motion, AvatarMotion::Attack(_)) {
+                    aura_elapsed.mul_f64(self.attack_animation_rate.max(0.01))
+                } else {
+                    aura_elapsed
+                },
+            );
+        }
         if let Some(aura) = self.local_item_aura.as_mut() {
             aura.advance(aura_elapsed);
         }
@@ -1118,6 +1164,18 @@ impl MapSceneRuntime {
                     MountLookRuntime::motion_for_avatar(desired),
                     Duration::from_millis(8 * u64::from(updates)),
                 );
+            }
+            if let Some(morph) = player.morph.as_mut() {
+                let elapsed = Duration::from_secs_f64(
+                    0.008
+                        * f64::from(updates)
+                        * if player.attack_stance.is_some() {
+                            player.attack_animation_rate.max(0.01)
+                        } else {
+                            1.0
+                        },
+                );
+                morph.advance(MountLookRuntime::motion_for_morph(desired), elapsed);
             }
             if desired != player.desired_avatar_motion || player.active_avatar_frame.is_none() {
                 player.desired_avatar_motion = desired;
@@ -3236,7 +3294,15 @@ impl MapSceneRuntime {
                     let return_drop_allowed = mob.motion == MobMotion::Move
                         && mob.can_drop_to_return_foothold_toward(footholds, mob.server_flip);
                     mob.body.flags.turn_at_edges = !return_drop_allowed;
-                    PhysicsEngine.move_body(footholds, &mut mob.body);
+                    PhysicsEngine.move_body_with_airborne_edge_origin(
+                        footholds,
+                        &mut mob.body,
+                        if mob.motion == MobMotion::Jump && !mob.traits.can_fly {
+                            mob.jump_origin_foothold
+                        } else {
+                            None
+                        },
+                    );
                     mob.x = mob.body.x;
                     mob.y = mob.body.y;
                     mob.foothold = mob.body.foothold_id;

@@ -501,9 +501,14 @@ impl ClientApp {
     }
 
     pub(super) fn dialog_window_offset(&self, window: DialogWindow) -> (f32, f32) {
+        let offset_window = if window == DialogWindow::Party {
+            DialogWindow::Buddy
+        } else {
+            window
+        };
         let offset = self
             .dialog_window_offsets
-            .get(&window)
+            .get(&offset_window)
             .copied()
             .unwrap_or((0.0, 0.0));
         // The docked quickslot artwork extends below the canvas at its default position.
@@ -748,8 +753,13 @@ impl ClientApp {
             clamp_width,
             base.height,
         ));
+        let offset_window = if drag.window == DialogWindow::Party {
+            DialogWindow::Buddy
+        } else {
+            drag.window
+        };
         self.dialog_window_offsets
-            .insert(drag.window, (clamped.x - base.x, clamped.y - base.y));
+            .insert(offset_window, (clamped.x - base.x, clamped.y - base.y));
         true
     }
 
@@ -758,7 +768,11 @@ impl ClientApp {
             return;
         }
         let (offset_x, offset_y) = self.dialog_window_offset(window);
-        let name = format!("{window:?}");
+        let name = if window == DialogWindow::Party {
+            "Buddy".to_owned()
+        } else {
+            format!("{window:?}")
+        };
         if let Err(error) = settings::save_dialog_window_offset(&name, offset_x, offset_y) {
             eprintln!("OpenStoryRS: could not save {name} window position: {error}");
         }

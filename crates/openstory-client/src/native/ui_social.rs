@@ -273,6 +273,7 @@ fn whisper_can_send(conversation: &WhisperConversation) -> bool {
 fn render_party_panel(
     font: &fontdue::Font,
     ui_archive: &NxArchive,
+    legacy_ui_archive: &NxArchive,
     party: Option<&openstory_protocol::PartySnapshot>,
     invite: Option<&(i32, String)>,
     local_id: Option<i32>,
@@ -280,140 +281,188 @@ fn render_party_panel(
     let width = PARTY_PANEL_WIDTH as usize;
     let height = PARTY_PANEL_HEIGHT as usize;
     let mut pixels = vec![0; width * height * 4];
-    let _ = NxDialog::new(&mut pixels, width, height, ui_archive).layers(&[
-        ("UIWindow.img/UserList/backgrnd", 0, 0),
-        ("UIWindow.img/UserList/Tab/disabled/0", 15, 32),
-        ("UIWindow.img/UserList/Tab/enabled/1", 65, 32),
-        ("UIWindow.img/UserList/Tab/disabled/2", 112, 32),
-        ("UIWindow.img/UserList/Tab/disabled/3", 160, 32),
-        ("UIWindow.img/UserList/Party/party0", 10, 115),
-    ]);
-    draw_dialogue_text(
-        font,
-        &mut pixels,
-        width,
-        height,
-        "Party",
-        22,
-        61,
-        12.0,
-        width - 24,
-        18,
-        [37, 37, 37],
-    );
-    if let Some(party) = party {
-        let leader = party
-            .members
+    render_social_chrome(&mut pixels, width, height, ui_archive, font, 1);
+    let members = party.map(|party| party.members.as_slice()).unwrap_or(&[]);
+    let online = members.iter().filter(|member| member.channel >= 0).count();
+    let mut y = 53_usize;
+    for (is_online, count) in [(true, online), (false, members.len() - online)] {
+        let entries: Vec<_> = members
             .iter()
-            .find(|member| member.character_id == party.leader_id)
-            .map(|member| member.name.as_str())
-            .unwrap_or("Unknown");
+            .take(6)
+            .filter(|member| (member.channel >= 0) == is_online)
+            .collect();
+        let _ = composite_nx_ui_bitmap(
+            &mut pixels,
+            width,
+            height,
+            ui_archive,
+            if is_online {
+                "UIWindow.img/UserList/Friend/friend0"
+            } else {
+                "UIWindow.img/UserList/Friend/friend4"
+            },
+            15,
+            y as i32,
+        );
         draw_dialogue_text(
             font,
             &mut pixels,
             width,
             height,
-            &format!("Party {} · Leader {leader}", party.party_id),
-            20,
-            92,
+            &format!("{count}/{}", members.len()),
+            253,
+            y as i32 + 5,
             9.0,
-            width - 40,
+            40,
             14,
-            [65, 65, 65],
+            [240, 245, 255],
         );
-        if party.members.is_empty() {
+        y += 27;
+        fill_dialogue_rect(
+            &mut pixels,
+            width,
+            height,
+            10,
+            y,
+            width - 20,
+            17,
+            [226, 215, 203, 255],
+        );
+        for (x, label, size) in [
+            (15, "• NAME", 105),
+            (125, "• LV", 35),
+            (163, "• CHANNEL", 65),
+            (234, "• HP", 60),
+        ] {
             draw_dialogue_text(
                 font,
                 &mut pixels,
                 width,
                 height,
-                "Waiting for member details…",
-                37,
-                139,
-                11.0,
-                width - 24,
-                18,
-                [45, 45, 45],
+                label,
+                x,
+                y as i32 + 3,
+                9.0,
+                size,
+                12,
+                [89, 87, 79],
             );
         }
-        for (index, member) in party.members.iter().take(6).enumerate() {
-            let y = 142 + index as i32 * 30;
-            let leader_mark = if member.character_id == party.leader_id {
-                "★ "
-            } else {
-                "  "
-            };
-            let local_mark = if local_id == Some(member.character_id) {
-                " (You)"
-            } else {
-                ""
-            };
-            let channel = if member.channel < 0 {
-                "Offline".to_owned()
-            } else {
-                format!("Ch {}", member.channel.saturating_add(1))
-            };
-            let line = format!(
-                "{leader_mark}{} Lv.{}  {channel}{local_mark}",
-                member.name, member.level
+        y += 17;
+        let rows = entries.len().max(1);
+        fill_dialogue_rect(
+            &mut pixels,
+            width,
+            height,
+            10,
+            y,
+            width - 20,
+            rows * 24,
+            [247, 247, 245, 255],
+        );
+        for x in [119, 157, 228] {
+            fill_dialogue_rect(
+                &mut pixels,
+                width,
+                height,
+                x,
+                y - 17,
+                1,
+                17 + rows * 24,
+                [220, 220, 216, 255],
             );
+        }
+        if entries.is_empty() {
+            let message = if party.is_some_and(|party| party.members.is_empty()) && is_online {
+                "Waiting for member details"
+            } else if party.is_none() && is_online {
+                "You are not in a party"
+            } else {
+                "None"
+            };
             draw_dialogue_text(
                 font,
                 &mut pixels,
                 width,
                 height,
-                &line,
-                27,
-                y - 2,
+                message,
+                20,
+                y as i32 + 5,
                 10.0,
-                width - 55,
+                width - 40,
                 15,
-                if member.channel < 0 {
-                    [130, 130, 130]
-                } else {
-                    [35, 35, 35]
-                },
+                [105, 105, 105],
             );
-            if let Some((hp, max_hp)) = member.hp.filter(|(_, max_hp)| *max_hp > 0) {
-                let bar_width = 63 * hp.clamp(0, max_hp) as usize / max_hp as usize;
-                let _ = composite_nx_ui_bitmap(
-                    &mut pixels,
-                    width,
-                    height,
-                    ui_archive,
-                    "UIWindow.img/UserList/Party/PartyHP/GaugeBar/bar",
-                    27,
-                    y + 18,
-                );
-                if bar_width > 0 {
-                    let _ = composite_nx_ui_bitmap_scaled_to(
+            y += 24;
+        } else {
+            for member in entries {
+                let color = if is_online {
+                    [45, 45, 45]
+                } else {
+                    [120, 120, 120]
+                };
+                let marker = if party.is_some_and(|party| member.character_id == party.leader_id) {
+                    " (L)"
+                } else if local_id == Some(member.character_id) {
+                    " (You)"
+                } else {
+                    ""
+                };
+                let name = format!("{}{marker}", member.name);
+                let level = member.level.to_string();
+                let channel = if is_online {
+                    format!("Ch {}", member.channel.saturating_add(1))
+                } else {
+                    "Offline".to_owned()
+                };
+                for (x, value, size) in [
+                    (20, name.as_str(), 98),
+                    (125, level.as_str(), 30),
+                    (163, channel.as_str(), 63),
+                ] {
+                    draw_dialogue_text(
+                        font,
                         &mut pixels,
                         width,
                         height,
-                        ui_archive,
-                        "UIWindow.img/UserList/Party/PartyHP/GaugeBar/gauge",
-                        27,
-                        (y + 18) as usize,
-                        bar_width,
-                        7,
+                        value,
+                        x,
+                        y as i32 + 5,
+                        10.0,
+                        size,
+                        15,
+                        color,
                     );
                 }
+                if let Some((hp, max_hp)) = member.hp.filter(|(_, max_hp)| *max_hp > 0) {
+                    let _ = draw_compact_status_hp_gauge(
+                        &mut pixels,
+                        width,
+                        height,
+                        legacy_ui_archive,
+                        234,
+                        y + 4,
+                        hp.clamp(0, max_hp) as f32 / max_hp as f32,
+                    );
+                } else {
+                    draw_dialogue_text(
+                        font,
+                        &mut pixels,
+                        width,
+                        height,
+                        "—",
+                        234,
+                        y as i32 + 5,
+                        10.0,
+                        60,
+                        15,
+                        [120, 120, 120],
+                    );
+                }
+                y += 24;
             }
         }
-    } else {
-        draw_dialogue_text(
-            font,
-            &mut pixels,
-            width,
-            height,
-            "You are not in a party.",
-            27,
-            136,
-            11.0,
-            width - 24,
-            18,
-            [45, 45, 45],
-        );
+        y += 8;
     }
     if let Some((party_id, inviter)) = invite {
         let display_name = inviter.strip_prefix("PS: ").unwrap_or(inviter);
@@ -423,12 +472,12 @@ fn render_party_panel(
             width,
             height,
             &format!("Invite from {display_name} (#{party_id})"),
-            20,
-            height as i32 - 46,
-            11.0,
-            width - 24,
-            16,
-            [255, 222, 112],
+            15,
+            330,
+            10.0,
+            width - 30,
+            14,
+            [80, 60, 45],
         );
         draw_dialogue_text(
             font,
@@ -436,28 +485,41 @@ fn render_party_panel(
             width,
             height,
             "/party accept  ·  /party deny",
-            20,
-            height as i32 - 28,
+            15,
+            346,
             10.0,
-            width - 24,
+            width - 30,
             14,
-            [205, 194, 168],
+            [90, 90, 90],
         );
-    } else {
+    } else if let Some(party) = party {
         draw_dialogue_text(
             font,
             &mut pixels,
             width,
             height,
-            "O toggles this panel · /party controls",
-            20,
-            height as i32 - 27,
-            10.0,
-            width - 24,
+            &format!("Party {} · (L) Leader", party.party_id),
+            15,
+            330,
+            9.0,
+            width - 30,
             14,
-            [170, 164, 148],
+            [90, 90, 90],
         );
     }
+    draw_dialogue_text(
+        font,
+        &mut pixels,
+        width,
+        height,
+        "/party create/invite/leave · /party controls",
+        15,
+        height as i32 - 23,
+        9.0,
+        width - 30,
+        13,
+        [70, 70, 70],
+    );
     pixels
 }
 
@@ -766,6 +828,34 @@ mod buddy_row_tests {
     }
 }
 
+fn render_social_chrome(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    ui_archive: &NxArchive,
+    font: &fontdue::Font,
+    active_tab: usize,
+) {
+    let mut dialog = NxDialog::new(pixels, width, height, ui_archive);
+    let _ = dialog.inventory_window(
+        ui_foundation::UiRect::new(0.0, 0.0, width as f32, height as f32),
+        font,
+        "Buddy List",
+        ui_foundation::BUDDY_CLOSE_BUTTON,
+    );
+    for (index, label) in ["Buddy", "Party", "Guild", "Alliance"]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = dialog.labeled_tab(
+            ui_foundation::buddy_tab(index),
+            index == active_tab,
+            font,
+            label,
+        );
+    }
+}
+
 fn render_buddy_panel(
     font: &fontdue::Font,
     ui_archive: &NxArchive,
@@ -779,19 +869,7 @@ fn render_buddy_panel(
     let width = BUDDY_PANEL_WIDTH as usize;
     let height = BUDDY_PANEL_HEIGHT as usize;
     let mut pixels = vec![0; width * height * 4];
-    let mut dialog = NxDialog::new(&mut pixels, width, height, ui_archive);
-    let _ = dialog.inventory_window(
-        ui_foundation::UiRect::new(0.0, 0.0, width as f32, height as f32),
-        font,
-        "Buddy List",
-        ui_foundation::BUDDY_CLOSE_BUTTON,
-    );
-    for (index, label) in ["Buddy", "Party", "Guild", "Alliance"]
-        .into_iter()
-        .enumerate()
-    {
-        let _ = dialog.labeled_tab(ui_foundation::buddy_tab(index), index == 0, font, label);
-    }
+    render_social_chrome(&mut pixels, width, height, ui_archive, font, 0);
 
     let online = buddies.iter().filter(|buddy| buddy.channel >= 0).count();
     let row_limit = if invite.is_some() { 5 } else { 7 };
@@ -1000,7 +1078,6 @@ fn render_buddy_panel(
     );
     pixels
 }
-
 
 fn load_guild_mark_catalog(
     archive: &NxArchive,

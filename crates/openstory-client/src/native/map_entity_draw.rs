@@ -673,6 +673,21 @@ fn append_map_entity_draws<'a>(
                     });
                 }
                 append_mob_hit_effect_draws(mob, scene, textures, true, draws);
+                if scene.homing_target == Some(object_id) && !mob.dying
+                    && let Some(marker) = scene.homing_marker.as_ref()
+                    && let Some(marker_frame) = marker.frames.get(marker.frame_index)
+                {
+                    for (texture_index, rect) in &marker_frame.sprites {
+                        if let Some(texture) = textures.get(*texture_index) {
+                            draws.push(SpriteDraw {
+                                texture, x: rect.x + offset_x, y: rect.y + offset_y,
+                                width: rect.width, height: rect.height, uv: [0.0, 0.0, 1.0, 1.0],
+                                tint: [1.0, 1.0, 1.0], blend_mode: rect.blend_mode,
+                                flip_x: false, opacity: 1.0,
+                            });
+                        }
+                    }
+                }
                 if !mob.dying && !mob.traits.hide_hp && !mob.hp_bar_remaining.is_zero() {
                     if let Some(percent) = mob.hp_percent.filter(|percent| *percent > 0) {
                         let top = frame
@@ -1168,7 +1183,22 @@ fn append_map_entity_draws<'a>(
                 );
                 let charge_replaces_avatar = scene.character_effects.iter().any(|effect|
                     effect.character_id == Some(character_id) && effect.held_skill_id == Some(3_221_001));
-                for sprite in frame.sprites.iter().filter(|_| !charge_replaces_avatar) {
+                let morph_frame = player.morph.as_ref().and_then(|morph| {
+                    morph.current_frame(MountLookRuntime::motion_for_morph(player.desired_avatar_motion))
+                });
+                if let Some(morph_frame) = morph_frame {
+                    for (texture_index, rect) in &morph_frame.sprites {
+                        if let Some(texture) = textures.get(*texture_index) {
+                            draws.push(SpriteDraw {
+                                texture, x: if facing_right { 1024.0 - (rect.x + rect.width) + offset_x } else { rect.x + offset_x },
+                                y: rect.y + offset_y, width: rect.width, height: rect.height,
+                                uv: [0.0, 0.0, 1.0, 1.0], tint, blend_mode: rect.blend_mode,
+                                flip_x: facing_right, opacity,
+                            });
+                        }
+                    }
+                }
+                for sprite in frame.sprites.iter().filter(|_| !charge_replaces_avatar && morph_frame.is_none()) {
                     if sprite.is_face
                         && let Some(expression) = player.face_expression.as_ref()
                     {
@@ -1371,7 +1401,27 @@ fn append_map_entity_draws<'a>(
                     }
                 }
                 let charge_replaces_avatar = scene.character_effects.iter().any(|effect| effect.character_id.is_none() && effect.held_skill_id == Some(3_221_001));
-                for sprite in frame.sprites.iter().filter(|_| !charge_replaces_avatar) {
+                let morph_frame = scene.local_morph.as_ref().and_then(|morph| {
+                    morph.current_frame(MountLookRuntime::motion_for_morph(scene.desired_avatar_motion))
+                });
+                if let Some(morph_frame) = morph_frame {
+                    for (texture_index, rect) in &morph_frame.sprites {
+                        let Some(texture) = textures.get(*texture_index) else { continue };
+                        draws.push(SpriteDraw {
+                            texture,
+                            x: if facing_right { 1024.0 - (rect.x + rect.width) } else { rect.x },
+                            y: rect.y,
+                            width: rect.width,
+                            height: rect.height,
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            tint,
+                            blend_mode: rect.blend_mode,
+                            flip_x: facing_right,
+                            opacity,
+                        });
+                    }
+                }
+                for sprite in frame.sprites.iter().filter(|_| !charge_replaces_avatar && morph_frame.is_none()) {
                     if sprite.is_face
                         && let Some(expression) = scene.local_face_expression.as_ref()
                     {

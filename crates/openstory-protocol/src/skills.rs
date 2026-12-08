@@ -392,7 +392,7 @@ mod puppet_tests {
 
     #[test]
     fn summon_cast_includes_reserved_bytes_when_required() {
-        for id in [2_311_006, 3_111_005, 5_211_001, 1_321_007, 1_004] {
+        for id in [2_311_006, 3_111_005, 5_211_001, 5_211_002, 1_321_007, 1_004] {
             let bytes = use_summon_packet(id, 3, 456, -42, 81);
             let prefix = use_skill_packet(id, 3, 456);
             assert_eq!(&bytes[..prefix.len()], prefix);

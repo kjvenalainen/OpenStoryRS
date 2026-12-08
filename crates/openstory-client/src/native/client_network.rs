@@ -82,6 +82,7 @@ impl ClientApp {
         let pet_spawns = character.pets;
         let item_effect_id = character.item_effect_id;
         let mount_item_id = character.riding_mount;
+        let morph_id = character.morph_id;
         let guild_name = character.guild_name;
         let guild_mark = character.guild_mark;
         if self
@@ -123,6 +124,7 @@ impl ClientApp {
                 None
             }
         };
+        let morph = morph_id.and_then(|id| self.load_character_morph(i32::from(id)).ok().flatten());
         let death_art = self.load_character_death_art(&character.look);
         let desired_avatar_motion = avatar_motion_for_stance(character.stance);
         let active_avatar_frame = first_avatar_frame(&avatar_frames, desired_avatar_motion);
@@ -155,6 +157,7 @@ impl ClientApp {
             facing_left: character.stance & 1 != 0,
             hidden: false,
             mount,
+            morph,
             attack_speed: 6,
             attack_animation_rate: 1.1,
             attack_stance: None,
@@ -309,9 +312,33 @@ impl ClientApp {
             }));
         };
 
+        self.load_morph_or_mount_frames(mount, item_id)
+    }
+
+    pub(super) fn load_character_morph(
+        &mut self,
+        morph_id: i32,
+    ) -> Result<Option<MountLookRuntime>, String> {
+        let Some(morph) = self.morph_archive.as_ref().and_then(|archive| {
+            archive
+                .root()
+                .resolve(&format!("{morph_id}.img"))
+                .ok()
+                .flatten()
+        }) else {
+            return Ok(None);
+        };
+        self.load_morph_or_mount_frames(morph, morph_id)
+    }
+
+    fn load_morph_or_mount_frames(
+        &mut self,
+        mount: NxNode,
+        item_id: i32,
+    ) -> Result<Option<MountLookRuntime>, String> {
         let mut sprites = Vec::new();
         let mut animation_assets: HashMap<MountMotion, Vec<MountFrameAsset>> = HashMap::new();
-        for (motion, primary, fallback) in [
+        let mut motions = vec![
             (MountMotion::Stand, "stand1", Some("stand")),
             (MountMotion::Walk, "walk1", Some("walk")),
             (MountMotion::Jump, "jump", None),
@@ -319,7 +346,14 @@ impl ClientApp {
             (MountMotion::Ladder, "ladder", None),
             (MountMotion::Prone, "prone", None),
             (MountMotion::Fly, "fly", None),
-        ] {
+        ];
+        if item_id < 10_000 {
+            motions.extend(PIRATE_ACTIONS.iter().filter_map(|action| {
+                pirate_action_visual_stance(action)
+                    .map(|stance| (MountMotion::Attack(stance), *action, None))
+            }));
+        }
+        for (motion, primary, fallback) in motions {
             let source =
                 mount
                     .child(primary)
@@ -1351,6 +1385,8 @@ impl ClientApp {
         }
         let node = if skill_id == 5_201_002 {
             "special"
+        } else if skill_id == 5_211_006 {
+            "mob"
         } else {
             "effect"
         };

@@ -397,6 +397,41 @@ impl ClientApp {
         } else {
             None
         };
+        let morph_id = self
+            .active_buffs
+            .get_active(
+                &character_buff_key(openstory_protocol::BuffMaskGroup::Second, 0x2),
+                Instant::now(),
+            )
+            .and_then(|buff| {
+                (matches!(buff.skill_id, 5_101_007 | 5_111_005 | 5_121_003)
+                    && buff.is_active_at(Instant::now())
+                    && buff.value > 0)
+                    .then_some(i32::from(buff.value))
+            });
+        if let Some(morph_id) = morph_id
+            && self
+                .map_scene
+                .as_ref()
+                .is_some_and(|scene| scene.local_morph_id != Some(morph_id))
+        {
+            let morph = self
+                .load_character_morph(morph_id)
+                .ok()
+                .flatten()
+                .unwrap_or(MountLookRuntime {
+                    animations: HashMap::new(),
+                });
+            if let Some(scene) = self.map_scene.as_mut() {
+                scene.local_morph = Some(morph);
+                scene.local_morph_id = Some(morph_id);
+            }
+        } else if morph_id.is_none()
+            && let Some(scene) = self.map_scene.as_mut()
+        {
+            scene.local_morph = None;
+            scene.local_morph_id = None;
+        }
         let summon_tick = self.client_started_at.elapsed().as_millis() as i32;
         let Some(scene) = self.map_scene.as_mut() else {
             self.gameplay_input.jump_buffer = 0;
@@ -752,6 +787,7 @@ impl ClientApp {
                         }
                     }
                 }
+                prepare_wings_glide(&mut scene.player, &mut scene.wings_glide, Instant::now());
                 PhysicsEngine.move_body(footholds, &mut scene.player);
                 if let Some((target_x, ticks)) = scene.rush_movement.take() {
                     let next_x = scene.player.x + (target_x - scene.player.x) / f64::from(ticks);
@@ -779,7 +815,7 @@ impl ClientApp {
                         scene.climb_cooldown = 32;
                         scene.cooldown_ladder = Some(ladder);
                     }
-                } else if seduced.is_none() && !is_stunned && scene.attack_stance.is_none() {
+                } else if seduced.is_none() && !is_stunned && !attack_active {
                     let upwards = self.gameplay_input.up && !self.gameplay_input.down;
                     if upwards || self.gameplay_input.down {
                         let x = rounded_i16(scene.player.x);
@@ -1105,6 +1141,13 @@ impl ClientApp {
                 openstory_protocol::BuffMaskGroup::Second,
                 0x10,
             )) / 100.0;
+            let energy_stance = energy_charge_stance(
+                &self.skill_archive,
+                &self.skills,
+                character.stats.job,
+                &self.active_buffs,
+                Instant::now(),
+            );
             self.pending_zombify_heal_feedback_until = None;
             scene.show_local_player_damage(displayed_damage);
             if displayed_damage > 0 {
@@ -1116,7 +1159,11 @@ impl ClientApp {
             }
             scene.apply_local_player_touch_knockback(
                 displayed_damage,
-                if touch.forced_knockback { 0.0 } else { stance },
+                if touch.forced_knockback {
+                    0.0
+                } else {
+                    stance.max(energy_stance)
+                },
                 direction,
             );
             let timestamp = self.client_started_at.elapsed().as_millis() as u32;
@@ -1261,11 +1308,23 @@ impl ClientApp {
         } else {
             AvatarMotion::Stand
         };
-        let motion = scene
-            .attack_stance
-            .map(AvatarMotion::Attack)
-            .unwrap_or(fallback_motion);
+        // Grenade's NX keydown bitmap is transparent. Its preparation action
+        // is `dash`, whose sole frame references the first walk1 body frame.
+        let preparing_grenade = self
+            .gameplay_input
+            .charged_skill
+            .is_some_and(|(id, _)| id == 5_201_002);
+        let motion =
+            scene
+                .attack_stance
+                .map(AvatarMotion::Attack)
+                .unwrap_or(if preparing_grenade {
+                    AvatarMotion::Walk
+                } else {
+                    fallback_motion
+                });
         let animation_elapsed = match motion {
+            AvatarMotion::Walk if preparing_grenade => Duration::ZERO,
             AvatarMotion::Walk => Duration::from_millis(
                 character_movement_animation_elapsed(scene.player.horizontal_speed.abs())
                     .as_millis() as u64
@@ -1375,7 +1434,8 @@ impl ClientApp {
                 1 => {
                     // Beginner skills activate once per key press; held buffs
                     // must not repeatedly flip their auto-recast state.
-                    if super::client_cash_skills::is_beginner_skill(binding.action)
+                    if binding.action == 5_201_005
+                        || super::client_cash_skills::is_beginner_skill(binding.action)
                         || openstory_core::combat::is_white_knight_charge_buff(binding.action)
                         || super::client_cash_skills::held_skill_is_toggleable_buff(
                             &self.skill_archive,
@@ -1767,8 +1827,24 @@ impl ClientApp {
                 skill.map(|skill| skill.magic_damage),
             )
         };
-        if point_blank_swing {
+        let mortal_close_damage = point_blank_swing
+            .then(|| match attack_stats.weapon_type {
+                145 => 3_110_001,
+                146 => 3_210_001,
+                _ => 0,
+            })
+            .and_then(|id| learned_skill_level(&self.skill_archive, &self.skills, id))
+            .and_then(|level| {
+                let chance = integer_property(&level, "prop").unwrap_or(0);
+                let damage = integer_property(&level, "damage").unwrap_or(100);
+                let roll = self.map_scene.as_mut()?.next_attack_random();
+                mortal_blow_close_damage(chance, damage, roll)
+            });
+        if point_blank_swing && mortal_close_damage.is_none() {
             attack_stats.attack_type = openstory_protocol::AttackType::Close;
+        }
+        if let Some(multiplier) = mortal_close_damage {
+            attack_stats.skill_damage_multiplier = multiplier;
         }
         if skill.is_some()
             && attack_stats.attack_type == openstory_protocol::AttackType::Magic
@@ -2169,7 +2245,11 @@ impl ClientApp {
             )
         } else {
             scene.nearest_attack_targets(
-                if final_targets.is_some() {
+                if final_targets.is_some()
+                    || (scene.homing_target.is_some()
+                        && attack_stats.weapon_type == 149
+                        && skill_id != 5_211_006)
+                {
                     15
                 } else {
                     target_count
@@ -2180,6 +2260,13 @@ impl ClientApp {
                 target_reach,
             )
         };
+        if final_targets.is_none()
+            && attack_stats.weapon_type == 149
+            && skill_id != 5_211_006
+            && let Some(marked) = scene.homing_target
+        {
+            prioritize_homing_target(&mut target_positions, marked, target_count);
+        }
         if let Some(final_targets) = final_targets {
             target_positions.retain(|(id, _, _)| final_targets.contains(id));
             if target_positions.is_empty() {
@@ -2214,7 +2301,9 @@ impl ClientApp {
             let projectile_travel = if shows_projectile {
                 projectile_flight_duration(
                     scene.player.x,
-                    exploding_arrow_primary.map_or(*target_x, |pos| pos.0),
+                    grenade_landing
+                        .or(exploding_arrow_primary)
+                        .map_or(*target_x, |pos| pos.0),
                     attack_stats.speed,
                 )
             } else {
@@ -2269,7 +2358,9 @@ impl ClientApp {
                 let projectile_travel = if shows_projectile {
                     projectile_flight_duration(
                         scene.player.x,
-                        exploding_arrow_primary.map_or(target_x, |pos| pos.0),
+                        grenade_landing
+                            .or(exploding_arrow_primary)
+                            .map_or(target_x, |pos| pos.0),
                         attack_stats.speed,
                     )
                 } else {
@@ -2454,8 +2545,11 @@ impl ClientApp {
         if let (Some((x, y)), Some(frames)) = (grenade_landing, grenade_effect) {
             scene.show_point_skill_effect(x, y, frames);
             if let Some(effect) = scene.character_effects.last_mut() {
-                effect.remaining =
-                    projectile_flight_duration(scene.player.x, x, attack_stats.speed);
+                effect.remaining = skill_hit_delays[0].saturating_add(projectile_flight_duration(
+                    scene.player.x,
+                    x,
+                    attack_stats.speed,
+                ));
             }
         }
         let regular_action = skill_id == 0
@@ -2687,6 +2781,32 @@ impl ClientApp {
                             let ticks = (duration.as_millis().max(8) / 8).clamp(1, 125) as u16;
                             scene.player.horizontal_speed = 0.0;
                             scene.rush_movement = Some((target_x, ticks));
+                        }
+                        let displacement =
+                            pirate_attack_displacement(skill_id, skill_range, held_ms);
+                        if displacement != 0.0 {
+                            let signed = if scene.facing_right {
+                                displacement
+                            } else {
+                                -displacement
+                            };
+                            if scene.player.on_ground {
+                                let duration_ms: u128 = scene
+                                    .avatar_frames
+                                    .iter()
+                                    .filter(|frame| {
+                                        frame.motion == AvatarMotion::Attack(visual_stance)
+                                    })
+                                    .map(|frame| frame.delay.as_millis())
+                                    .sum();
+                                let ticks = ((duration_ms as f64 / animation_rate.max(0.01) / 8.0)
+                                    as u16)
+                                    .clamp(1, 125);
+                                scene.player.horizontal_speed = 0.0;
+                                scene.rush_movement = Some((scene.player.x + signed, ticks));
+                            } else if skill_id == 5_201_006 {
+                                scene.player.horizontal_speed = signed.signum() * 3.0;
+                            }
                         }
                         if let Some((x, y)) = grenade_landing {
                             let effect = openstory_protocol::grenade_effect_packet(
@@ -3340,9 +3460,7 @@ impl ClientApp {
                     match icon {
                         Some(0) => self.open_status_window(),
                         Some(1) => self.open_inventory_tab(openstory_protocol::InventoryType::Use),
-                        Some(2) => {
-                            self.open_inventory_tab(openstory_protocol::InventoryType::Equip)
-                        }
+                        Some(2) => self.toggle_equipment_inventory(),
                         Some(3) => {
                             if self.show_skill_book {
                                 self.close_skill_book();
@@ -4223,6 +4341,9 @@ impl ClientApp {
     }
 
     pub(super) fn use_keybound_skill(&mut self, skill_id: i32) {
+        if client_cash_skills::is_dash_skill(skill_id) {
+            return;
+        }
         let Some(skill) = self
             .skill_ui_entry_by_id(skill_id)
             .filter(|skill| skill.level > 0 && !skill.passive)
@@ -4495,6 +4616,9 @@ impl ClientApp {
                 }
                 4 => {
                     self.show_buddy_panel = !self.show_buddy_panel;
+                    if self.show_buddy_panel {
+                        self.show_party_panel = false;
+                    }
                     self.refresh_buddy_texture();
                 }
                 5 => {
@@ -4556,6 +4680,9 @@ impl ClientApp {
                 }
                 19 => {
                     self.show_party_panel = !self.show_party_panel;
+                    if self.show_party_panel {
+                        self.show_buddy_panel = false;
+                    }
                     self.refresh_party_texture();
                 }
                 21 => {
@@ -4629,6 +4756,24 @@ impl ClientApp {
                 200 | 201 => {
                     if pressed {
                         self.stand_from_local_seat();
+                        if !repeat {
+                            let double_tap = self
+                                .gameplay_input
+                                .horizontal_double_tap(binding.action, Instant::now());
+                            if double_tap {
+                                let dash_id = [5_001_005, 15_001_003].into_iter().find(|id| {
+                                    self.skills.get(id).is_some_and(|skill| skill.level > 0)
+                                        && self.active_character.as_ref().is_some_and(|character| {
+                                            character_can_use_skill(character.stats.job, *id)
+                                        })
+                                });
+                                if let Some(skill) =
+                                    dash_id.and_then(|id| self.skill_ui_entry_by_id(id))
+                                {
+                                    self.use_skill(&skill);
+                                }
+                            }
+                        }
                     }
                     if binding.action == 200 {
                         self.gameplay_input.left = pressed;
@@ -5489,6 +5634,10 @@ mod traction_tests {
 }
 
 const MORTAL_BLOW_RANGE: [i16; 4] = [-140, 0, -50, 50];
+fn mortal_blow_close_damage(chance: i64, damage: i64, roll: f64) -> Option<f64> {
+    (roll < chance.clamp(0, 100) as f64 / 100.0).then_some(damage.max(0) as f64 / 100.0)
+}
+
 fn high_skill_damage(random: f64) -> i32 {
     995_000 + (random.clamp(0.0, 1.0) * 5_000.0).floor().min(4_999.0) as i32
 }
@@ -5525,6 +5674,14 @@ fn mortal_blow_target_eligible(
 #[cfg(test)]
 mod mortal_blow_tests {
     use super::*;
+
+    #[test]
+    fn close_range_proc_uses_skill_chance_and_damage() {
+        assert_eq!(mortal_blow_close_damage(90, 250, 0.89), Some(2.5));
+        assert_eq!(mortal_blow_close_damage(90, 250, 0.90), None);
+        assert_eq!(mortal_blow_close_damage(0, 110, 0.0), None);
+        assert_eq!(mortal_blow_close_damage(100, 110, 0.99), Some(1.1));
+    }
 
     #[test]
     fn high_skill_damage_roll_covers_the_inclusive_range() {

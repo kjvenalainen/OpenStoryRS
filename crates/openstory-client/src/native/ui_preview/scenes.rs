@@ -1035,6 +1035,7 @@ pub(super) fn build_scene(
         | "panel-skill-inventory-beginner"
         | "panel-skill-inventory-beginner-job"
         | "panel-skill-tooltip"
+        | "panel-skill-tooltip-mp-recovery"
         | "panel-skill-tooltip-unlearned"
         | "panel-skill-tooltip-max-level"
         | "panel-skill-tooltip-edge"
@@ -4194,7 +4195,14 @@ fn build_native_window_scene(
                 },
             ],
         };
-        let pixels = render_party_panel(font, ui_archive, Some(&party), None, Some(1));
+        let pixels = render_party_panel(
+            font,
+            ui_archive,
+            legacy_ui_archive,
+            Some(&party),
+            None,
+            Some(1),
+        );
         sprites.push(DecodedSprite {
             texture_key: "nx-window:rendered-v83-party".to_owned(),
             rect: SpriteRect {
@@ -4312,6 +4320,15 @@ fn build_native_window_scene(
                         character_buff_key(openstory_protocol::BuffMaskGroup::Second, flag),
                         value,
                         900_000 + index as i32,
+                        60_000,
+                        now,
+                    );
+                }
+                for (flag, value) in [(0x0008_0000_0000_0000, 15), (0x0010_0000_0000_0000, 10)] {
+                    active_buffs.apply(
+                        character_buff_key(openstory_protocol::BuffMaskGroup::First, flag),
+                        value,
+                        5_001_005,
                         60_000,
                         now,
                     );
@@ -5059,7 +5076,11 @@ fn build_native_window_scene(
             entries[0].max_level = 20;
             entries[0].master_level = 0;
             entries[0].passive = false;
-            if name.ends_with("-unlearned") {
+            if name == "panel-skill-tooltip-mp-recovery" {
+                entries[0].id = 5_101_005;
+                entries[0].name = "MP Recovery".to_owned();
+                entries[0].max_level = 10;
+            } else if name.ends_with("-unlearned") {
                 entries[0].id = 1_100_000;
                 entries[0].name = "Sword Mastery".to_owned();
                 entries[0].level = 0;
@@ -5068,68 +5089,77 @@ fn build_native_window_scene(
                 entries[0].level = 20;
             }
         }
-        let (book_title, book_icon, skill_points, tab, visible_tabs) = if disabled_preview {
-            (
-                "Thief Skills",
-                decode_nx_icon(skill_archive, "400.img/info/icon"),
-                3,
-                1,
-                2,
-            )
-        } else if beginner_preview {
-            let beginner_stats = openstory_protocol::CharacterStats {
-                level: 3,
-                job: 0,
-                ..Default::default()
+        let (book_title, book_icon, skill_points, tab, visible_tabs) =
+            if name == "panel-skill-tooltip-mp-recovery" {
+                (
+                    "Brawler Skills",
+                    decode_nx_icon(skill_archive, "510.img/info/icon"),
+                    2,
+                    2,
+                    3,
+                )
+            } else if disabled_preview {
+                (
+                    "Thief Skills",
+                    decode_nx_icon(skill_archive, "400.img/info/icon"),
+                    3,
+                    1,
+                    2,
+                )
+            } else if beginner_preview {
+                let beginner_stats = openstory_protocol::CharacterStats {
+                    level: 3,
+                    job: 0,
+                    ..Default::default()
+                };
+                let points = super::client_cash_skills::skill_points_for_book(
+                    &beginner_stats,
+                    0,
+                    &HashMap::new(),
+                );
+                (
+                    "Beginner's Basics",
+                    decode_nx_icon(skill_archive, "000.img/info/icon"),
+                    points,
+                    0,
+                    1,
+                )
+            } else if beginner_job_preview {
+                let advanced_stats = openstory_protocol::CharacterStats {
+                    level: 30,
+                    job: 110,
+                    skill_points: 8,
+                    ..Default::default()
+                };
+                let points = super::client_cash_skills::skill_points_for_book(
+                    &advanced_stats,
+                    0,
+                    &HashMap::new(),
+                );
+                (
+                    "Beginner's Basics",
+                    decode_nx_icon(skill_archive, "000.img/info/icon"),
+                    points,
+                    0,
+                    3,
+                )
+            } else if name.starts_with("panel-skill-tooltip") && !name.ends_with("-unlearned") {
+                (
+                    "Warrior Basics",
+                    decode_nx_icon(skill_archive, "100.img/info/icon"),
+                    2,
+                    1,
+                    2,
+                )
+            } else {
+                (
+                    "Fighter Techniques",
+                    decode_nx_icon(skill_archive, "110.img/info/icon"),
+                    2,
+                    2,
+                    3,
+                )
             };
-            let points = super::client_cash_skills::skill_points_for_book(
-                &beginner_stats,
-                0,
-                &HashMap::new(),
-            );
-            (
-                "Beginner's Basics",
-                decode_nx_icon(skill_archive, "000.img/info/icon"),
-                points,
-                0,
-                1,
-            )
-        } else if beginner_job_preview {
-            let advanced_stats = openstory_protocol::CharacterStats {
-                level: 30,
-                job: 110,
-                skill_points: 8,
-                ..Default::default()
-            };
-            let points = super::client_cash_skills::skill_points_for_book(
-                &advanced_stats,
-                0,
-                &HashMap::new(),
-            );
-            (
-                "Beginner's Basics",
-                decode_nx_icon(skill_archive, "000.img/info/icon"),
-                points,
-                0,
-                3,
-            )
-        } else if name.starts_with("panel-skill-tooltip") && !name.ends_with("-unlearned") {
-            (
-                "Warrior Basics",
-                decode_nx_icon(skill_archive, "100.img/info/icon"),
-                2,
-                1,
-                2,
-            )
-        } else {
-            (
-                "Fighter Techniques",
-                decode_nx_icon(skill_archive, "110.img/info/icon"),
-                2,
-                2,
-                3,
-            )
-        };
         let preview_skills: HashMap<i32, openstory_protocol::SkillEntry> = if disabled_preview {
             [openstory_protocol::SkillEntry {
                 id: 4_001_002,

@@ -1,5 +1,39 @@
 use super::*;
 
+fn ability_only_stat_changes(changes: &[openstory_protocol::CharacterStatChange]) -> bool {
+    use openstory_protocol::CharacterStatChange as Change;
+    !changes.is_empty()
+        && changes.iter().all(|change| {
+            matches!(
+                change,
+                Change::Strength(_)
+                    | Change::Dexterity(_)
+                    | Change::Intelligence(_)
+                    | Change::Luck(_)
+                    | Change::AbilityPoints(_)
+            )
+        })
+}
+
+#[cfg(test)]
+mod ability_update_tests {
+    use super::ability_only_stat_changes;
+    use openstory_protocol::CharacterStatChange as Change;
+
+    #[test]
+    fn only_ability_updates_can_share_a_refresh() {
+        assert!(ability_only_stat_changes(&[
+            Change::Strength(20),
+            Change::AbilityPoints(10),
+        ]));
+        assert!(!ability_only_stat_changes(&[]));
+        assert!(!ability_only_stat_changes(&[
+            Change::AbilityPoints(10),
+            Change::Hp(0),
+        ]));
+    }
+}
+
 impl ClientApp {
     pub(super) fn register_login_double_click(
         &mut self,
@@ -693,11 +727,26 @@ impl ClientApp {
         }
     }
 
+    pub(super) fn flush_ability_stats_ui_refresh(&mut self) {
+        if !std::mem::take(&mut self.ability_stats_ui_dirty) {
+            return;
+        }
+        self.refresh_map_hud();
+        self.refresh_inventory_texture();
+        self.refresh_npc_shop_texture();
+        self.refresh_skill_book_entries();
+        self.refresh_skill_book_texture();
+        self.refresh_npc_quest_marks();
+        self.refresh_status_texture();
+    }
+
     pub(super) fn apply_character_stat_update(
         &mut self,
         update: openstory_protocol::CharacterStatUpdate,
     ) {
         const EXPERIENCE_SYNC_WINDOW: Duration = Duration::from_secs(2);
+
+        let ability_only = ability_only_stat_changes(&update.changes);
 
         let previous_stats = self.active_character.as_ref().map(|character| {
             (
@@ -854,8 +903,6 @@ impl ClientApp {
         {
             scene.show_local_heal_backlash(amount);
         }
-        self.refresh_map_hud();
-        self.refresh_inventory_texture();
         if meso_changed
             && self
                 .inventory_drop_prompt
@@ -864,12 +911,11 @@ impl ClientApp {
         {
             self.refresh_inventory_drop_prompt_texture();
         }
-        self.refresh_npc_shop_texture();
-        self.refresh_skill_book_entries();
-        self.refresh_skill_book_texture();
-        self.refresh_npc_quest_marks();
         self.status_waiting_for_stats = false;
-        self.refresh_status_texture();
+        self.ability_stats_ui_dirty = true;
+        if !ability_only {
+            self.flush_ability_stats_ui_refresh();
+        }
         if hp_changed_to_zero {
             self.enter_death_state();
         } else if self.death_notice

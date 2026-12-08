@@ -1,17 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 fn teleport_cast_blocked(skill_id: i32, scene: Option<&MapSceneRuntime>) -> bool {
     is_teleport_skill(skill_id) && scene.is_some_and(|scene| scene.teleport_cooldown > 0)
 }
@@ -26,17 +12,24 @@ fn warrior_attack_bonuses(
     now: Instant,
 ) -> (f64, Option<u8>) {
     let combo = buffs.get_active(
-        &character_buff_key(openstory_protocol::BuffMaskGroup::Second, BUFFSTAT_COMBO), now,
+        &character_buff_key(openstory_protocol::BuffMaskGroup::Second, BUFFSTAT_COMBO),
+        now,
     );
     let combo_multiplier = combo
         .filter(|buff| matches!(buff.skill_id, SKILL_CRUSADER_COMBO | 11_111_001) && buff.value > 1)
         .and_then(|buff| {
             let orbs = i32::from(buff.value).saturating_sub(1).clamp(1, 10);
-            let advanced_id = if buff.skill_id == 11_111_001 { 11_110_005 } else { 1_120_003 };
+            let advanced_id = if buff.skill_id == 11_111_001 {
+                11_110_005
+            } else {
+                1_120_003
+            };
             let selected = combo_skill_for_orbs(buff.skill_id, advanced_id, orbs, skills);
             let level = learned_skill_level(archive, skills, selected)?;
             let base = integer_property(&level, "damage")?.max(100) as f64 / 100.0;
-            let skill_level = skills.get(&selected).map_or(0, |entry| i32::from(entry.level).max(0));
+            let skill_level = skills
+                .get(&selected)
+                .map_or(0, |entry| i32::from(entry.level).max(0));
             let extra = if orbs <= 5 {
                 ((orbs - 1) * skill_level / 6) as f64 / 100.0
             } else {
@@ -46,15 +39,18 @@ fn warrior_attack_bonuses(
         })
         .unwrap_or(1.0);
     let charge = buffs.get_active(
-        &character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_WK_CHARGE), now,
+        &character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_WK_CHARGE),
+        now,
     );
-    let (charge_multiplier, element) = charge.and_then(|buff| {
-        let element = weapon_charge_element(buff.skill_id)?;
-        let multiplier = learned_skill_level(archive, skills, buff.skill_id)
-            .and_then(|level| integer_property(&level, "damage"))
-            .map_or(1.0, |damage| damage.max(0) as f64 / 100.0);
-        Some((multiplier, Some(element)))
-    }).unwrap_or((1.0, None));
+    let (charge_multiplier, element) = charge
+        .and_then(|buff| {
+            let element = weapon_charge_element(buff.skill_id)?;
+            let multiplier = learned_skill_level(archive, skills, buff.skill_id)
+                .and_then(|level| integer_property(&level, "damage"))
+                .map_or(1.0, |damage| damage.max(0) as f64 / 100.0);
+            Some((multiplier, Some(element)))
+        })
+        .unwrap_or((1.0, None));
     (combo_multiplier * charge_multiplier, element)
 }
 
@@ -64,7 +60,11 @@ fn combo_skill_for_orbs(
     orbs: i32,
     skills: &HashMap<i32, openstory_protocol::SkillEntry>,
 ) -> i32 {
-    if orbs > 5 && skills.get(&advanced_skill_id).is_some_and(|entry| entry.level > 0) {
+    if orbs > 5
+        && skills
+            .get(&advanced_skill_id)
+            .is_some_and(|entry| entry.level > 0)
+    {
         advanced_skill_id
     } else {
         combo_skill_id
@@ -95,14 +95,37 @@ fn charged_blow_damage_multiplier(
         .map_or(original, |damage| damage.max(0) as f64 / 100.0)
 }
 
+// The NX data does not specify displacement. These distances approximate the
+// authored actions, with Corkscrew scaling up to its level's attack range.
+fn pirate_attack_displacement(skill_id: i32, range: Option<[i16; 4]>, held_ms: i32) -> f64 {
+    match skill_id {
+        5_101_002 => -60.0,
+        5_101_004 => {
+            let max_distance = range.map_or(100.0, |r| f64::from(r[0].unsigned_abs()))
+                .clamp(60.0, 200.0);
+            let charge = f64::from(held_ms.clamp(0, 1_000)) / 1_000.0;
+            60.0 + (max_distance - 60.0) * charge
+        }
+        5_201_006 => -80.0,
+        _ => 0.0,
+    }
+}
 
+fn wings_fall_speed(nx_speed: i64) -> f64 {
+    // NX expresses speed in pixels per second; physics uses 8 ms ticks.
+    nx_speed.clamp(1, 1_000) as f64 * 0.008
+}
 
-
-
-
-
-
-
+fn prepare_wings_glide(body: &mut PhysicsBody, glide: &mut Option<(Instant, f64)>, now: Instant) {
+    if let Some((expires, speed)) = *glide {
+        if now >= expires || body.on_ground {
+            *glide = None;
+        } else if body.mode == PhysicsMode::Normal && body.vertical_speed > 0.0 {
+            // The physics step adds gravity before moving the body.
+            body.vertical_speed = body.vertical_speed.min((speed - 0.14).max(0.0));
+        }
+    }
+}
 
 // Measured v83 cast durations by spell and Spell Booster tier.
 fn standard_spell_duration(skill_id: i32, speed: i8) -> Option<Duration> {
@@ -160,10 +183,25 @@ fn player_skill_attack_type(
     }
 }
 
+fn weapon_attack_type(
+    has_projectile: bool,
+    weapon_type: i32,
+    buffs: &CharacterBuffs,
+    now: Instant,
+) -> openstory_protocol::AttackType {
+    if has_projectile || soul_arrow_projectile_skill(buffs, weapon_type, now).is_some() {
+        openstory_protocol::AttackType::Ranged
+    } else {
+        openstory_protocol::AttackType::Close
+    }
+}
+
 fn skill_use_block_reason(
     skill: &SkillUiEntry,
     character: &openstory_protocol::CharacterInfo,
     inventory: Option<&openstory_protocol::InventorySnapshot>,
+    buffs: &CharacterBuffs,
+    now: Instant,
 ) -> Option<&'static str> {
     let weapon_type = equipped_weapon_id(&character.look).map(|item_id| item_id / 10_000);
     let uses_projectile = weapon_type.is_some_and(|kind| weapon_projectile_prefix(kind).is_some());
@@ -171,6 +209,24 @@ fn skill_use_block_reason(
         weapon_type.map_or(0, |kind| weapon_projectile_count(inventory, kind));
     if skill_missing_required_item(skill, inventory) {
         return Some("You need the required item to use that skill.");
+    }
+    if matches!(skill.id, 5_211_004 | 5_211_005)
+        && let Some((required, _)) = skill.item_requirement
+    {
+        // Cosmic chooses the first eligible bullet slot, rather than receiving
+        // the projectile ID in the attack packet.
+        let first = inventory.and_then(|inventory| inventory.items.iter()
+            .filter(|item| item.inventory_type == openstory_protocol::InventoryType::Use
+                && item.slot > 0 && item.count > 0 && item.item_id / 10_000 == 233
+                && if matches!(item.item_id, 2_331_000 | 2_331_001) {
+                    character.stats.level >= 70
+                } else {
+                    i32::from(character.stats.level) > (item.item_id % 10) * 20 + 9
+                })
+            .min_by_key(|item| item.slot));
+        if first.is_none_or(|item| item.item_id != required) {
+            return Some("Place the required capsule before your other bullets and meet its level requirement.");
+        }
     }
     match evaluate_skill_use(SkillUseRules {
         skill_id: skill.id,
@@ -185,7 +241,14 @@ fn skill_use_block_reason(
         weapon_type,
         uses_projectile,
         available_projectiles,
-        projectile_cost: if skill.attack { skill.bullet_cost } else { 0 },
+        projectile_cost: if skill.attack
+            && !weapon_type
+                .is_some_and(|kind| soul_arrow_projectile_skill(buffs, kind, now).is_some())
+        {
+            skill.bullet_cost
+        } else {
+            0
+        },
     }) {
         Some(SkillUseBlockReason::NotMastered) => Some("You have not mastered that skill yet."),
         Some(SkillUseBlockReason::WrongJob) => Some("Your job cannot use that skill."),
@@ -238,10 +301,6 @@ fn exploding_arrow_projectile_target(player_x: f64, facing_right: bool, target_x
         target_x.min(player_x - 40.0)
     }
 }
-
-
-
-
 
 // Targeted projectile and magic attacks search successive forward bands.
 fn stepped_target_reach(
@@ -301,8 +360,6 @@ fn stepped_target_overlap(
     }
     None
 }
-
-
 
 fn character_buff_value(
     active_buffs: &CharacterBuffs,
@@ -377,8 +434,8 @@ fn player_equipment_stats(
         .chain((character.look.weapon_id > 0).then_some(character.look.weapon_id))
         .collect::<HashSet<_>>();
     const PROPERTIES: [&str; 15] = [
-        "incSTR", "incDEX", "incINT", "incLUK", "incMHP", "incMMP", "incPAD", "incMAD",
-        "incPDD", "incMDD", "incACC", "incEVA", "incHands", "incSpeed", "incJump",
+        "incSTR", "incDEX", "incINT", "incLUK", "incMHP", "incMMP", "incPAD", "incMAD", "incPDD",
+        "incMDD", "incACC", "incEVA", "incHands", "incSpeed", "incJump",
     ];
     for item_id in item_ids {
         let Some(category) = character_equip_category(item_id) else {
@@ -424,6 +481,20 @@ fn player_movement_forces(
         openstory_protocol::BuffMaskGroup::Second,
         0x0000_0100_0000_0000,
     )));
+    speed = speed.saturating_add(active_buffs.total_value(
+        &character_buff_key(
+            openstory_protocol::BuffMaskGroup::First,
+            0x0008_0000_0000_0000,
+        ),
+        Instant::now(),
+    ));
+    jump = jump.saturating_add(active_buffs.total_value(
+        &character_buff_key(
+            openstory_protocol::BuffMaskGroup::First,
+            0x0010_0000_0000_0000,
+        ),
+        Instant::now(),
+    ));
     if let Some(value) = forced_stats.speed {
         speed = i64::from(value);
     }
@@ -457,7 +528,12 @@ fn calculate_player_mob_damage(
         }
     }
     if !found_inventory_defense {
-        for (_, item_id) in character.look.equips.iter().chain(&character.look.masked_equips) {
+        for (_, item_id) in character
+            .look
+            .equips
+            .iter()
+            .chain(&character.look.masked_equips)
+        {
             let Some(category) = character_equip_category(*item_id) else {
                 continue;
             };
@@ -490,7 +566,9 @@ fn calculate_player_mob_damage(
         defense = i64::from(value).clamp(0, 999);
     }
 
-    if attack <= 0.0 { return 0; }
+    if attack <= 0.0 {
+        return 0;
+    }
     openstory_core::combat::monster_attack_damage(attack, defense)
 }
 
@@ -499,9 +577,15 @@ fn character_has_equipped_shield(
     inventory: Option<&openstory_protocol::InventorySnapshot>,
 ) -> bool {
     if let Some(inventory) = inventory {
-        return inventory.equipped().any(|item| item.slot == 10 && item.item_id / 10_000 == 109);
+        return inventory
+            .equipped()
+            .any(|item| item.slot == 10 && item.item_id / 10_000 == 109);
     }
-    character.look.equips.iter().chain(&character.look.masked_equips)
+    character
+        .look
+        .equips
+        .iter()
+        .chain(&character.look.masked_equips)
         .any(|(slot, id)| slot.unsigned_abs() == 10 && *id / 10_000 == 109)
 }
 
@@ -546,10 +630,16 @@ fn guardian_contact_block(
     deadly: bool,
     job: u16,
 ) -> Option<openstory_protocol::GuardianSkill> {
-    if avoided != Some(false) || attack_index.is_some() || magic || deadly { return None; }
-    if character_can_use_skill(job, 1_120_005) { Some(openstory_protocol::GuardianSkill::Hero) }
-    else if character_can_use_skill(job, 1_220_006) { Some(openstory_protocol::GuardianSkill::Paladin) }
-    else { None }
+    if avoided != Some(false) || attack_index.is_some() || magic || deadly {
+        return None;
+    }
+    if character_can_use_skill(job, 1_120_005) {
+        Some(openstory_protocol::GuardianSkill::Hero)
+    } else if character_can_use_skill(job, 1_220_006) {
+        Some(openstory_protocol::GuardianSkill::Paladin)
+    } else {
+        None
+    }
 }
 
 fn player_damage_report_packet(
@@ -560,13 +650,9 @@ fn player_damage_report_packet(
     avoided: Option<bool>,
     job: u16,
 ) -> Vec<u8> {
-    if let Some(skill) = guardian_contact_block(
-        avoided,
-        touch.attack_index,
-        touch.magic,
-        touch.deadly,
-        job,
-    ) {
+    if let Some(skill) =
+        guardian_contact_block(avoided, touch.attack_index, touch.magic, touch.deadly, job)
+    {
         openstory_protocol::guardian_block_damage_packet(
             timestamp,
             touch.mob_id,
@@ -619,40 +705,69 @@ fn player_damage_after_buffs(
     skills: &HashMap<i32, openstory_protocol::SkillEntry>,
     buffs: &CharacterBuffs,
 ) -> i32 {
-    if damage <= 0 || touch.deadly { return damage; }
+    if damage <= 0 || touch.deadly {
+        return damage;
+    }
     let now = Instant::now();
     let active = |group, mask| buffs.get_active(&character_buff_key(group, mask), now);
     let divine_body = active(openstory_protocol::BuffMaskGroup::First, 0x1000_0000).is_some();
-    let invincible = if touch.magic { 0 } else {
-        active(openstory_protocol::BuffMaskGroup::Second, 0x8000_0000_0000).map_or(0, |buff| i32::from(buff.value))
+    let invincible = if touch.magic {
+        0
+    } else {
+        active(openstory_protocol::BuffMaskGroup::Second, 0x8000_0000_0000)
+            .map_or(0, |buff| i32::from(buff.value))
     };
     let mut power_guard = 0;
     let mut boss = false;
     let mut reflect_cap = 0;
     if touch.attack_index.is_none()
         && let Some(guard) = active(openstory_protocol::BuffMaskGroup::Second, 0x1000_0000_0000)
-        && let Some(info) = mob_archive.root().resolve(&format!("{:07}.img/info", touch.mob_id)).ok().flatten()
+        && let Some(info) = mob_archive
+            .root()
+            .resolve(&format!("{:07}.img/info", touch.mob_id))
+            .ok()
+            .flatten()
     {
         boss = integer_property(&info, "boss").unwrap_or(0) != 0;
-        reflect_cap = (integer_property(&info, "maxHP").unwrap_or(0).max(0) / 10).min(i64::from(i32::MAX)) as i32;
+        reflect_cap = (integer_property(&info, "maxHP").unwrap_or(0).max(0) / 10)
+            .min(i64::from(i32::MAX)) as i32;
         power_guard = i32::from(guard.value);
     }
-    let combo = active(openstory_protocol::BuffMaskGroup::First, 0x40_0000_0000).map_or(1000, |buff| i32::from(buff.value));
+    let combo = active(openstory_protocol::BuffMaskGroup::First, 0x40_0000_0000)
+        .map_or(1000, |buff| i32::from(buff.value));
     let achilles = apply_achilles_damage(1000, character, skill_archive, skills);
     let high_defense = if character_can_use_skill(character.stats.job, 21_120_004) {
         learned_skill_level(skill_archive, skills, 21_120_004)
-            .and_then(|level| integer_property(&level, "x")).unwrap_or(1000).clamp(0, 1000) as i32
-    } else { 1000 };
+            .and_then(|level| integer_property(&level, "x"))
+            .unwrap_or(1000)
+            .clamp(0, 1000) as i32
+    } else {
+        1000
+    };
     let meso_guard = openstory_core::combat::meso_guard_applies(
-        active(openstory_protocol::BuffMaskGroup::Second, 0x1000_0000_0000_0000).is_some(),
+        active(
+            openstory_protocol::BuffMaskGroup::Second,
+            0x1000_0000_0000_0000,
+        )
+        .is_some(),
         active(openstory_protocol::BuffMaskGroup::Second, 0x0200_0000_0000).is_some(),
         touch.mp_burn,
     );
-    apply_client_damage_reductions(damage, touch, divine_body, openstory_core::combat::IncomingDamageModifiers {
-        invincible_percent: invincible, power_guard_percent: power_guard, power_guard_boss: boss,
-        power_guard_reflect_cap: reflect_cap, combo_barrier_per_mille: combo,
-        achilles_per_mille: achilles, high_defense_per_mille: high_defense, meso_guard,
-    })
+    apply_client_damage_reductions(
+        damage,
+        touch,
+        divine_body,
+        openstory_core::combat::IncomingDamageModifiers {
+            invincible_percent: invincible,
+            power_guard_percent: power_guard,
+            power_guard_boss: boss,
+            power_guard_reflect_cap: reflect_cap,
+            combo_barrier_per_mille: combo,
+            achilles_per_mille: achilles,
+            high_defense_per_mille: high_defense,
+            meso_guard,
+        },
+    )
 }
 
 fn apply_client_damage_reductions(
@@ -678,7 +793,9 @@ const SKILL_ENERGY_CHARGE: i32 = 5_110_001;
 const SKILL_THUNDER_ENERGY_CHARGE: i32 = 15_100_004;
 
 fn energy_charge_skill(job: u16) -> Option<i32> {
-    [SKILL_ENERGY_CHARGE, SKILL_THUNDER_ENERGY_CHARGE].into_iter().find(|id| character_can_use_skill(job, *id))
+    [SKILL_ENERGY_CHARGE, SKILL_THUNDER_ENERGY_CHARGE]
+        .into_iter()
+        .find(|id| character_can_use_skill(job, *id))
 }
 
 fn update_energy_charge(buffs: &mut CharacterBuffs, value: i16, job: u16, now: Instant) {
@@ -689,7 +806,13 @@ fn update_energy_charge(buffs: &mut CharacterBuffs, value: i16, job: u16, now: I
     // Cosmic puts the changing gauge value in the source field, not a skill ID.
     buffs.cancel_masks(BUFFSTAT_ENERGY_CHARGE, 0);
     if value > 0 {
-        buffs.apply(key, value, energy_charge_skill(job).unwrap_or(SKILL_ENERGY_CHARGE), 0, now);
+        buffs.apply(
+            key,
+            if value == 10_000 { 15_000 } else { value },
+            energy_charge_skill(job).unwrap_or(SKILL_ENERGY_CHARGE),
+            0,
+            now,
+        );
     }
 }
 
@@ -705,6 +828,32 @@ fn energy_charge_active(buffs: &CharacterBuffs, now: Instant) -> bool {
         .is_some_and(|buff| buff.value >= 15_000)
 }
 
+fn shockwave_transformation_active(buffs: &CharacterBuffs, now: Instant) -> bool {
+    buffs.get_active(&character_buff_key(openstory_protocol::BuffMaskGroup::Second, 0x2), now)
+        .is_some_and(|buff| matches!(buff.skill_id, 5_111_005 | 5_121_003))
+}
+
+fn burst_fire_replaces_double_shot(
+    skill_id: i32,
+    job: u16,
+    weapon_id: Option<i32>,
+    skills: &HashMap<i32, openstory_protocol::SkillEntry>,
+) -> bool {
+    skill_id == 5_001_003
+        && character_can_use_skill(job, 5_210_000)
+        && weapon_id.is_some_and(|weapon| weapon / 10_000 == 149)
+        && skills.get(&5_210_000).is_some_and(|skill| skill.level > 0)
+}
+
+fn prioritize_homing_target(
+    targets: &mut Vec<(i32, MobTraits, (f64, f64))>,
+    marked: i32,
+    maximum: usize,
+) {
+    targets.sort_by_key(|(id, _, _)| *id != marked);
+    targets.truncate(maximum);
+}
+
 fn energy_charge_bonuses(
     archive: &NxArchive,
     skills: &HashMap<i32, openstory_protocol::SkillEntry>,
@@ -712,7 +861,8 @@ fn energy_charge_bonuses(
     buffs: &CharacterBuffs,
     now: Instant,
 ) -> (i64, i64, i64) {
-    let Some(skill_id) = energy_charge_skill(job).filter(|_| energy_charge_active(buffs, now)) else {
+    let Some(skill_id) = energy_charge_skill(job).filter(|_| energy_charge_active(buffs, now))
+    else {
         return (0, 0, 0);
     };
     let Some(level) = learned_skill_level(archive, skills, skill_id) else {
@@ -725,17 +875,50 @@ fn energy_charge_bonuses(
     )
 }
 
-
-
-
-
-fn echo_attack_total(total: i64, buffs: &CharacterBuffs, now: Instant, cap: i64) -> i64 {
-    let echo = buffs.total_value(&character_buff_key(openstory_protocol::BuffMaskGroup::Second, 0x8000), now).clamp(0, 100);
-    total.saturating_add(total.saturating_mul(echo) / 100).clamp(0, cap)
+fn energy_charge_stance(
+    archive: &NxArchive,
+    skills: &HashMap<i32, openstory_protocol::SkillEntry>,
+    job: u16,
+    buffs: &CharacterBuffs,
+    now: Instant,
+) -> f64 {
+    if !energy_charge_active(buffs, now) { return 0.0; }
+    energy_charge_skill(job)
+        .and_then(|id| learned_skill_level(archive, skills, id))
+        .and_then(|level| integer_property(&level, "prop"))
+        .unwrap_or(0).clamp(0, 100) as f64 / 100.0
 }
 
-fn magic_element_after_reset(element: Option<u8>, magic: bool, buffs: &CharacterBuffs, now: Instant) -> Option<u8> {
-    if magic && buffs.get_active(&character_buff_key(openstory_protocol::BuffMaskGroup::First, 0x2_0000_0000), now).is_some() { None } else { element }
+fn echo_attack_total(total: i64, buffs: &CharacterBuffs, now: Instant, cap: i64) -> i64 {
+    let echo = buffs
+        .total_value(
+            &character_buff_key(openstory_protocol::BuffMaskGroup::Second, 0x8000),
+            now,
+        )
+        .clamp(0, 100);
+    total
+        .saturating_add(total.saturating_mul(echo) / 100)
+        .clamp(0, cap)
+}
+
+fn magic_element_after_reset(
+    element: Option<u8>,
+    magic: bool,
+    buffs: &CharacterBuffs,
+    now: Instant,
+) -> Option<u8> {
+    if magic
+        && buffs
+            .get_active(
+                &character_buff_key(openstory_protocol::BuffMaskGroup::First, 0x2_0000_0000),
+                now,
+            )
+            .is_some()
+    {
+        None
+    } else {
+        element
+    }
 }
 
 fn unarmed_heal_attack_stats(
@@ -810,7 +993,9 @@ fn unarmed_heal_attack_stats(
     luck = luck
         .saturating_add(luck.saturating_mul(maple_warrior) / 100)
         .min(999);
-    magic_total = magic_total.saturating_add(intelligence.saturating_sub(original_intelligence)).min(2000);
+    magic_total = magic_total
+        .saturating_add(intelligence.saturating_sub(original_intelligence))
+        .min(2000);
     magic_total = echo_attack_total(magic_total, buffs, Instant::now(), 2000);
     BasicAttackStats {
         physical_basis: None,
@@ -965,7 +1150,12 @@ fn combat_hit_chance(
     target_level: i32,
     avoidability: f64,
 ) -> f64 {
-    openstory_core::combat::player_physical_hit_chance(accuracy, attacker_level, target_level, avoidability)
+    openstory_core::combat::player_physical_hit_chance(
+        accuracy,
+        attacker_level,
+        target_level,
+        avoidability,
+    )
 }
 
 fn parse_mob_elemental_resistances(value: &str) -> [u8; 6] {
@@ -983,11 +1173,6 @@ fn base_character_accuracy(job: u16, dexterity: i64, luck: i64) -> i32 {
     let (dex_factor, luck_factor) = if ranged_class { (0.6, 0.3) } else { (0.8, 0.5) };
     (dexterity as f64 * dex_factor + luck as f64 * luck_factor) as i32
 }
-
-
-
-
-
 
 fn shadow_partner_damage_percent(
     archive: &NxArchive,
@@ -1062,9 +1247,9 @@ fn bow_expert_minimum_critical_bonus(
     integer_property(&level, "criticaldamageMin")
         .map(|value| value.max(0) as f64 / 100.0)
         .unwrap_or_else(|| {
-            skills
-                .get(&BOW_EXPERT)
-                .map_or(0.0, |skill| (f64::from(skill.level) / 30.0).clamp(0.0, 1.0) * 0.15)
+            skills.get(&BOW_EXPERT).map_or(0.0, |skill| {
+                (f64::from(skill.level) / 30.0).clamp(0.0, 1.0) * 0.15
+            })
         })
 }
 
@@ -1078,7 +1263,17 @@ fn basic_attack_stats(
     active_buffs: &CharacterBuffs,
     forced_stats: &ForcedEquipmentStats,
 ) -> Result<Option<BasicAttackStats>, String> {
-    basic_attack_stats_inner(character, inventory, archive, item_archive, skill_archive, skills, active_buffs, forced_stats, false)
+    basic_attack_stats_inner(
+        character,
+        inventory,
+        archive,
+        item_archive,
+        skill_archive,
+        skills,
+        active_buffs,
+        forced_stats,
+        false,
+    )
 }
 
 fn basic_attack_stats_inner(
@@ -1093,7 +1288,9 @@ fn basic_attack_stats_inner(
     summon_without_weapon: bool,
 ) -> Result<Option<BasicAttackStats>, String> {
     let weapon_id = equipped_weapon_id(&character.look);
-    let unarmed_pirate = weapon_id.is_none() && matches!(character.stats.job / 100, 5 | 15) && !summon_without_weapon;
+    let unarmed_pirate = weapon_id.is_none()
+        && matches!(character.stats.job / 100, 5 | 15)
+        && !summon_without_weapon;
     if weapon_id.is_none() && !summon_without_weapon && !unarmed_pirate {
         return Ok(None);
     }
@@ -1101,18 +1298,35 @@ fn basic_attack_stats_inner(
     let weapon_type = weapon_id.map_or(if unarmed_pirate { 0 } else { 130 }, |id| id / 10_000);
     let weapon_info = if let Some(weapon_id) = weapon_id {
         let weapon_path = format!("Weapon/0{weapon_id}.img");
-        let weapon_image = archive.root().resolve(&weapon_path)
+        let weapon_image = archive
+            .root()
+            .resolve(&weapon_path)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("weapon node {weapon_path:?} was not found"))?;
-        Some(weapon_image.child("info")
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("weapon {weapon_id} has no info node"))?)
-    } else { None };
-    let attack_class = weapon_info.as_ref().and_then(|info| integer_property(info, "attack"))
+        Some(
+            weapon_image
+                .child("info")
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("weapon {weapon_id} has no info node"))?,
+        )
+    } else {
+        None
+    };
+    let attack_class = weapon_info
+        .as_ref()
+        .and_then(|info| integer_property(info, "attack"))
         .and_then(|value| u8::try_from(value).ok())
         .filter(|value| *value != 0)
-        .unwrap_or_else(|| if unarmed_pirate { 7 } else { fallback_weapon_attack_class(weapon_type) });
-    let weapon_attack_speed = weapon_info.as_ref().and_then(|info| integer_property(info, "attackSpeed"))
+        .unwrap_or_else(|| {
+            if unarmed_pirate {
+                7
+            } else {
+                fallback_weapon_attack_class(weapon_type)
+            }
+        });
+    let weapon_attack_speed = weapon_info
+        .as_ref()
+        .and_then(|info| integer_property(info, "attackSpeed"))
         .and_then(|value| i8::try_from(value).ok())
         .filter(|value| *value != 0)
         .unwrap_or(6);
@@ -1120,22 +1334,23 @@ fn basic_attack_stats_inner(
         attack_speed_with_booster(weapon_attack_speed, active_buffs, false, Instant::now());
     let projectile_prefix = weapon_projectile_prefix(weapon_type);
     let projectile = inventory.and_then(|inventory| {
-        let prefix = projectile_prefix?;
+        projectile_prefix?;
         inventory
             .items
             .iter()
             .filter(|item| {
                 item.inventory_type == openstory_protocol::InventoryType::Use
                     && item.count > 0
-                    && item.item_id / 1_000 == prefix
+                    && weapon_projectile_matches(weapon_type, item.item_id)
             })
             .min_by_key(|item| item.slot)
     });
-    let attack_type = if projectile.is_some() {
-        openstory_protocol::AttackType::Ranged
-    } else {
-        openstory_protocol::AttackType::Close
-    };
+    let attack_type = weapon_attack_type(
+        projectile.is_some(),
+        weapon_type,
+        active_buffs,
+        Instant::now(),
+    );
 
     let mut strength = i64::from(character.stats.strength);
     let mut dexterity = i64::from(character.stats.dexterity);
@@ -1268,8 +1483,15 @@ fn basic_attack_stats_inner(
     magic_total = magic_total.saturating_add(magic_attack_buff);
 
     let (primary, secondary) = physical_attack_attributes(
-        if weapon_id.is_none() { 0 } else { character.stats.job },
-        weapon_type, strength, dexterity, luck,
+        if weapon_id.is_none() {
+            0
+        } else {
+            character.stats.job
+        },
+        weapon_type,
+        strength,
+        dexterity,
+        luck,
     );
     let multiplier = weapon_damage_multiplier(weapon_type);
     let mut mastery = v83_skill_mastery(0);
@@ -1332,14 +1554,13 @@ fn basic_attack_stats_inner(
         weapon_attack = i64::from(value);
     }
     if unarmed_pirate {
-        weapon_attack = weapon_attack.saturating_add(((2 * i64::from(character.stats.level) + 31) / 3).min(31));
+        weapon_attack =
+            weapon_attack.saturating_add(((2 * i64::from(character.stats.level) + 31) / 3).min(31));
     } else if weapon_id.is_none() {
         weapon_attack = weapon_attack.max(14);
     }
     if let Some(value) = forced_stats.magic_attack {
-        magic_total = intelligence
-            .saturating_add(i64::from(value))
-            .min(2000);
+        magic_total = intelligence.saturating_add(i64::from(value)).min(2000);
     }
 
     weapon_attack = echo_attack_total(weapon_attack, active_buffs, now, 999);
@@ -1357,8 +1578,16 @@ fn basic_attack_stats_inner(
             integer_property(&level, "damage").unwrap_or(0) as f64 / 100.0
         });
     let multiplier = if unarmed_pirate {
-        if matches!(character.stats.job, 500 | 1500) { 3.0 } else { 4.2 }
-    } else if weapon_type == 133 && !matches!(character.stats.job / 100, 4 | 14) { 4.0 } else { multiplier };
+        if matches!(character.stats.job, 500 | 1500) {
+            3.0
+        } else {
+            4.2
+        }
+    } else if weapon_type == 133 && !matches!(character.stats.job / 100, 4 | 14) {
+        4.0
+    } else {
+        multiplier
+    };
     let primary = primary as f64 * multiplier;
     let damage_factor = weapon_attack as f64 / 100.0 * (1.0 + damage_percent);
     let minimum_damage = (primary * 0.9 * mastery + secondary as f64) * damage_factor;
@@ -1385,7 +1614,13 @@ fn basic_attack_stats_inner(
         + bow_expert_minimum_critical_bonus(skill_archive, skills, character.stats.job);
 
     Ok(Some(BasicAttackStats {
-        physical_basis: Some(PhysicalDamageBasis { strength, dexterity, luck, mastery, factor: damage_factor }),
+        physical_basis: Some(PhysicalDamageBasis {
+            strength,
+            dexterity,
+            luck,
+            mastery,
+            factor: damage_factor,
+        }),
         is_skill: false,
         weapon_type,
         attack_type,
@@ -1409,8 +1644,6 @@ fn basic_attack_stats_inner(
         critical_multiplier,
     }))
 }
-
-
 
 fn physical_critical_stats(
     skill_archive: &NxArchive,
@@ -1462,7 +1695,12 @@ fn stun_mastery_stats(
     ))
 }
 
-fn apply_stun_mastery(attack: &mut BasicAttackStats, stunned: bool, mastery: Option<(f64, f64)>, sharp_eyes: bool) {
+fn apply_stun_mastery(
+    attack: &mut BasicAttackStats,
+    stunned: bool,
+    mastery: Option<(f64, f64)>,
+    sharp_eyes: bool,
+) {
     if stunned && let Some((chance, multiplier)) = mastery {
         attack.critical = (attack.critical + chance).clamp(0.0, 1.0);
         let bonus = (multiplier - 1.0).max(0.0) + if sharp_eyes { 1.0 } else { 0.0 };
@@ -1506,12 +1744,8 @@ fn status_detail_accuracy(
     let angel_blessing_accuracy = learned_skill_level(skill_archive, skills, 12)
         .and_then(|level| integer_property(&level, "z"))
         .unwrap_or(0);
-    let passive_accuracy = explorer_passive_accuracy_and_avoidability(
-        skill_archive,
-        skills,
-        character.stats.job,
-    )
-    .0;
+    let passive_accuracy =
+        explorer_passive_accuracy_and_avoidability(skill_archive, skills, character.stats.job).0;
     let buff_accuracy = i64::from(character_buff_value(
         active_buffs,
         openstory_protocol::BuffMaskGroup::Second,
@@ -1552,10 +1786,20 @@ fn status_detail_combat_values(
     let clamp = |value: f64| value.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
     let equipment_stats = player_equipment_stats(character, inventory, character_archive);
     let accuracy = attack.map_or_else(
-        || forced_stats.accuracy.map_or_else(
-            || status_detail_accuracy(character, &equipment_stats, skill_archive, skills, active_buffs),
-            i32::from,
-        ),
+        || {
+            forced_stats.accuracy.map_or_else(
+                || {
+                    status_detail_accuracy(
+                        character,
+                        &equipment_stats,
+                        skill_archive,
+                        skills,
+                        active_buffs,
+                    )
+                },
+                i32::from,
+            )
+        },
         |attack| attack.accuracy,
     );
     let weapon_defense = forced_stats.weapon_defense.map_or_else(
@@ -1634,7 +1878,6 @@ fn status_detail_combat_values(
 
 // v83 spell power and spell mastery come from the cast skill's level data.
 
-
 fn apply_special_skill_damage_range(attack: &mut BasicAttackStats, skill_id: i32) {
     if attack.attack_type == openstory_protocol::AttackType::Ranged
         && matches!(skill_id, 4_001_344 | 4_121_007 | 14_001_004)
@@ -1647,15 +1890,15 @@ fn apply_special_skill_damage_range(attack: &mut BasicAttackStats, skill_id: i32
     }
 }
 
-
-
-
-
 /// Resolve weapon-specific swing/stab and special physical ranges once the
 /// actual attack animation has been selected.
 fn apply_physical_attack_stance(attack: &mut BasicAttackStats, skill_id: i32, stance: u8) {
-    let Some(basis) = attack.physical_basis else { return; };
-    if attack.magic_damage || matches!(skill_id, 4_001_344 | 4_121_007 | 14_001_004) { return; }
+    let Some(basis) = attack.physical_basis else {
+        return;
+    };
+    if attack.magic_damage || matches!(skill_id, 4_001_344 | 4_121_007 | 14_001_004) {
+        return;
+    }
     let stab = matches!(stance, 15..=20);
     let strength = basis.strength.max(0) as f64;
     let dex = basis.dexterity.max(0) as f64;
@@ -1664,17 +1907,43 @@ fn apply_physical_attack_stance(attack: &mut BasicAttackStats, skill_id: i32, st
         (dex * 3.4, strength, 0.1, basis.factor / 1.5)
     } else if skill_id == 1_311_006 {
         (strength * 4.0, dex, basis.mastery, basis.factor)
-    } else if attack.weapon_type == 147 && attack.attack_type == openstory_protocol::AttackType::Close {
+    } else if attack.weapon_type == 147
+        && attack.attack_type == openstory_protocol::AttackType::Close
+    {
         // Claw punching uses 10%, without the usual 0.9 mastery factor.
         attack.minimum_damage = (luck * 0.1 + strength + dex) * basis.factor / 1.5;
         attack.maximum_damage = (luck + strength + dex) * basis.factor / 1.5;
         return;
     } else {
         let multiplier = match attack.weapon_type {
-            131 | 132 | 137 | 138 => if stab { 3.2 } else { 4.4 },
-            141 | 142 => if stab { 3.4 } else { 4.8 },
-            143 => if stab { 5.0 } else { 3.0 },
-            144 => if stab { 3.0 } else { 5.0 },
+            131 | 132 | 137 | 138 => {
+                if stab {
+                    3.2
+                } else {
+                    4.4
+                }
+            }
+            141 | 142 => {
+                if stab {
+                    3.4
+                } else {
+                    4.8
+                }
+            }
+            143 => {
+                if stab {
+                    5.0
+                } else {
+                    3.0
+                }
+            }
+            144 => {
+                if stab {
+                    3.0
+                } else {
+                    5.0
+                }
+            }
             _ => return,
         };
         (strength * multiplier, dex, basis.mastery, basis.factor)
@@ -1683,11 +1952,22 @@ fn apply_physical_attack_stance(attack: &mut BasicAttackStats, skill_id: i32, st
     attack.maximum_damage = (primary + secondary) * factor;
 }
 
-fn apply_special_elemental_modifier(attack: &mut BasicAttackStats, mob: MobTraits, charge_level: Option<i32>, skill_id: i32, skill_level: u8) {
-    let Some(element) = attack.element else { return; };
-    let Some(index) = elemental_resistance_index(element) else { return; };
+fn apply_special_elemental_modifier(
+    attack: &mut BasicAttackStats,
+    mob: MobTraits,
+    charge_level: Option<i32>,
+    skill_id: i32,
+    skill_level: u8,
+) {
+    let Some(element) = attack.element else {
+        return;
+    };
+    let Some(index) = elemental_resistance_index(element) else {
+        return;
+    };
     let resistance = mob.elemental_resistances[index];
-    let generic = openstory_core::combat::elemental_effectiveness(Some(element), mob.elemental_resistances);
+    let generic =
+        openstory_core::combat::elemental_effectiveness(Some(element), mob.elemental_resistances);
     let special = if let Some(level) = charge_level.filter(|_| !attack.magic_damage) {
         match (element.to_ascii_uppercase(), resistance) {
             (b'H', 3) => Some(1.2 + f64::from(level) * 0.015),
@@ -1697,10 +1977,17 @@ fn apply_special_elemental_modifier(attack: &mut BasicAttackStats, mob: MobTrait
             _ => None,
         }
     } else if matches!(skill_id, 3_111_003 | 3_211_003) {
-        match resistance { 3 => Some(1.1 + f64::from(skill_level) * 0.005),
-            2 => Some(0.9 - f64::from(skill_level) * 0.005), _ => None }
-    } else { None };
-    if let Some(special) = special && generic > 0.0 {
+        match resistance {
+            3 => Some(1.1 + f64::from(skill_level) * 0.005),
+            2 => Some(0.9 - f64::from(skill_level) * 0.005),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(special) = special
+        && generic > 0.0
+    {
         attack.minimum_damage *= special.max(0.0) / generic;
         attack.maximum_damage *= special.max(0.0) / generic;
     }
@@ -1726,41 +2013,48 @@ fn basic_attack_damage(
     basic_attack_damage_with_options(scene, attack, mob, 1.0, false)
 }
 
-fn basic_attack_damage_with_options(scene: &mut MapSceneRuntime, attack: BasicAttackStats, mob: MobTraits, after_multiplier: f64, critical_replaces_bonus: bool) -> (i32, bool) {
-    let result: AttackDamageOutcome = openstory_core::combat::calculate_player_attack_damage_with_options(
-        PlayerAttackDamageInput {
-            is_skill: attack.is_skill,
-            attack_type_is_magic: attack.attack_type == openstory_protocol::AttackType::Magic,
-            magic_damage: attack.magic_damage,
-            fixed_damage: attack.fixed_damage,
-            skill_damage_multiplier: attack.skill_damage_multiplier,
-            critical_chance: attack.critical,
-            critical_minimum_multiplier: attack.critical_minimum_multiplier,
-            critical_multiplier: attack.critical_multiplier,
-            element: attack.element,
-            minimum_damage: attack.minimum_damage,
-            maximum_damage: attack.maximum_damage,
-            level: attack.level,
-            total_intelligence: attack.total_intelligence,
-            total_luck: attack.total_luck,
-            accuracy: attack.accuracy,
-        },
-        MobDefenseInput {
-            invincible: mob.invincible,
-            only_normal_attack: mob.only_normal_attack,
-            weapon_immune: mob.weapon_immune,
-            magic_immune: mob.magic_immune,
-            fixed_damage: mob.fixed_damage,
-            elemental_resistances: mob.elemental_resistances,
-            level: mob.level,
-            physical_defense: mob.physical_defense,
-            magic_defense: mob.magic_defense,
-            avoidability: mob.avoid,
-        },
-        after_multiplier,
-        critical_replaces_bonus,
-        || scene.next_attack_random(),
-    );
+fn basic_attack_damage_with_options(
+    scene: &mut MapSceneRuntime,
+    attack: BasicAttackStats,
+    mob: MobTraits,
+    after_multiplier: f64,
+    critical_replaces_bonus: bool,
+) -> (i32, bool) {
+    let result: AttackDamageOutcome =
+        openstory_core::combat::calculate_player_attack_damage_with_options(
+            PlayerAttackDamageInput {
+                is_skill: attack.is_skill,
+                attack_type_is_magic: attack.attack_type == openstory_protocol::AttackType::Magic,
+                magic_damage: attack.magic_damage,
+                fixed_damage: attack.fixed_damage,
+                skill_damage_multiplier: attack.skill_damage_multiplier,
+                critical_chance: attack.critical,
+                critical_minimum_multiplier: attack.critical_minimum_multiplier,
+                critical_multiplier: attack.critical_multiplier,
+                element: attack.element,
+                minimum_damage: attack.minimum_damage,
+                maximum_damage: attack.maximum_damage,
+                level: attack.level,
+                total_intelligence: attack.total_intelligence,
+                total_luck: attack.total_luck,
+                accuracy: attack.accuracy,
+            },
+            MobDefenseInput {
+                invincible: mob.invincible,
+                only_normal_attack: mob.only_normal_attack,
+                weapon_immune: mob.weapon_immune,
+                magic_immune: mob.magic_immune,
+                fixed_damage: mob.fixed_damage,
+                elemental_resistances: mob.elemental_resistances,
+                level: mob.level,
+                physical_defense: mob.physical_defense,
+                magic_defense: mob.magic_defense,
+                avoidability: mob.avoid,
+            },
+            after_multiplier,
+            critical_replaces_bonus,
+            || scene.next_attack_random(),
+        );
     (result.damage, result.critical)
 }
 
@@ -1827,7 +2121,8 @@ fn character_weapon_attack_stances(
             146 => 4,
             140..=142 => 5,
             137..=138 => 6,
-            147..=148 => 7,
+            147 => 7,
+            148 => 8,
             149 => 9,
             _ => 0,
         });
@@ -1838,14 +2133,10 @@ fn character_weapon_attack_stances(
         4 => CROSSBOW,
         5 => TWO_HANDED,
         6 => MAGIC,
-        7 => CLAW,
+        7 | 8 => CLAW,
         9 => GUN,
         _ => &[],
     })
 }
-
-
-
-
 
 // Final Attack follows a qualifying damaging skill with the matching weapon.

@@ -282,10 +282,28 @@ impl ClientApp {
             .filter_map(|entry| mob_disease_skill_parts(entry.skill_id))
             .collect::<HashSet<_>>();
         let now = Instant::now();
+        if let Some(target) = update.homing_target {
+            let marker = (target > 0)
+                .then(|| self.load_skill_point_effect(5_211_006).ok().flatten())
+                .flatten();
+            if let Some(scene) = self.map_scene.as_mut() {
+                scene.homing_target = (target > 0).then_some(target);
+                scene.homing_marker = marker.map(|frames| MapScreenEffect {
+                    frames,
+                    frame_index: 0,
+                    elapsed: Duration::ZERO,
+                });
+            }
+        }
         // A charge can contribute more than the WK_CHARGE stat. Clear the old
         // source once before applying any entries, regardless of their flags.
         prepare_charge_buff_update(&mut self.active_buffs, &update.entries);
         for entry in update.entries {
+            if entry.key.group == openstory_protocol::BuffMaskGroup::First
+                && entry.key.flag == 0x0080_0000_0000_0000
+            {
+                continue;
+            }
             if entry.key.group == openstory_protocol::BuffMaskGroup::First
                 && entry.key.flag == BUFFSTAT_ENERGY_CHARGE
             {
@@ -405,6 +423,12 @@ impl ClientApp {
     ) {
         let mount_cancelled = update.first_mask & STATUS_MONSTER_RIDING != 0;
         let combo_cancelled = update.second_mask & BUFFSTAT_COMBO != 0;
+        if update.first_mask & 0x0080_0000_0000_0000 != 0
+            && let Some(scene) = self.map_scene.as_mut()
+        {
+            scene.homing_target = None;
+            scene.homing_marker = None;
+        }
         self.active_buffs
             .cancel_masks(update.first_mask, update.second_mask);
         if combo_cancelled {
@@ -677,7 +701,14 @@ impl ClientApp {
             let (mp_percent, _) =
                 elemental_amplification(&self.skill_archive, &self.skills, character.stats.job);
             checked_skill.mp_cost = effective_skill_mp_cost(&skill, mp_percent, &self.active_buffs);
-            if skill_use_block_reason(&checked_skill, character, self.inventory.as_ref()).is_some()
+            if skill_use_block_reason(
+                &checked_skill,
+                character,
+                self.inventory.as_ref(),
+                &self.active_buffs,
+                now,
+            )
+            .is_some()
             {
                 // Keep the skill armed while its MP or another use requirement
                 // is unavailable; the next frame checks again.

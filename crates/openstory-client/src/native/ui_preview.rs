@@ -1696,6 +1696,7 @@ fn geometry_report(name: &str, scene: &LoginSceneAssets, width: u32, height: u32
                 | "panel-skill-inventory-beginner"
                 | "panel-skill-inventory-beginner-job"
                 | "panel-skill-tooltip"
+                | "panel-skill-tooltip-mp-recovery"
                 | "panel-skill-tooltip-unlearned"
                 | "panel-skill-tooltip-max-level"
                 | "panel-skill-tooltip-edge"

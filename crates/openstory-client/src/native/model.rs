@@ -1,5 +1,6 @@
 #[derive(Default)]
 struct GameplayInput {
+    last_horizontal_tap: Option<(i32, Instant)>,
     left: bool,
     right: bool,
     up: bool,
@@ -13,6 +14,45 @@ struct GameplayInput {
     held_bindings: HashMap<PhysicalKey, openstory_protocol::KeyBinding>,
     charged_skill: Option<(i32, Instant)>,
     released_skill_charge: Option<(i32, i32)>,
+}
+
+impl GameplayInput {
+    fn horizontal_double_tap(&mut self, direction: i32, now: Instant) -> bool {
+        let held = if direction == 200 {
+            self.left
+        } else {
+            self.right
+        };
+        if held {
+            return false;
+        }
+        let double = self.last_horizontal_tap.is_some_and(|(previous, time)| {
+            previous == direction
+                && now.saturating_duration_since(time) <= Duration::from_millis(250)
+        });
+        self.last_horizontal_tap = if double { None } else { Some((direction, now)) };
+        double
+    }
+}
+
+#[cfg(test)]
+mod dash_input_tests {
+    use super::*;
+
+    #[test]
+    fn double_tap_requires_same_direction_release_and_short_interval() {
+        let mut input = GameplayInput::default();
+        let now = Instant::now();
+        assert!(!input.horizontal_double_tap(200, now));
+        input.left = true;
+        assert!(!input.horizontal_double_tap(200, now + Duration::from_millis(50)));
+        input.left = false;
+        assert!(input.horizontal_double_tap(200, now + Duration::from_millis(100)));
+        assert!(!input.horizontal_double_tap(201, now + Duration::from_millis(200)));
+        assert!(!input.horizontal_double_tap(200, now + Duration::from_millis(250)));
+        assert!(!input.horizontal_double_tap(200, now + Duration::from_millis(501)));
+        assert!(input.horizontal_double_tap(200, now + Duration::from_millis(600)));
+    }
 }
 
 struct ScrollingNoticeState {
@@ -277,7 +317,11 @@ struct ForcedEquipmentStats {
 
 #[derive(Clone, Copy, Debug)]
 struct MapHazard {
-    left: f64, top: f64, right: f64, bottom: f64, damage: i32,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+    damage: i32,
 }
 
 struct MapSceneData {
@@ -601,6 +645,7 @@ enum MountMotion {
     Ladder,
     Prone,
     Fly,
+    Attack(u8),
 }
 
 struct MountFrameRuntime {
@@ -626,6 +671,13 @@ struct MountLookRuntime {
 }
 
 impl MountLookRuntime {
+    fn motion_for_morph(motion: AvatarMotion) -> MountMotion {
+        if let AvatarMotion::Attack(stance) = motion {
+            MountMotion::Attack(stance)
+        } else {
+            Self::motion_for_avatar(motion)
+        }
+    }
     fn motion_for_avatar(motion: AvatarMotion) -> MountMotion {
         match motion {
             AvatarMotion::Walk => MountMotion::Walk,
@@ -1014,9 +1066,14 @@ struct MapSceneRuntime {
     local_name_label: Option<(usize, SpriteRect)>,
     local_death_art: Option<LocalDeathArtRuntime>,
     local_mount: Option<MountLookRuntime>,
+    local_morph: Option<MountLookRuntime>,
+    local_morph_id: Option<i32>,
     desired_avatar_motion: AvatarMotion,
     attack_stance: Option<u8>,
     rush_movement: Option<(f64, u16)>,
+    wings_glide: Option<(Instant, f64)>,
+    homing_target: Option<i32>,
+    homing_marker: Option<MapScreenEffect>,
     attack_animation_rate: f64,
     attack_count: u32,
     attack_random_state: u32,
@@ -1241,7 +1298,6 @@ struct PendingMobKill {
     remaining: Duration,
 }
 
-
 struct MapProjectileRuntime {
     frames: Vec<ProjectileFrameRuntime>,
     frame_index: usize,
@@ -1362,19 +1418,29 @@ fn combo_orb_art_skill(count: i32, advanced_available: bool) -> i32 {
 // around the character and advance a shared phase so the effect follows them.
 fn combo_orb_frames(art: &[ProjectileFrameRuntime], count: i32) -> Vec<ProjectileFrameRuntime> {
     let count = count.clamp(0, 10) as usize;
-    if count == 0 || art.len() < 2 { return Vec::new(); }
-    (0..24).map(|phase| {
-        let sprites = (0..count).flat_map(|orb| {
-            let angle = std::f32::consts::TAU * (phase as f32 / 24.0 + orb as f32 / count as f32);
-            let source = &art[1 + orb % (art.len() - 1)];
-            source.sprites.iter().map(move |&(texture, mut rect)| {
-                rect.x += angle.cos() * (48.0 + count.saturating_sub(5) as f32 * 5.0);
-                rect.y += angle.sin() * 15.0 - 90.0;
-                (texture, rect)
-            })
-        }).collect();
-        ProjectileFrameRuntime { delay: Duration::from_millis(75), sprites }
-    }).collect()
+    if count == 0 || art.len() < 2 {
+        return Vec::new();
+    }
+    (0..24)
+        .map(|phase| {
+            let sprites = (0..count)
+                .flat_map(|orb| {
+                    let angle =
+                        std::f32::consts::TAU * (phase as f32 / 24.0 + orb as f32 / count as f32);
+                    let source = &art[1 + orb % (art.len() - 1)];
+                    source.sprites.iter().map(move |&(texture, mut rect)| {
+                        rect.x += angle.cos() * (48.0 + count.saturating_sub(5) as f32 * 5.0);
+                        rect.y += angle.sin() * 15.0 - 90.0;
+                        (texture, rect)
+                    })
+                })
+                .collect();
+            ProjectileFrameRuntime {
+                delay: Duration::from_millis(75),
+                sprites,
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Default)]
@@ -1609,7 +1675,10 @@ impl MapReactorRuntime {
         })
     }
 
-    fn draw_sprites(&self, camera_anchor: (f64, f64)) -> impl Iterator<Item = (usize, SpriteRect)> + '_ {
+    fn draw_sprites(
+        &self,
+        camera_anchor: (f64, f64),
+    ) -> impl Iterator<Item = (usize, SpriteRect)> + '_ {
         let frame = self
             .active_frames
             .as_ref()
@@ -1908,7 +1977,11 @@ fn parse_chat_command(message: &str) -> Result<Option<ChatCommand>, &'static str
     };
     match command.to_ascii_lowercase().as_str() {
         "/petcmd" => {
-            let Some(id) = parts.next().and_then(|value| value.parse::<i8>().ok()).filter(|id| *id >= 0) else {
+            let Some(id) = parts
+                .next()
+                .and_then(|value| value.parse::<i8>().ok())
+                .filter(|id| *id >= 0)
+            else {
                 return Err("Usage: /petcmd <command ID>");
             };
             if parts.next().is_some() {
@@ -3570,10 +3643,7 @@ fn mob_head_offset(mob: &MapMobRuntime, frame: &MobFrameRuntime) -> (f32, f32) {
             })
         })
         .map_or((0.0, 0.0), |(top, left, right)| {
-            (
-                (left + right) * 0.5 - 512.0,
-                top - GAMEPLAY_CAMERA_CENTER_Y,
-            )
+            ((left + right) * 0.5 - 512.0, top - GAMEPLAY_CAMERA_CENTER_Y)
         })
 }
 
@@ -3853,18 +3923,34 @@ fn pet_has_walkable_foothold_continuation(
     going_right: bool,
     footholds: &FootholdTree,
 ) -> bool {
-    footholds.floor_across_edge(*floor, !going_right, target_x).is_some()
+    footholds
+        .floor_across_edge(*floor, !going_right, target_x)
+        .is_some()
 }
 
 // Follow the same seams as ground physics, rather than treating each slope as
 // a separate platform just because the owner is at a different height.
-fn pet_can_walk_to_floor(tree: &FootholdTree, start: u16, target: u16, target_x: f64, start_x: f64) -> bool {
-    let Some(mut floor) = tree.get(start).copied() else { return false };
+fn pet_can_walk_to_floor(
+    tree: &FootholdTree,
+    start: u16,
+    target: u16,
+    target_x: f64,
+    start_x: f64,
+) -> bool {
+    let Some(mut floor) = tree.get(start).copied() else {
+        return false;
+    };
     let left = target_x < start_x;
     for _ in 0..tree.footholds().len() {
-        if floor.id == target { return true; }
-        let Some(next) = tree.floor_across_edge(floor, left, target_x) else { return false };
-        if next.id == floor.id { return false; }
+        if floor.id == target {
+            return true;
+        }
+        let Some(next) = tree.floor_across_edge(floor, left, target_x) else {
+            return false;
+        };
+        if next.id == floor.id {
+            return false;
+        }
         floor = next;
     }
     false
@@ -4083,9 +4169,8 @@ impl MapPetRuntime {
                 .and_then(|floor| floor.ground_y(owner.0))
                 .is_some_and(|owner_ground| owner_ground > pet_ground + 1.0)
         });
-        let owner_is_on_disconnected_lower_foothold = self.loot_target.is_none()
-            && !owner_on_walkable_route
-            && owner_is_on_lower_foothold;
+        let owner_is_on_disconnected_lower_foothold =
+            self.loot_target.is_none() && !owner_on_walkable_route && owner_is_on_lower_foothold;
         const NORMAL_OWNER_LEASH: f64 = 150.0;
         const LOOT_OWNER_LEASH: f64 = 800.0;
         const NORMAL_OWNER_VERTICAL_LEASH: f64 = 60.0;
@@ -4100,7 +4185,8 @@ impl MapPetRuntime {
         } else {
             (NORMAL_OWNER_LEASH, NORMAL_OWNER_VERTICAL_LEASH)
         };
-        if owner_distance > max_owner_distance || owner_delta_y.abs() > max_owner_vertical_distance {
+        if owner_distance > max_owner_distance || owner_delta_y.abs() > max_owner_vertical_distance
+        {
             self.teleport_to_owner(owner, owner_foothold_id, owner_on_ground, footholds);
             self.loot_target = None;
             self.loot_excursion = false;
@@ -4175,9 +4261,10 @@ impl MapPetRuntime {
             (target.0 - self.body.x).abs() > 30.0 || (target.1 - self.body.y).abs() > 25.0
         }) {
             let distance = (target.0 - self.body.x).hypot(target.1 - self.body.y);
-            if self.loot_progress_target.is_none_or(|previous| {
-                (target.0 - previous.0).hypot(target.1 - previous.1) > 8.0
-            }) {
+            if self
+                .loot_progress_target
+                .is_none_or(|previous| (target.0 - previous.0).hypot(target.1 - previous.1) > 8.0)
+            {
                 self.loot_progress_target = Some(target);
                 self.best_loot_distance = distance;
                 self.loot_stuck_ticks = 0;
@@ -4598,10 +4685,9 @@ impl MapMobRuntime {
 
     fn is_stunned(&self) -> bool {
         !self.combat.guardian_stun_remaining.is_zero()
-            || self.statuses.contains(&(
-                openstory_protocol::MobStatusMaskGroup::Second,
-                0x80,
-            ))
+            || self
+                .statuses
+                .contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x80))
     }
 
     fn immobilized_motion(&self) -> MobMotion {
@@ -4613,7 +4699,9 @@ impl MapMobRuntime {
     }
 
     fn apply_immobilized_pose(&mut self) {
-        if self.dying { return; }
+        if self.dying {
+            return;
+        }
         if self.is_frozen() {
             self.body.horizontal_speed = 0.0;
             self.body.vertical_speed = 0.0;
@@ -4626,7 +4714,9 @@ impl MapMobRuntime {
             self.set_motion(MobMotion::Hit);
             self.frame_index = 0;
             self.elapsed = Duration::ZERO;
-            if self.control_mode > 0 { self.movement_dirty = true; }
+            if self.control_mode > 0 {
+                self.movement_dirty = true;
+            }
         } else if self.is_immobilized() {
             self.set_motion(self.immobilized_motion());
             if self.is_stunned() {
@@ -4637,10 +4727,11 @@ impl MapMobRuntime {
     }
 
     fn is_immobilized(&self) -> bool {
-        self.is_stunned() || [0x100, 0x20000].into_iter().any(|flag| {
-            self.statuses
-                .contains(&(openstory_protocol::MobStatusMaskGroup::Second, flag))
-        })
+        self.is_stunned()
+            || [0x100, 0x20000].into_iter().any(|flag| {
+                self.statuses
+                    .contains(&(openstory_protocol::MobStatusMaskGroup::Second, flag))
+            })
     }
 
     fn status_tint(&self) -> [f32; 3] {
@@ -4655,13 +4746,19 @@ impl MapMobRuntime {
             apply([0.5, 0.7, 1.0]);
         }
         if self.statuses.contains(&(group, 0x200)) {
-            if self.combat.status_sources.get(&(group, 0x200)).is_some_and(|source| matches!(source, 1_211_003 | 1_211_004)) {
+            if self
+                .combat
+                .status_sources
+                .get(&(group, 0x200))
+                .is_some_and(|source| matches!(source, 1_211_003 | 1_211_004))
+            {
                 apply([1.0, 0.7, 0.45]);
             } else {
                 apply([0.5, 1.0, 0.5]);
             }
         }
-        if self.statuses.contains(&(group, 0x80)) || !self.combat.guardian_stun_remaining.is_zero() {
+        if self.statuses.contains(&(group, 0x80)) || !self.combat.guardian_stun_remaining.is_zero()
+        {
             apply([1.0, 1.0, 0.5]);
         }
         if self.statuses.contains(&(group, 0x1)) || self.statuses.contains(&(group, 0x2)) {
@@ -4727,7 +4824,12 @@ impl MapMobRuntime {
         let right = f64::from(bounds.right_wall);
         let top = f64::from(bounds.top);
         let bottom = f64::from(bounds.bottom);
-        let previous = (self.body.x, self.body.y, self.server_flip, self.fly_direction);
+        let previous = (
+            self.body.x,
+            self.body.y,
+            self.server_flip,
+            self.fly_direction,
+        );
         self.body.x = self.body.x.clamp(left, right);
         self.body.y = self.body.y.clamp(top, bottom);
         if self.body.x <= left && (!self.server_flip || self.body.horizontal_speed < 0.0) {
@@ -4744,7 +4846,14 @@ impl MapMobRuntime {
             self.body.vertical_speed = 0.0;
             self.fly_direction = -1;
         }
-        if previous != (self.body.x, self.body.y, self.server_flip, self.fly_direction) {
+        if previous
+            != (
+                self.body.x,
+                self.body.y,
+                self.server_flip,
+                self.fly_direction,
+            )
+        {
             self.x = self.body.x;
             self.y = self.body.y;
             self.refresh_server_stance();
@@ -4813,8 +4922,13 @@ fn advance_mob_animation(mob: &mut MapMobRuntime, elapsed: Duration) -> bool {
         }
         mob.elapsed -= delay;
         if mob.frame_index + 1 == frame_count {
-            if mob.dying && (mob.motion == MobMotion::Die || mob.combat.self_destructing) { return true; }
-            if matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_) | MobMotion::Regen) {
+            if mob.dying && (mob.motion == MobMotion::Die || mob.combat.self_destructing) {
+                return true;
+            }
+            if matches!(
+                mob.motion,
+                MobMotion::Attack(_) | MobMotion::Skill(_) | MobMotion::Regen
+            ) {
                 let desired = if mob.is_immobilized() {
                     MobMotion::Stand
                 } else {
@@ -4870,6 +4984,7 @@ struct RemotePlayerState {
     facing_left: bool,
     hidden: bool,
     mount: Option<MountLookRuntime>,
+    morph: Option<MountLookRuntime>,
     attack_speed: i8,
     attack_animation_rate: f64,
     attack_stance: Option<u8>,
@@ -5094,9 +5209,20 @@ mod pet_chat_command_tests {
 
     #[test]
     fn pet_commands_are_parsed_and_invalid_ids_rejected() {
-        assert!(matches!(parse_chat_command("/petcmd 3"), Ok(Some(ChatCommand::PetCommand(3)))));
-        assert!(matches!(parse_chat_command("/pet hello"), Ok(Some(ChatCommand::PetChat(text))) if text == "hello"));
-        for input in ["/petcmd", "/petcmd -1", "/petcmd 128", "/petcmd 1 2", "/pet"] {
+        assert!(matches!(
+            parse_chat_command("/petcmd 3"),
+            Ok(Some(ChatCommand::PetCommand(3)))
+        ));
+        assert!(
+            matches!(parse_chat_command("/pet hello"), Ok(Some(ChatCommand::PetChat(text))) if text == "hello")
+        );
+        for input in [
+            "/petcmd",
+            "/petcmd -1",
+            "/petcmd 128",
+            "/petcmd 1 2",
+            "/pet",
+        ] {
             assert!(parse_chat_command(input).is_err());
         }
     }
@@ -5108,25 +5234,59 @@ mod ladder_endpoint_tests {
 
     #[test]
     fn nearby_holds_remain_grabbable_after_releasing_a_rope() {
-        let first = MapLadder { x: 0, y1: 0, y2: 100, is_ladder: false };
+        let first = MapLadder {
+            x: 0,
+            y1: 0,
+            y2: 100,
+            is_ladder: false,
+        };
         let second = MapLadder { x: 15, ..first };
         let holds = [first, second];
 
-        assert_eq!(find_climbable_ladder(&holds, 5, 50, true, Some(first)), Some(second));
-        assert_eq!(find_climbable_ladder(&holds, 0, 50, true, Some(first)), None);
-        assert_eq!(find_climbable_ladder(&holds, 0, 50, true, None), Some(first));
-        assert_eq!(find_climbable_ladder(&holds, 9, 50, true, None), Some(second));
-        assert_eq!(find_climbable_ladder(&holds, 15, 120, true, Some(first)), None);
+        assert_eq!(
+            find_climbable_ladder(&holds, 5, 50, true, Some(first)),
+            Some(second)
+        );
+        assert_eq!(
+            find_climbable_ladder(&holds, 0, 50, true, Some(first)),
+            None
+        );
+        assert_eq!(
+            find_climbable_ladder(&holds, 0, 50, true, None),
+            Some(first)
+        );
+        assert_eq!(
+            find_climbable_ladder(&holds, 9, 50, true, None),
+            Some(second)
+        );
+        assert_eq!(
+            find_climbable_ladder(&holds, 15, 120, true, Some(first)),
+            None
+        );
     }
 
     fn floor(x1: i16, x2: i16, y: i16) -> Foothold {
-        Foothold { id: 1, previous: 0, next: 0, layer: 0, x1, y1: y, x2, y2: y }
+        Foothold {
+            id: 1,
+            previous: 0,
+            next: 0,
+            layer: 0,
+            x1,
+            y1: y,
+            x2,
+            y2: y,
+        }
     }
 
     #[test]
     fn unsupported_ladder_and_rope_stop_at_top_and_allow_descent() {
         for is_ladder in [true, false] {
-            let ladder = MapLadder { x: 0, y1: 10, y2: 100, is_ladder };
+            let ladder = MapLadder {
+                x: 0,
+                y1: 10,
+                y2: 100,
+                is_ladder,
+            };
             // A distant floor or one that does not cross the ladder cannot support an exit.
             for foothold in [floor(-10, 10, 50), floor(1, 10, 10)] {
                 let tree = FootholdTree::new(vec![foothold]).unwrap();
@@ -5150,7 +5310,12 @@ mod ladder_endpoint_tests {
 
     #[test]
     fn platform_at_top_allows_existing_climb_exit() {
-        let ladder = MapLadder { x: 0, y1: 10, y2: 100, is_ladder: true };
+        let ladder = MapLadder {
+            x: 0,
+            y1: 10,
+            y2: 100,
+            is_ladder: true,
+        };
         let tree = FootholdTree::new(vec![floor(-10, 10, 10)]).unwrap();
         let mut body = PhysicsBody::new(0.0, 10.0);
         body.mode = PhysicsMode::Fixated;
@@ -5237,14 +5402,32 @@ mod pet_pathing_tests {
     #[test]
     fn pet_selects_next_nearby_drop_after_pickup() {
         let drop = |object_id, x| LootDropSnapshot {
-            object_id, item_id: 4_000_000, required_level: None, meso: false,
+            object_id,
+            item_id: 4_000_000,
+            required_level: None,
+            meso: false,
             pet_pickup_blocked: false,
-            x, y: 0.0, picked_up: false, pickup_attempt: None, pet_pickup_attempt: None,
+            x,
+            y: 0.0,
+            picked_up: false,
+            pickup_attempt: None,
+            pet_pickup_attempt: None,
         };
-        let pet = LootPetSnapshot { failed_drops: HashSet::new(), slot: 0, unique_id: 1, x: 200.0, y: 0.0 };
+        let pet = LootPetSnapshot {
+            failed_drops: HashSet::new(),
+            slot: 0,
+            unique_id: 1,
+            x: 200.0,
+            y: 0.0,
+        };
         let decisions = search_pet_drops(
-            (0.0, 0.0), 400.0, &[pet], &[drop(1, 200.0), drop(2, 240.0), drop(3, 50.0)],
-            [true; 5], &PetLootFilterSnapshot::default(), Instant::now(),
+            (0.0, 0.0),
+            400.0,
+            &[pet],
+            &[drop(1, 200.0), drop(2, 240.0), drop(3, 50.0)],
+            [true; 5],
+            &PetLootFilterSnapshot::default(),
+            Instant::now(),
         );
         assert_eq!(decisions[0].pickup, Some(1));
         assert_eq!(decisions[0].target, Some((2, 240.0, 0.0)));
@@ -5253,18 +5436,39 @@ mod pet_pathing_tests {
     #[test]
     fn pet_skips_failed_drops_and_selects_another() {
         let drop = |object_id, x| LootDropSnapshot {
-            object_id, item_id: 4_000_000, required_level: None, meso: false,
-            pet_pickup_blocked: false, x, y: 0.0, picked_up: false,
-            pickup_attempt: None, pet_pickup_attempt: None,
+            object_id,
+            item_id: 4_000_000,
+            required_level: None,
+            meso: false,
+            pet_pickup_blocked: false,
+            x,
+            y: 0.0,
+            picked_up: false,
+            pickup_attempt: None,
+            pet_pickup_attempt: None,
         };
         let pet = LootPetSnapshot {
-            failed_drops: HashSet::from([1]), slot: 0, unique_id: 1, x: 0.0, y: 0.0,
+            failed_drops: HashSet::from([1]),
+            slot: 0,
+            unique_id: 1,
+            x: 0.0,
+            y: 0.0,
         };
-        let search = |drops: &[LootDropSnapshot]| search_pet_drops(
-            (0.0, 0.0), 400.0, std::slice::from_ref(&pet), drops,
-            [true; 5], &PetLootFilterSnapshot::default(), Instant::now(),
+        let search = |drops: &[LootDropSnapshot]| {
+            search_pet_drops(
+                (0.0, 0.0),
+                400.0,
+                std::slice::from_ref(&pet),
+                drops,
+                [true; 5],
+                &PetLootFilterSnapshot::default(),
+                Instant::now(),
+            )
+        };
+        assert_eq!(
+            search(&[drop(1, 40.0), drop(2, 80.0)])[0].target,
+            Some((2, 80.0, 0.0))
         );
-        assert_eq!(search(&[drop(1, 40.0), drop(2, 80.0)])[0].target, Some((2, 80.0, 0.0)));
         assert_eq!(search(&[drop(1, 40.0)])[0].target, None);
         assert_eq!(search(&[drop(1, 10.0)])[0].pickup, None);
     }
@@ -5272,14 +5476,22 @@ mod pet_pathing_tests {
     #[test]
     fn connected_uneven_floors_are_a_walkable_route() {
         let floor = |id, previous, next, x1, y1, x2, y2| Foothold {
-            id, previous, next, layer: 0, x1, y1, x2, y2,
+            id,
+            previous,
+            next,
+            layer: 0,
+            x1,
+            y1,
+            x2,
+            y2,
         };
         let tree = FootholdTree::new(vec![
             floor(1, 0, 2, 0, 30, 40, 30),
             floor(2, 1, 3, 40, 30, 80, 10),
             floor(3, 2, 0, 80, 10, 120, 10),
             floor(4, 0, 0, 0, -40, 120, -40),
-        ]).unwrap();
+        ])
+        .unwrap();
         assert!(pet_can_walk_to_floor(&tree, 1, 3, 110.0, 10.0));
         assert!(pet_can_walk_to_floor(&tree, 3, 1, 10.0, 110.0));
         assert!(!pet_can_walk_to_floor(&tree, 1, 4, 110.0, 10.0));
@@ -5323,9 +5535,16 @@ mod pet_pathing_tests {
     #[test]
     fn stalled_loot_approach_is_abandoned() {
         let tree = FootholdTree::new(vec![Foothold {
-            id: 1, previous: 0, next: 0, layer: 0,
-            x1: -200, y1: 0, x2: 200, y2: 0,
-        }]).unwrap();
+            id: 1,
+            previous: 0,
+            next: 0,
+            layer: 0,
+            x1: -200,
+            y1: 0,
+            x2: 200,
+            y2: 0,
+        }])
+        .unwrap();
         let mut pet = test_pet();
         pet.body.on_ground = true;
         pet.body.foothold_id = 1;
@@ -5359,9 +5578,28 @@ mod pet_pathing_tests {
     #[test]
     fn stranded_pet_above_owner_recovers() {
         let tree = FootholdTree::new(vec![
-            Foothold { id: 1, previous: 0, next: 0, layer: 0, x1: -100, y1: 0, x2: 100, y2: 0 },
-            Foothold { id: 2, previous: 0, next: 0, layer: 0, x1: -100, y1: 80, x2: 100, y2: 80 },
-        ]).unwrap();
+            Foothold {
+                id: 1,
+                previous: 0,
+                next: 0,
+                layer: 0,
+                x1: -100,
+                y1: 0,
+                x2: 100,
+                y2: 0,
+            },
+            Foothold {
+                id: 2,
+                previous: 0,
+                next: 0,
+                layer: 0,
+                x1: -100,
+                y1: 80,
+                x2: 100,
+                y2: 80,
+            },
+        ])
+        .unwrap();
         let mut pet = test_pet();
         pet.loot_target = None;
         pet.body.on_ground = true;

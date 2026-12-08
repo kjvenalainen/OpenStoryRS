@@ -329,6 +329,7 @@ pub fn run() -> Result<(), String> {
         legacy_ui_archive,
         ui_archive,
         character_archive,
+        NxArchive::open(directory.root().join("Morph.nx")).ok(),
         npc_archive,
         mob_archive,
         effect_archive,

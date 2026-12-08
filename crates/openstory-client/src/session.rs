@@ -8,6 +8,7 @@ use openstory_protocol::{MapleCipher, MapleFrameDecoder, SessionEvent, SessionTr
 
 const HANDSHAKE_LENGTH: usize = 16;
 const READ_BUFFER_SIZE: usize = 8 * 1024;
+const MAX_COMMANDS_PER_READ: usize = 64;
 
 /// Creates the native session implementation behind the shared client-facing
 /// interface. A browser adapter can replace this factory without changing the
@@ -189,7 +190,9 @@ fn run_connected_session(
 
     let mut read_buffer = [0; READ_BUFFER_SIZE];
     loop {
-        loop {
+        // Interleave outgoing bursts with reads so server replies cannot fill
+        // the socket while a large sequence of requests is being written.
+        for _ in 0..MAX_COMMANDS_PER_READ {
             match commands.try_recv() {
                 Ok(SessionCommand::SendPacket(packet)) => {
                     debug_packet("sending", &packet);

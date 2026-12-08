@@ -665,6 +665,19 @@ impl ClientApp {
     }
 
     pub(super) fn use_skill(&mut self, skill: &SkillUiEntry) {
+        if self.active_character.as_ref().is_some_and(|character| {
+            burst_fire_replaces_double_shot(
+                skill.id,
+                character.stats.job,
+                equipped_weapon_id(&character.look),
+                &self.skills,
+            )
+        }) && let Some(mut burst) = self.skill_ui_entry_by_id(5_210_000)
+        {
+            burst.passive = false;
+            self.use_skill(&burst);
+            return;
+        }
         if character_has_buff(
             &self.active_buffs,
             openstory_protocol::BuffMaskGroup::Second,
@@ -738,6 +751,13 @@ impl ClientApp {
             );
             return;
         }
+        if skill.id == 5_111_006 && !shockwave_transformation_active(&self.active_buffs, now) {
+            self.push_chat_line(
+                "[Notice] Shockwave requires Transformation.".to_owned(),
+                [255, 215, 128],
+            );
+            return;
+        }
         if skill.id == 1_211_002
             && !self
                 .active_buffs
@@ -770,7 +790,13 @@ impl ClientApp {
             let (mp_percent, _) =
                 elemental_amplification(&self.skill_archive, &self.skills, character.stats.job);
             checked_skill.mp_cost = effective_skill_mp_cost(skill, mp_percent, &self.active_buffs);
-            skill_use_block_reason(&checked_skill, character, self.inventory.as_ref())
+            skill_use_block_reason(
+                &checked_skill,
+                character,
+                self.inventory.as_ref(),
+                &self.active_buffs,
+                now,
+            )
         });
         if let Some(reason) = block_reason {
             self.push_chat_line(format!("[Notice] {reason}"), [255, 215, 128]);
@@ -790,6 +816,13 @@ impl ClientApp {
             let frames = self.load_charged_skill_frames(skill.id).unwrap_or_default();
             if let Some(scene) = self.map_scene.as_mut() {
                 scene.show_charged_skill_effect(None, skill.id, frames);
+                if skill.id == 5_201_002 {
+                    scene.desired_avatar_motion = AvatarMotion::Walk;
+                    scene.active_avatar_frame =
+                        first_avatar_frame(&scene.avatar_frames, AvatarMotion::Walk);
+                    scene.avatar_elapsed = Duration::ZERO;
+                    scene.refresh_avatar_draws(&mut self.sprite_draws);
+                }
             }
             if let (Some(session), Some(scene)) = (self.session.as_ref(), self.map_scene.as_ref()) {
                 let packet = openstory_protocol::skill_effect_packet(
@@ -875,6 +908,17 @@ impl ClientApp {
                 .map(|session| session.send_packet(packet))
             {
                 Some(Ok(())) => {
+                    if skill.id == 5_201_005
+                        && let Some(stats) =
+                            learned_skill_level(&self.skill_archive, &self.skills, skill.id)
+                        && let Some(scene) = self.map_scene.as_mut()
+                    {
+                        let duration =
+                            integer_property(&stats, "time").unwrap_or(0).clamp(0, 60) as u64;
+                        let speed = wings_fall_speed(integer_property(&stats, "x").unwrap_or(280));
+                        scene.wings_glide = (duration > 0)
+                            .then(|| (Instant::now() + Duration::from_secs(duration), speed));
+                    }
                     if !magnet_targets.is_empty()
                         && let Some(scene) = self.map_scene.as_mut()
                     {
