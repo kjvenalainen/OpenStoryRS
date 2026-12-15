@@ -9,7 +9,7 @@ fn append_character_avatar(
     anchor_x: f32,
     anchor_y: f32,
     cache: &mut MapArtCache,
-) -> Result<(u16, Option<usize>, (f32, f32)), String> {
+) -> Result<(u16, Option<usize>, (f32, f32), Option<(f32, f32)>), String> {
     let avatar_start = sprites.len();
     let skin = look.skin;
     let body_path = format!("000020{skin:02}.img/{stance}/{frame}");
@@ -19,13 +19,13 @@ fn append_character_avatar(
         .resolve(&body_path)
         .map_err(|error| error.to_string())?
     else {
-        return Ok((100, None, (0.0, 0.0)));
+        return Ok((100, None, (0.0, 0.0), None));
     };
     let Some(body) = body_frame
         .child("body")
         .map_err(|error| error.to_string())?
     else {
-        return Ok((100, None, (0.0, 0.0)));
+        return Ok((100, None, (0.0, 0.0), None));
     };
     let delay_ms = integer_property(&body_frame, "delay")
         .and_then(|delay| u16::try_from(delay).ok())
@@ -200,15 +200,17 @@ fn append_character_avatar(
     }
 
     let anchors = avatar_equipment_anchors(&body_frame, body_position, face_offset)?;
+    let mut gun_muzzle = None;
     append_character_equipment(
         sprites, archive, look, stance, frame, anchor_x, anchor_y, anchors, cap_type, cache,
+        &mut gun_muzzle,
     )?;
     sprites[avatar_start..].sort_by_key(|sprite| sprite.depth_order);
     let face_sprite = sprites[avatar_start..]
         .iter()
         .position(|sprite| face_texture_key.as_ref() == Some(&sprite.texture_key))
         .map(|offset| avatar_start + offset);
-    Ok((delay_ms, face_sprite, face_offset))
+    Ok((delay_ms, face_sprite, face_offset, gun_muzzle))
 }
 
 #[derive(Clone, Copy)]
@@ -368,6 +370,7 @@ fn append_character_equipment(
     anchors: AvatarEquipmentAnchors,
     cap_type: AvatarCapType,
     cache: &mut MapArtCache,
+    gun_muzzle: &mut Option<(f32, f32)>,
 ) -> Result<(), String> {
     let mut equips = character_visual_equips(look);
     equips.sort_by_key(|(slot, item_id)| (*slot, *item_id));
@@ -444,10 +447,43 @@ fn append_character_equipment(
                 false,
                 cache,
             )?;
+            let visible_gun = prefix == 149 || (item_id == look.weapon_sticker_id
+                && equipped_weapon_id(look).is_some_and(|weapon| weapon / 10_000 == 149));
+            if visible_gun && let Some(sprite) = sprites.get(sprite_index)
+                && let Some((x, y)) = gun_sprite_muzzle(sprite)
+            {
+                let candidate = (x - anchor_x, y - anchor_y);
+                if gun_muzzle.is_none_or(|current| candidate.0 < current.0) {
+                    *gun_muzzle = Some(candidate);
+                }
+            }
             set_sprite_depth(sprites, sprite_index, depth);
         }
     }
     Ok(())
+}
+
+fn gun_sprite_muzzle(sprite: &DecodedSprite) -> Option<(f32, f32)> {
+    let width = sprite.texture_width as usize;
+    let height = sprite.texture_height as usize;
+    if width == 0 || height == 0 || sprite.pixels.len() < width.checked_mul(height)?.checked_mul(4)? {
+        return None;
+    }
+    for x in 0..width {
+        let mut sum = 0usize;
+        let mut count = 0usize;
+        for y in 0..height {
+            if sprite.pixels[(y * width + x) * 4 + 3] > 32 {
+                sum += y;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            return Some((sprite.rect.x + x as f32 * sprite.rect.width / width as f32,
+                sprite.rect.y + (sum as f32 / count as f32) * sprite.rect.height / height as f32));
+        }
+    }
+    None
 }
 
 /// Returns the visible item for each visual equipment slot. OpenStory's

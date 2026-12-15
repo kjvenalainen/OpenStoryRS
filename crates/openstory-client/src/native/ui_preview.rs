@@ -2134,7 +2134,7 @@ fn facial_expression_avatar_preview() {
     let archive = NxArchive::open(Path::new(&data_dir).join("Character.nx")).unwrap();
     let mut cache = MapArtCache::default();
     let mut sprites = Vec::new();
-    let (_, face_index, face_offset) = append_character_avatar(
+    let (_, face_index, face_offset, _) = append_character_avatar(
         &mut sprites,
         &archive,
         &fixture_look(),
@@ -2188,7 +2188,7 @@ fn face_accessories_render_on_avatar() {
         let mut look = fixture_look();
         look.equips.push((2, item_id));
         let mut sprites = Vec::new();
-        let (_, _, face_offset) = append_character_avatar(
+        let (_, _, face_offset, _) = append_character_avatar(
             &mut sprites,
             &archive,
             &look,

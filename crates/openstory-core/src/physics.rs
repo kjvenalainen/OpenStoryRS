@@ -161,6 +161,16 @@ impl PhysicsEngine {
         self.move_body_with_airborne_edge_origin(tree, body, None);
     }
 
+    /// Advances a flying body that can pass through floors and walls.
+    pub fn move_flying_unobstructed(self, body: &mut PhysicsBody) {
+        body.previous_x = body.x;
+        body.previous_y = body.y;
+        self.move_flying(body);
+        body.x += body.horizontal_speed;
+        body.y += body.vertical_speed;
+        body.on_ground = false;
+    }
+
     /// Keeps an airborne body's horizontal movement over its takeoff platform.
     pub fn move_body_with_airborne_edge_origin(
         self,

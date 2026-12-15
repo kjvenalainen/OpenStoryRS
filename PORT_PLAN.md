@@ -733,9 +733,12 @@ and sends the matching selection index.
   bounded `MOVE_MONSTER` claims and movement updates. Server-owned movement stays
   authoritative; duplicate spawn packets now reposition/revive an existing mob without
   uploading its art a second time or resetting an already acknowledged control claim.
-  Controlled mobs follow upstream timed roaming, pause, and jump choices independently of
-  player proximity, successful hits, or aggressive control mode; the normal knockback
-  reaction remains. Successful hits still reveal the mob nameplate for four seconds.
+  Neutral controlled mobs use timed roaming, pause, and jump choices. Aggressive controlled
+  mobs pursue the local player and make short passes nearby between attacks. Ground mobs
+  turn back at ledges and flyers close in along both axes. Controller grants and Cosmic's
+  movement acknowledgements set or clear aggro. Puppet priority, knockback, and authored
+  attacks still apply. Server-reported mob teleport fragments snap to their destination.
+  Successful hits reveal the mob nameplate for four seconds.
   Mob stance fallback, direction metadata, death frames,
   and removal are connected to map state. Mob HP percentage and bounded status-mask
   packets update map state. HP bars appear for two seconds; boss mobs also show a four-second

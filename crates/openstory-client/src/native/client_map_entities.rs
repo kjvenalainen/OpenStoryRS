@@ -2999,6 +2999,7 @@ impl ClientApp {
             control_acked: false,
             movement_dirty: false,
             ai_counter: 0,
+            pursuit_edge_backoff: 0,
             random_state: ((spawn.object_id as u32).wrapping_mul(0x9E37_79B9)
                 ^ spawn.mob_id as u32
                 ^ 0xA341_316C)

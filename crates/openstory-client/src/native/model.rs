@@ -14,6 +14,31 @@ struct GameplayInput {
     held_bindings: HashMap<PhysicalKey, openstory_protocol::KeyBinding>,
     charged_skill: Option<(i32, Instant)>,
     released_skill_charge: Option<(i32, i32)>,
+    chakra: Option<ChakraRecovery>,
+}
+
+struct ChakraRecovery {
+    level: u8,
+    remaining: Duration,
+    origin: (f64, f64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChakraProgress { Recovering, Complete, Interrupted }
+
+impl ChakraRecovery {
+    fn interrupted(&self, position: (f64, f64), movement: bool, incapacitated: bool) -> bool {
+        movement || incapacitated || (position.0 - self.origin.0).abs() > 0.5
+            || (position.1 - self.origin.1).abs() > 0.5
+    }
+
+    fn advance(&mut self, elapsed: Duration, position: (f64, f64), movement: bool, incapacitated: bool) -> ChakraProgress {
+        if self.interrupted(position, movement, incapacitated) {
+            return ChakraProgress::Interrupted;
+        }
+        self.remaining = self.remaining.saturating_sub(elapsed);
+        if self.remaining.is_zero() { ChakraProgress::Complete } else { ChakraProgress::Recovering }
+    }
 }
 
 impl GameplayInput {
@@ -620,12 +645,14 @@ struct AvatarFrameAsset {
     sprites: Range<usize>,
     face_sprite: Option<usize>,
     face_offset: (f32, f32),
+    gun_muzzle: Option<(f32, f32)>,
 }
 
 struct AvatarFrameRuntime {
     motion: AvatarMotion,
     delay: Duration,
     face_offset: (f32, f32),
+    gun_muzzle: Option<(f32, f32)>,
     sprites: Vec<AvatarSpriteRuntime>,
 }
 
@@ -850,6 +877,7 @@ fn avatar_frames_runtime(
             motion: frame.motion,
             delay: Duration::from_millis(u64::from(frame.delay_ms.max(1))),
             face_offset: frame.face_offset,
+            gun_muzzle: frame.gun_muzzle,
             sprites: frame
                 .sprites
                 .filter_map(|draw_index| {
@@ -877,6 +905,7 @@ fn uploaded_avatar_frames_runtime(
             motion: frame.motion,
             delay: Duration::from_millis(u64::from(frame.delay_ms.max(1))),
             face_offset: frame.face_offset,
+            gun_muzzle: frame.gun_muzzle,
             sprites: frame
                 .sprites
                 .filter_map(|index| {
@@ -3680,6 +3709,7 @@ struct MapMobRuntime {
     control_acked: bool,
     movement_dirty: bool,
     ai_counter: u16,
+    pursuit_edge_backoff: u8,
     random_state: u32,
     fly_direction: i8,
     jump_origin_foothold: Option<u16>,
@@ -4816,6 +4846,38 @@ impl MapMobRuntime {
             self.jump_origin_foothold = Some(self.body.foothold_id);
         }
         self.refresh_server_stance();
+    }
+
+    /// Close in, then keep moving within a short pass of the target.
+    fn steer_in_pursuit(&mut self, target: (f64, f64)) -> bool {
+        const PASS_DISTANCE: f64 = 20.0;
+        const FLY_ALIGNMENT: f64 = 6.0;
+
+        let dx = target.0 - self.x;
+        let dy = target.1 - self.y;
+        let align_in_air = self.traits.can_fly && dy.abs() > FLY_ALIGNMENT;
+        let turn_distance = if align_in_air {
+            FLY_ALIGNMENT
+        } else {
+            PASS_DISTANCE
+        };
+        if self.pursuit_edge_backoff == 0 {
+            if dx > turn_distance {
+                self.server_flip = true;
+            } else if dx < -turn_distance {
+                self.server_flip = false;
+            }
+        }
+        self.pursuit_edge_backoff = self.pursuit_edge_backoff.saturating_sub(1);
+        if self.traits.can_fly {
+            self.fly_direction = if align_in_air { dy.signum() as i8 } else { 0 };
+            if self.fly_direction == 0 {
+                self.body.vertical_speed = 0.0;
+            }
+        }
+        self.set_motion(MobMotion::Move);
+        self.refresh_server_stance();
+        !align_in_air || dx.abs() > FLY_ALIGNMENT
     }
 
     fn keep_flying_in_bounds(&mut self, footholds: &FootholdTree) {

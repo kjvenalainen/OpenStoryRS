@@ -176,7 +176,7 @@ fn append_character_animations(
                 .parse::<u8>()
                 .map_err(|error| format!("invalid avatar frame id: {error}"))?;
             let first_sprite = sprites.len();
-            let (delay_ms, face_sprite, face_offset) = append_character_avatar(
+            let (delay_ms, face_sprite, face_offset, gun_muzzle) = append_character_avatar(
                 sprites, archive, look, stance, frame_id, anchor_x, anchor_y, cache,
             )?;
             if sprites.len() > first_sprite
@@ -193,6 +193,7 @@ fn append_character_animations(
                     sprites: first_sprite..sprites.len(),
                     face_sprite,
                     face_offset,
+                    gun_muzzle,
                 });
             }
         }
@@ -236,7 +237,7 @@ fn append_character_animations(
                 };
                 let (move_x, move_y) = vector_path(&frame, "move").unwrap_or((0.0, 0.0));
                 let first_sprite = sprites.len();
-                let (_, face_sprite, face_offset) = append_character_avatar(
+                let (_, face_sprite, face_offset, gun_muzzle) = append_character_avatar(
                     sprites,
                     archive,
                     look,
@@ -262,6 +263,11 @@ fn append_character_animations(
                     for _ in 0..rotation.rem_euclid(360) / 90 {
                         (face_x, face_y) = (-face_y, face_x);
                     }
+                    let gun_muzzle = gun_muzzle.map(|(mut x, mut y)| {
+                        if flip { x = -x; }
+                        for _ in 0..rotation.rem_euclid(360) / 90 { (x, y) = (-y, x); }
+                        (x + move_x, y + move_y)
+                    });
                     frames.push(AvatarFrameAsset {
                         motion: AvatarMotion::Attack(visual_stance),
                         delay_ms: delay,
@@ -270,6 +276,7 @@ fn append_character_animations(
                         // Retain the rotated default face until they can be transformed too.
                         face_sprite: if flip || rotation.rem_euclid(360) != 0 { None } else { face_sprite },
                         face_offset: (face_x + move_x, face_y + move_y),
+                        gun_muzzle,
                     });
                 }
             }

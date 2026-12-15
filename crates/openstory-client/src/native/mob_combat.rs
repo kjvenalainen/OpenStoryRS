@@ -21,6 +21,7 @@ struct MobCombatRuntime {
     skill_delays: HashMap<(u8, u8), Duration>,
     status_values: HashMap<(openstory_protocol::MobStatusMaskGroup, u32), i16>,
     status_sources: HashMap<(openstory_protocol::MobStatusMaskGroup, u32), i32>,
+    demon_weakness_until: [Option<Instant>; 2],
     doom_traits: Option<MobTraits>,
     poison_tick_remaining: Option<Duration>,
     guardian_stun_remaining: Duration,
@@ -252,6 +253,12 @@ impl MapMobRuntime {
         traits.magic_immune = self
             .statuses
             .contains(&(openstory_protocol::MobStatusMaskGroup::Second, 0x80000));
+        let now = Instant::now();
+        for (index, expiry) in self.combat.demon_weakness_until.iter().enumerate() {
+            if expiry.is_some_and(|expiry| expiry > now) {
+                traits.elemental_resistances[index] = 3;
+            }
+        }
         if self.statuses.contains(&(group, 0x10000)) {
             traits.elemental_resistances = [0; 6];
         }
@@ -354,6 +361,32 @@ impl MapMobRuntime {
             },
         ));
         true
+    }
+}
+
+impl MapSceneRuntime {
+    // Cosmic does not send a separate effectiveness update. Track observed
+    // demon casts, retaining the original expiry if the target is already weak.
+    fn apply_demon_weakness(&mut self, skill_id: i32, targets: &[i32], duration: Duration) {
+        let index = match skill_id {
+            2_121_003 => 1, // Fire Demon makes the target weak to ice.
+            2_221_003 => 0, // Ice Demon makes the target weak to fire.
+            _ => return,
+        };
+        let now = Instant::now();
+        let Some(expiry) = now.checked_add(duration) else {
+            return;
+        };
+        for id in targets {
+            let Some(mob) = self.mobs.get_mut(id) else {
+                continue;
+            };
+            if mob.traits.elemental_resistances[index] != 3
+                && mob.combat.demon_weakness_until[index].is_none_or(|old| old <= now)
+            {
+                mob.combat.demon_weakness_until[index] = Some(expiry);
+            }
+        }
     }
 }
 
@@ -752,6 +785,11 @@ fn player_mob_status_visual(entry: &openstory_protocol::MobStatusEntry) -> Optio
     let source = entry.skill_id as u32;
     let mob_skill = (100..=255).contains(&(source & 0xffff))
         && (1..=255).contains(&(source >> 16));
+    if !mob_skill && entry.group == openstory_protocol::MobStatusMaskGroup::Second && entry.flag == 0x200
+        && !(10_000..=99_999_999).contains(&entry.skill_id)
+    {
+        return Some((2_101_005, Some((entry.group, entry.flag))));
+    }
     (!mob_skill && (10_000..=99_999_999).contains(&entry.skill_id))
         .then_some((entry.skill_id, Some((entry.group, entry.flag))))
 }
@@ -808,25 +846,19 @@ impl ClientApp {
         let mut seen = HashSet::new();
         for (skill_id, status) in entries.iter().filter_map(player_mob_status_visual) {
             if !seen.insert((skill_id, status)) { continue; }
-            let result = if let Some(cached) = self.player_mob_visual_cache.get(&skill_id) {
-                Ok(cached.clone())
-            } else {
-                (|| -> Result<_, String> {
-                    let mut sprites = Vec::new();
-                    let assets = append_player_mob_status_impact(
-                        &mut sprites, &self.skill_archive, skill_id, &mut self.remote_art_cache,
-                    )?;
-                    let Some((frames, pos, repeat)) = assets else { return Ok(None) };
-                    let draws = self.upload_dynamic_sprites(sprites)?;
-                    Ok(Some((projectile_frames_runtime(frames, &draws), pos, repeat)))
-                })()
-            };
+            let result = self.load_player_mob_visual(skill_id).and_then(|visual| {
+                if visual.is_none()
+                    && status == Some((openstory_protocol::MobStatusMaskGroup::Second, 0x200))
+                {
+                    // Some poison sources (such as the demons) have no mob artwork.
+                    // Use Poison Breath's shared poison animation in that case.
+                    self.load_player_mob_visual(2_101_005)
+                } else {
+                    Ok(visual)
+                }
+            });
             match result {
                 Ok(visual) => {
-                    if self.player_mob_visual_cache.len() >= 64 {
-                        self.player_mob_visual_cache.clear();
-                    }
-                    self.player_mob_visual_cache.insert(skill_id, visual.clone());
                     if let Some((frames, pos, repeat)) = visual
                         && (include_impacts || repeat)
                         && let Some(scene) = self.map_scene.as_mut()
@@ -837,6 +869,30 @@ impl ClientApp {
                 Err(error) => eprintln!("OpenStory: could not load skill {skill_id} monster effect: {error}"),
             }
         }
+    }
+
+    fn load_player_mob_visual(
+        &mut self,
+        skill_id: i32,
+    ) -> Result<Option<(Vec<ProjectileFrameRuntime>, i8, bool)>, String> {
+        if let Some(cached) = self.player_mob_visual_cache.get(&skill_id) {
+            return Ok(cached.clone());
+        }
+        let mut sprites = Vec::new();
+        let assets = append_player_mob_status_impact(
+            &mut sprites, &self.skill_archive, skill_id, &mut self.remote_art_cache,
+        )?;
+        let visual = if let Some((frames, pos, repeat)) = assets {
+            let draws = self.upload_dynamic_sprites(sprites)?;
+            Some((projectile_frames_runtime(frames, &draws), pos, repeat))
+        } else {
+            None
+        };
+        if self.player_mob_visual_cache.len() >= 64 {
+            self.player_mob_visual_cache.clear();
+        }
+        self.player_mob_visual_cache.insert(skill_id, visual.clone());
+        Ok(visual)
     }
 
     fn show_mob_skill_cast(&mut self, object_id: i32, skill: u8, level: u8) {

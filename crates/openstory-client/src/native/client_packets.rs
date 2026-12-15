@@ -2133,7 +2133,7 @@ impl ClientApp {
                                 )
                             },
                         );
-                        let skill_use_effects = if attack.skill_id > 0
+                        let mut skill_use_effects = if attack.skill_id > 0
                             && Some(attack.attacker_id) != local_id
                         {
                             match self.load_character_skill_effects(
@@ -2257,6 +2257,20 @@ impl ClientApp {
                             if attack.skill_id > 0
                                 && let Some(scene) = self.map_scene.as_mut()
                             {
+                                if attacker_look
+                                    .as_ref()
+                                    .and_then(character_weapon_id)
+                                    .is_some_and(|id| id / 10_000 == 149)
+                                    && let Some(player) =
+                                        scene.remote_players.get(&attack.attacker_id)
+                                {
+                                    align_firearm_use_effect(
+                                        attack.skill_id,
+                                        &player.avatar_frames,
+                                        visual_stance.unwrap_or(attack.stance),
+                                        &mut skill_use_effects,
+                                    );
+                                }
                                 let speed_factor = animation_rate
                                     .unwrap_or_else(|| projectile_speed_scale(attack.speed))
                                     as f32;
@@ -2316,7 +2330,20 @@ impl ClientApp {
                             } else {
                                 0.0
                             };
+                            let weakness_duration = demon_weakness_duration(
+                                &self.skill_archive,
+                                attack.skill_id,
+                                attack.skill_level,
+                            );
                             if let Some(scene) = self.map_scene.as_mut() {
+                                if let Some(duration) = weakness_duration {
+                                    let targets: Vec<_> = attack
+                                        .targets
+                                        .iter()
+                                        .map(|target| target.object_id)
+                                        .collect();
+                                    scene.apply_demon_weakness(attack.skill_id, &targets, duration);
+                                }
                                 scene.apply_remote_attack(
                                     attack,
                                     projectile_frames,
@@ -2347,6 +2374,13 @@ impl ClientApp {
                                 .as_ref()
                                 .is_some_and(|character| character.id == damage.character_id)
                             {
+                                // The server has already applied this damage.
+                                interrupt_chakra_for_damage(
+                                    &mut self.gameplay_input,
+                                    scene,
+                                    damage.damage,
+                                    false,
+                                );
                                 scene.show_local_player_damage(damage.damage);
                                 scene.apply_local_player_touch_knockback(
                                     damage.damage,

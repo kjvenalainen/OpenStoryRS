@@ -3226,13 +3226,27 @@ impl MapSceneRuntime {
 
                 let puppet_target =
                     puppet.filter(|&(x, y)| (mob.x - x).powi(2) + (mob.y - y).powi(2) < 177_777.0);
+                let pursues_player = mob.control_mode == 2 && puppet_target.is_none();
                 let target = puppet_target.unwrap_or(player_position);
+                let previous_stance = mob.server_stance;
                 if mob.try_start_attack(*object_id, target, &mut packets) {
+                    if pursues_player {
+                        mob.body.horizontal_speed = 0.0;
+                        mob.body.vertical_speed = 0.0;
+                        mob.pursuit_edge_backoff = 0;
+                    }
                     continue;
                 }
+                let can_steer =
+                    mob.traits.can_move && matches!(mob.motion, MobMotion::Stand | MobMotion::Move);
+                let drive_horizontal = if pursues_player && can_steer {
+                    mob.steer_in_pursuit(player_position)
+                } else {
+                    mob.pursuit_edge_backoff = 0;
+                    true
+                };
                 if let Some((x, y)) = puppet_target
-                    && mob.traits.can_move
-                    && matches!(mob.motion, MobMotion::Stand | MobMotion::Move)
+                    && can_steer
                 {
                     let moving = (x - mob.x).abs() > 25.0;
                     let facing = x >= mob.x;
@@ -3261,7 +3275,10 @@ impl MapSceneRuntime {
                     let movement_traits = mob.combat_traits();
                     match mob.motion {
                         MobMotion::Move if mob.traits.can_fly => {
-                            let horizontal = if mob.server_flip {
+                            let horizontal = if !drive_horizontal {
+                                mob.body.horizontal_speed = 0.0;
+                                0.0
+                            } else if mob.server_flip {
                                 movement_traits.fly_speed
                             } else {
                                 -movement_traits.fly_speed
@@ -3292,17 +3309,22 @@ impl MapSceneRuntime {
                         mob.jump_origin_foothold = Some(mob.body.foothold_id);
                     }
                     let return_drop_allowed = mob.motion == MobMotion::Move
+                        && !pursues_player
                         && mob.can_drop_to_return_foothold_toward(footholds, mob.server_flip);
                     mob.body.flags.turn_at_edges = !return_drop_allowed;
-                    PhysicsEngine.move_body_with_airborne_edge_origin(
-                        footholds,
-                        &mut mob.body,
-                        if mob.motion == MobMotion::Jump && !mob.traits.can_fly {
-                            mob.jump_origin_foothold
-                        } else {
-                            None
-                        },
-                    );
+                    if pursues_player && mob.traits.can_fly {
+                        PhysicsEngine.move_flying_unobstructed(&mut mob.body);
+                    } else {
+                        PhysicsEngine.move_body_with_airborne_edge_origin(
+                            footholds,
+                            &mut mob.body,
+                            if mob.motion == MobMotion::Jump && !mob.traits.can_fly {
+                                mob.jump_origin_foothold
+                            } else {
+                                None
+                            },
+                        );
+                    }
                     mob.x = mob.body.x;
                     mob.y = mob.body.y;
                     mob.foothold = mob.body.foothold_id;
@@ -3312,6 +3334,12 @@ impl MapSceneRuntime {
                             mob.body.on_ground && mob.body.horizontal_speed == 0.0;
                         if !return_drop_allowed || stopped_at_edge {
                             mob.server_flip = !mob.server_flip;
+                            if pursues_player && mob.motion == MobMotion::Move && mob.body.on_ground
+                            {
+                                // Take a few steps back before approaching the ledge again.
+                                mob.pursuit_edge_backoff = 24;
+                                mob.refresh_server_stance();
+                            }
                             if mob.motion == MobMotion::Hit {
                                 mob.set_motion(MobMotion::Stand);
                             }
@@ -3342,7 +3370,12 @@ impl MapSceneRuntime {
                     if footholds.is_some_and(|tree| mob.has_reached_return_foothold(tree)) {
                         mob.return_foothold = None;
                     }
-                    mob.choose_next_move();
+                    if pursues_player {
+                        mob.set_motion(MobMotion::Stand);
+                        mob.refresh_server_stance();
+                    } else {
+                        mob.choose_next_move();
+                    }
                     packets.push(mob_movement_packet(*object_id, mob, 0));
                     mob.ai_counter = 0;
                     continue;
@@ -3356,32 +3389,32 @@ impl MapSceneRuntime {
                     mob.control_acked = true;
                     mob.movement_dirty = false;
                     packets.push(mob_movement_packet(*object_id, mob, 0));
-                } else if (mob.body.horizontal_speed != 0.0 || mob.body.vertical_speed != 0.0)
-                    && (mob.body.on_ground || mob.traits.can_fly)
-                    && mob.ai_counter % 16 == 0
+                } else if (pursues_player && mob.server_stance != previous_stance)
+                    || ((mob.body.horizontal_speed != 0.0 || mob.body.vertical_speed != 0.0)
+                        && (mob.body.on_ground || mob.traits.can_fly)
+                        && mob.ai_counter % 16 == 0)
                 {
                     packets.push(mob_movement_packet(*object_id, mob, 1));
                 }
 
-                // Upstream chooses a new roaming action after an animation
-                // cycle and 200 ticks, independently of player proximity or
-                // aggressive controller mode. Hits retain their shorter recovery.
+                // The roaming cycle also sets the cadence for skill offers and
+                // aggro replies while a pursuing mob is held at an obstacle.
                 let next = match mob.motion {
                     MobMotion::Hit => mob.ai_counter > 200,
                     MobMotion::Jump => false,
-                    MobMotion::Attack(_) | MobMotion::Skill(_) => {
-                        animation_ended && mob.ai_counter > 200
-                    }
                     _ => animation_ended && mob.ai_counter > 200,
                 };
                 if next {
-                    if puppet_target.is_some() {
-                        if matches!(
+                    if pursues_player || puppet_target.is_some() {
+                        let recovered = matches!(
                             mob.motion,
                             MobMotion::Attack(_) | MobMotion::Skill(_) | MobMotion::Hit
-                        ) {
+                        );
+                        if recovered {
                             mob.set_motion(MobMotion::Stand);
                             mob.refresh_server_stance();
+                        }
+                        if pursues_player || recovered {
                             packets.push(mob_movement_packet(*object_id, mob, 0));
                             mob.ai_counter = 0;
                         }
@@ -3435,8 +3468,12 @@ impl MapSceneRuntime {
             if fragment.foothold != 0 {
                 mob.foothold = fragment.foothold;
             }
-            mob.body.previous_x = f64::from(fragment.last_x);
-            mob.body.previous_y = f64::from(fragment.last_y);
+            let previous = if fragment.kind == openstory_protocol::MovementKind::Teleport {
+                (mob.x, mob.y)
+            } else {
+                (f64::from(fragment.last_x), f64::from(fragment.last_y))
+            };
+            (mob.body.previous_x, mob.body.previous_y) = previous;
             mob.body.x = mob.x;
             mob.body.y = mob.y;
             mob.body.foothold_id = mob.foothold;
@@ -3478,6 +3515,10 @@ impl MapSceneRuntime {
     ) -> Option<Vec<u8>> {
         let mob = self.mobs.get_mut(&response.object_id)?;
         mob.combat.current_mp = Some(response.current_mp);
+        // Cosmic sends the controller's current aggro here even without a skill offer.
+        if matches!(mob.control_mode, 1 | 2) {
+            mob.control_mode = if response.use_skills { 2 } else { 1 };
+        }
         if !response.use_skills {
             return None;
         }
@@ -3485,7 +3526,10 @@ impl MapSceneRuntime {
             || !mob.can_act()
             || mob.is_immobilized()
             || mob.prevents_mob_skills()
-            || matches!(mob.motion, MobMotion::Attack(_) | MobMotion::Skill(_))
+            || matches!(
+                mob.motion,
+                MobMotion::Attack(_) | MobMotion::Skill(_) | MobMotion::Hit
+            )
         {
             return None;
         }
@@ -3584,6 +3628,7 @@ impl MapSceneRuntime {
         // this reaction from the controller's authoritative stance/movement.
         mob.server_flip = to_left;
         mob.ai_counter = 170;
+        mob.pursuit_edge_backoff = 0;
         mob.set_motion(MobMotion::Hit);
         mob.refresh_server_stance();
         mob.movement_dirty = true;
@@ -3916,6 +3961,9 @@ impl MapSceneRuntime {
         if let Some(mob) = self.mobs.get_mut(&object_id) {
             let newly_controlled = mob.control_mode <= 0 && mode > 0;
             mob.control_mode = mode;
+            if mode != 2 {
+                mob.pursuit_edge_backoff = 0;
+            }
             if newly_controlled {
                 mob.control_acked = false;
                 if mob.motion == MobMotion::Stand && !mob.is_immobilized() {
@@ -3966,6 +4014,7 @@ impl MapSceneRuntime {
             mob.nameplate_remaining = Duration::ZERO;
             mob.jump_origin_foothold = None;
             mob.return_foothold = None;
+            mob.pursuit_edge_backoff = 0;
         }
         for status in &spawn.statuses {
             let key = (status.group, status.flag);

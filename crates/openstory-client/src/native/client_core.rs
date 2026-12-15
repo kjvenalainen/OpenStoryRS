@@ -78,6 +78,7 @@ impl ClientApp {
             scene.regen_hit_lockout_remaining.saturating_sub(elapsed);
         let hp_blocked = scene.attack_stance.is_some()
             || self.gameplay_input.charged_skill.is_some()
+            || self.gameplay_input.chakra.is_some()
             || !scene.local_invincibility_remaining.is_zero()
             || darksight
             || !scene.regen_hit_lockout_remaining.is_zero();
@@ -329,6 +330,8 @@ impl ClientApp {
         self.repeat_held_attacks();
         let is_stunned =
             self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_STUN) != 0;
+        let is_sealed =
+            self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_SEAL) != 0;
         let is_confused =
             self.active_buff_value(openstory_protocol::BuffMaskGroup::Second, STATUS_CONFUSE) != 0;
         let seduced = openstory_core::boss::seduced_input(
@@ -437,7 +440,28 @@ impl ClientApp {
             self.gameplay_input.jump_buffer = 0;
             return;
         };
-        let charged_skill = self.gameplay_input.charged_skill.map(|(id, _)| id);
+        let movement = self.gameplay_input.left
+            || self.gameplay_input.right
+            || self.gameplay_input.up
+            || self.gameplay_input.down
+            || self.gameplay_input.jump_buffer > 0;
+        let chakra_interrupted = self.gameplay_input.chakra.as_ref().is_some_and(|chakra| {
+            chakra.interrupted(
+                (scene.player.x, scene.player.y),
+                movement,
+                is_dead || is_stunned || is_sealed || seduced.is_some() || !self.channel_connected,
+            )
+        });
+        if chakra_interrupted {
+            self.gameplay_input.chakra = None;
+            scene.cancel_charged_skill_effect(None, SKILL_CHAKRA);
+            scene.attack_stance = None;
+        }
+        let charged_skill = self.gameplay_input.charged_skill.map(|(id, _)| id).or(self
+            .gameplay_input
+            .chakra
+            .as_ref()
+            .map(|_| SKILL_CHAKRA));
         scene.retain_local_charged_skill_effects(charged_skill);
         scene.player.traction = effective_ground_traction(scene.field_traction, anti_slip);
         scene.reset_flash_jump_on_ground();
@@ -558,8 +582,9 @@ impl ClientApp {
         };
         // Upstream ignores player movement input during attacks but still lets
         // the physics step resolve existing momentum.
-        let attack_active =
-            scene.attack_stance.is_some() || self.gameplay_input.charged_skill.is_some();
+        let attack_active = scene.attack_stance.is_some()
+            || self.gameplay_input.charged_skill.is_some()
+            || self.gameplay_input.chakra.is_some();
         let movement_left = left && !attack_active;
         let movement_right = right && !attack_active;
         let movement_up = seduced.is_none() && self.gameplay_input.up && !attack_active;
@@ -1135,6 +1160,14 @@ impl ClientApp {
                     &self.active_buffs,
                 )
             };
+            // Cosmic independently reconstructs and validates monster damage;
+            // reporting a Chakra multiplier here would reject the entire hit.
+            let displayed_damage = interrupt_chakra_for_damage(
+                &mut self.gameplay_input,
+                scene,
+                displayed_damage,
+                false,
+            );
             let direction = u8::from(touch.origin_x <= scene.player.x);
             let stance = f64::from(character_buff_value(
                 &self.active_buffs,
@@ -1215,22 +1248,56 @@ impl ClientApp {
             && let Some(hazard) = scene.check_map_hazard()
         {
             self.pending_zombify_heal_feedback_until = None;
-            scene.show_local_player_damage(hazard.damage);
+            let hazard_damage =
+                interrupt_chakra_for_damage(&mut self.gameplay_input, scene, hazard.damage, true);
+            scene.show_local_player_damage(hazard_damage);
             self.audio.play_world_sound(
                 &self.sound_archive,
                 "Game.img/Damage",
                 (rounded_i16(scene.player.x), rounded_i16(scene.player.y)),
             );
             let direction = u8::from((hazard.left + hazard.right) * 0.5 <= scene.player.x);
-            scene.apply_local_player_touch_knockback(hazard.damage, 0.0, direction);
+            scene.apply_local_player_touch_knockback(hazard_damage, 0.0, direction);
             let timestamp = self.client_started_at.elapsed().as_millis() as u32;
             if let Some(session) = self.session.as_ref()
                 && let Err(error) = session.send_packet(
-                    openstory_protocol::environmental_damage_packet(timestamp, hazard.damage),
+                    openstory_protocol::environmental_damage_packet(timestamp, hazard_damage),
                 )
             {
                 eprintln!("OpenStory: could not report environmental damage: {error}");
                 self.channel_connected = false;
+            }
+        }
+
+        if let Some(chakra) = self.gameplay_input.chakra.as_mut() {
+            let progress = chakra.advance(
+                Duration::from_millis(8 * u64::from(frame.updates)),
+                (scene.player.x, scene.player.y),
+                false,
+                !self.channel_connected,
+            );
+            if progress == ChakraProgress::Interrupted {
+                self.gameplay_input.chakra = None;
+                scene.cancel_charged_skill_effect(None, SKILL_CHAKRA);
+                scene.attack_stance = None;
+            } else {
+                if progress == ChakraProgress::Complete {
+                    let level = chakra.level;
+                    self.gameplay_input.chakra = None;
+                    scene.cancel_charged_skill_effect(None, SKILL_CHAKRA);
+                    scene.attack_stance = None;
+                    if let Some(session) = self.session.as_ref() {
+                        let tick = self.client_started_at.elapsed().as_millis() as i32;
+                        if let Err(error) = session.send_packet(
+                            openstory_protocol::use_skill_packet(SKILL_CHAKRA, level, tick),
+                        ) {
+                            eprintln!("OpenStory: could not complete Chakra: {error}");
+                            self.channel_connected = false;
+                        } else {
+                            self.last_local_skill_cast = Some((SKILL_CHAKRA, Instant::now()));
+                        }
+                    }
+                }
             }
         }
 
@@ -1239,6 +1306,7 @@ impl ClientApp {
         match scene.advance_portals(
             seduced.is_none() && self.gameplay_input.up && !climbing,
             scene.attack_stance.is_none()
+                && self.gameplay_input.chakra.is_none()
                 && !scene.is_locally_seated()
                 && (!climbing || touching_portal_while_climbing),
             frame.updates,
@@ -1403,7 +1471,7 @@ impl ClientApp {
     }
 
     fn repeat_held_attacks(&mut self) {
-        if self.gameplay_input.charged_skill.is_some() {
+        if self.gameplay_input.charged_skill.is_some() || self.gameplay_input.chakra.is_some() {
             return;
         }
         if !self
@@ -1434,7 +1502,8 @@ impl ClientApp {
                 1 => {
                     // Beginner skills activate once per key press; held buffs
                     // must not repeatedly flip their auto-recast state.
-                    if binding.action == 5_201_005
+                    if binding.action == SKILL_CHAKRA
+                        || binding.action == 5_201_005
                         || super::client_cash_skills::is_beginner_skill(binding.action)
                         || openstory_core::combat::is_white_knight_charge_buff(binding.action)
                         || super::client_cash_skills::held_skill_is_toggleable_buff(
@@ -1741,6 +1810,9 @@ impl ClientApp {
         final_targets: Option<&[i32]>,
         source_skill_id: i32,
     ) {
+        if self.gameplay_input.chakra.is_some() {
+            return;
+        }
         let skill_id = skill.map_or(0, |skill| skill.id);
         let mortal_followup = final_targets.is_some() && matches!(skill_id, 3_110_001 | 3_210_001);
         if skill_id == 4_211_006 {
@@ -1816,7 +1888,8 @@ impl ClientApp {
         {
             // Cosmic receives Energy Orb and Taunt through its ranged-attack handler.
             openstory_protocol::AttackType::Ranged
-        } else if is_power_knockback(skill_id) || is_ninja_storm(skill_id) {
+        } else if skill_id == 4_001_002 || is_power_knockback(skill_id) || is_ninja_storm(skill_id)
+        {
             openstory_protocol::AttackType::Close
         } else if skill.is_some_and(|skill| skill.bullet_cost == 0) && ranged_weapon {
             openstory_protocol::AttackType::Ranged
@@ -2054,7 +2127,7 @@ impl ClientApp {
             })
             .flatten();
         let two_handed = character_weapon_id(&character.look).is_some_and(is_two_handed_weapon);
-        let skill_effects = if skill_id > 0 {
+        let mut skill_effects = if skill_id > 0 {
             match self.load_character_skill_effects_with_charge(
                 skill_id,
                 skill_level,
@@ -2152,6 +2225,14 @@ impl ClientApp {
                 .any(|frame| frame.motion == AvatarMotion::Attack(*visual))
         })
         .unwrap_or(stance);
+        if attack_stats.weapon_type == 149 {
+            align_firearm_use_effect(
+                skill_id,
+                &scene.avatar_frames,
+                visual_stance,
+                &mut skill_effects,
+            );
+        }
         let default_rate = (1.7 - f64::from(attack_stats.speed) / 10.0).clamp(0.2, 3.0);
         let animation_rate = standard_spell_duration(skill_id, attack_stats.speed).map_or(
             default_rate,
@@ -2419,7 +2500,7 @@ impl ClientApp {
                             skill_id == 3_101_005,
                         )
                     };
-                    // The server applies Shadow Web's chance only to targets with
+                    // The server applies these statuses only to targets with
                     // positive attack damage. Its actual status roll remains server-side.
                     let damage = shadow_web_packet_damage(
                         skill_id,
@@ -2761,6 +2842,11 @@ impl ClientApp {
                         self.channel_connected = false;
                     }
                     Ok(()) => {
+                        if let Some(duration) =
+                            demon_weakness_duration(&self.skill_archive, skill_id, skill_level)
+                        {
+                            scene.apply_demon_weakness(skill_id, &final_attack_targets, duration);
+                        }
                         // The legacy server consumes the charge only when an attack
                         // hits a target. End it explicitly for an empty swing.
                         if let Some(charge_id) = empty_charged_blow_charge

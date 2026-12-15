@@ -457,6 +457,8 @@ used, and attack skills use their NX damage type, scaling, hit count, and target
 attack request path. Pirate knuckle attacks use the authored attack animations; Double Shot
 requires a gun and bullets. Hold Grenade's assigned key and release it to throw; longer
 holds reach farther, with the throw distance currently approximated over one second.
+Gun firing effects use the equipped weapon's muzzle position for local and remote characters.
+Blank Shot uses its authored flag animation and the skill's NX target area.
 Knuckler Booster requires a knuckler, and Gun Booster requires a gun.
 Backspin Blow, Corkscrew Blow, and Recoil Shot move the character during their
 attacks; their travel distances are approximations and respect grounded walls and
@@ -477,9 +479,19 @@ selection uses the skill level's NX hit rectangle and
 horizontal range multiplier for both mobs and reactors. Skill hit animations follow the NX
 character-level, skill-level, and weapon-hand variants and attach to each mob in the attack
 broadcast. Local casts also play the selected NX use effect and skill action, including
-level and weapon-hand variants. Armor Crash plays its NX monster effect on targets whose
+level and weapon-hand variants. Observed Fire Demon and Ice Demon attacks update the target's
+opposite-element weakness for local damage calculation using Cosmic's expiry rules; weaknesses
+already present when entering a map cannot be reconstructed from the server's packets.
+Armor Crash plays its NX monster effect on targets whose
 status the server confirms. Explorer-specific body actions such as Rush, Assaulter,
-Savage Blow, and Assassinate use their authored sequences. Ninja Ambush uses the
+Savage Blow, and Assassinate use their authored sequences. Assassinate requires an active
+Dark Sight buff. Disorder sends a targeted status attack. Chakra can start below half HP;
+its one-second recovery ends on movement or a damaging hit, and the client requests the
+server's healing only after an uninterrupted recovery. Its level-dependent damage penalty
+applies to map hazards; the server validates monster damage independently and does not apply
+that penalty. Interrupted casts do not consume MP because no skill-use request is sent.
+Meso Explosion uses the level's authored meso limit, up to 20. Thief skills with missing NX
+weapon metadata enforce their claw or dagger requirements. Ninja Ambush uses the
 server's area-status cast, and Ninja Storm uses a close-range attack without throwing a
 basic star. Rush moves toward the last targeted monster along connected ground, stopping
 at walls and edges. Active Crusader Combo and White Knight or Paladin charges contribute
@@ -524,7 +536,8 @@ Weapon charges add their element and damage multiplier to physical attacks, and 
 Blow uses the active element's NX animation. Monster statuses and charge consumption on
 hits remain server-authoritative; elemental burn, freeze, and lightning effects require
 server support. Charged Blow uses the learned Advanced Charge damage percentage, and
-fire-charge burn uses a looping fire effect while ordinary poison remains green.
+fire-charge burn uses a looping fire effect, while ordinary poison uses a green tint and
+looping poison artwork, including for sources without their own mob effect.
 Monsters affected by Marksman's Blind have their accuracy reduced by the
 server-provided percentage and show its looping NX effect until the status ends. The client
 requests charge cancellation after an empty Charged Blow when
@@ -557,8 +570,10 @@ Poison HP changes remain server-driven.
 Other active-buff effects and combat mitigation, special projectile variants and skill
 damage formula cases, character-creation
 polish, birthday verification for character deletion, and
-most other game UI remain under development. Mob movement now uses server-reported attack
-and skill actions to play one-shot `attack1`–`attack9` and `skill1`–`skill9` animations when
+most other game UI remain under development. Mobs controlled by your client follow the
+server's aggro updates. Aggressive mobs close in and keep moving near you between attacks.
+Ground mobs turn back at ledges, while flyers can pursue along both axes. Mob movement uses
+server-reported attack and skill actions to play one-shot `attack1`–`attack9` and `skill1`–`skill9` animations when
 those frames exist in the mob assets. When the server grants a controlled mob a skill, the
 client sends its matching indexed action and renders its authored cast and status effects.
 Additional character expressions remain open.

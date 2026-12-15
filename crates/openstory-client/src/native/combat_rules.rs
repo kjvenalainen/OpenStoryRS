@@ -2,6 +2,60 @@ fn teleport_cast_blocked(skill_id: i32, scene: Option<&MapSceneRuntime>) -> bool
     is_teleport_skill(skill_id) && scene.is_some_and(|scene| scene.teleport_cooldown > 0)
 }
 
+fn chakra_hp_allows_cast(current_hp: u16, maximum_hp: u16) -> bool {
+    maximum_hp > 0 && u32::from(current_hp) * 2 < u32::from(maximum_hp)
+}
+
+fn chakra_interrupted_damage(damage: i32, level: u8) -> i32 {
+    // v83 String.nx describes these percentages separately from the level's
+    // x/y recovery parameters. Preserve misses and avoid integer overflow.
+    const PERCENT: [i64; 30] = [
+        200, 196, 192, 188, 184, 180, 176, 172, 168, 164, 160, 157, 154, 151, 148, 145,
+        142, 139, 136, 133, 130, 128, 126, 124, 122, 120, 118, 116, 114, 112,
+    ];
+    if damage <= 0 {
+        return damage;
+    }
+    let percent = PERCENT[usize::from(level.clamp(1, 30) - 1)];
+    (i64::from(damage) * percent / 100).min(i64::from(i32::MAX)) as i32
+}
+
+fn interrupt_chakra_for_damage(
+    input: &mut GameplayInput,
+    scene: &mut MapSceneRuntime,
+    damage: i32,
+    apply_penalty: bool,
+) -> i32 {
+    if damage <= 0 {
+        return damage;
+    }
+    let Some(chakra) = input.chakra.take() else {
+        return damage;
+    };
+    scene.cancel_charged_skill_effect(None, SKILL_CHAKRA);
+    scene.attack_stance = None;
+    if apply_penalty {
+        chakra_interrupted_damage(damage, chakra.level)
+    } else {
+        damage
+    }
+}
+
+fn demon_weakness_duration(archive: &NxArchive, skill_id: i32, level: u8) -> Option<Duration> {
+    if !matches!(skill_id, 2_121_003 | 2_221_003) || level == 0 {
+        return None;
+    }
+    let path = format!(
+        "{:03}.img/skill/{skill_id:07}/level/{level}",
+        skill_id / 10_000
+    );
+    let stats = archive.root().resolve(&path).ok().flatten()?;
+    let seconds = u64::try_from(integer_property(&stats, "time")?).ok()?;
+    // Cosmic converts the NX seconds to milliseconds in StatEffect and then
+    // passes that value through SECONDS.toMillis for this particular effect.
+    Some(Duration::from_secs(seconds.saturating_mul(1000)))
+}
+
 // Combo and weapon charges modify ordinary attacks as well as skill attacks.
 // Resolve their values from the learned NX level, rather than the buff value:
 // the latter is an orb count for Combo and an unrelated charge parameter.
@@ -203,6 +257,16 @@ fn skill_use_block_reason(
     buffs: &CharacterBuffs,
     now: Instant,
 ) -> Option<&'static str> {
+    if skill.id == 4_221_001
+        && buffs
+            .get_active(
+                &character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_DARKSIGHT),
+                now,
+            )
+            .is_none()
+    {
+        return Some("Assassinate requires Dark Sight.");
+    }
     let weapon_type = equipped_weapon_id(&character.look).map(|item_id| item_id / 10_000);
     let uses_projectile = weapon_type.is_some_and(|kind| weapon_projectile_prefix(kind).is_some());
     let available_projectiles =
@@ -1995,7 +2059,8 @@ fn apply_special_elemental_modifier(
 
 fn shadow_web_packet_damage(skill_id: i32, status_only: bool, mob: MobTraits, damage: i32) -> i32 {
     if status_only
-        && (matches!(skill_id, 4_111_003 | 14_111_001) || is_status_projectile_skill(skill_id))
+        && (matches!(skill_id, 4_001_002 | 4_111_003 | 14_111_001)
+            || is_status_projectile_skill(skill_id))
         && !mob.invincible
         && !mob.only_normal_attack
     {

@@ -46,10 +46,14 @@ fn attacking_scene() -> MapSceneRuntime {
 #[test]
 fn mob_magic_attack_uses_cast_timing_reports_attack_index_and_hits_once() {
     let mut scene = attacking_scene();
+    let mob = scene.mobs.get_mut(&1).unwrap();
+    mob.control_mode = 2;
+    mob.body.horizontal_speed = 2.0;
     let packets = scene.advance_mobs(1);
     assert_eq!(packets.len(), 1);
     assert_eq!(packets[0][9] & !1, 48);
     assert_eq!(scene.mobs[&1].motion, MobMotion::Attack(1));
+    assert_eq!(scene.mobs[&1].body.horizontal_speed, 0.0);
     assert!(
         scene
             .check_mob_touch(Duration::from_millis(399), false, false, 1, 0)
@@ -366,6 +370,30 @@ fn simultaneous_mob_status_visuals_survive_hits_and_cancel_independently() {
         mob.hit_effects
             .iter()
             .all(|effect| effect.status != Some((group, 0x80)))
+    );
+}
+
+#[test]
+fn demon_casts_temporarily_change_opposite_element_without_extending_expiry() {
+    let mut scene = scene_with_mob();
+    scene.mobs.get_mut(&1).unwrap().traits.elemental_resistances = [2, 1, 0, 0, 0, 0];
+    scene.apply_demon_weakness(2_121_003, &[1], Duration::from_secs(10));
+    assert_eq!(
+        scene.mobs[&1].combat_traits().elemental_resistances[..2],
+        [2, 3]
+    );
+    let expiry = scene.mobs[&1].combat.demon_weakness_until[1];
+    scene.apply_demon_weakness(2_121_003, &[1], Duration::from_secs(20));
+    assert_eq!(scene.mobs[&1].combat.demon_weakness_until[1], expiry);
+    scene.apply_demon_weakness(2_221_003, &[1], Duration::from_secs(10));
+    assert_eq!(
+        scene.mobs[&1].combat_traits().elemental_resistances[..2],
+        [3, 3]
+    );
+    scene.mobs.get_mut(&1).unwrap().combat.demon_weakness_until = [Some(Instant::now()); 2];
+    assert_eq!(
+        scene.mobs[&1].combat_traits().elemental_resistances[..2],
+        [2, 1]
     );
 }
 
@@ -2509,4 +2537,39 @@ fn gaviota_seeks_a_nearby_monster_instead_of_the_owner() {
         "Gaviota should fly toward the monster to its right"
     );
     assert_eq!(scene.summons[&99].stance, 0);
+}
+
+#[test]
+fn poison_visual_loops_and_is_removed_when_status_ends() {
+    let group = openstory_protocol::MobStatusMaskGroup::Second;
+    let entry = openstory_protocol::MobStatusEntry {
+        group,
+        flag: 0x200,
+        value: 1,
+        skill_id: 2_121_003,
+        duration: 1000,
+    };
+    let mut scene = scene_with_mob();
+    scene.apply_mob_status(openstory_protocol::MobStatusUpdate {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x200,
+        entries: vec![entry],
+    });
+    let frame = ProjectileFrameRuntime {
+        delay: Duration::from_millis(80),
+        sprites: Vec::new(),
+    };
+    scene.show_mob_skill_visual(1, vec![frame.clone(), frame], 2, Some((group, 0x200)));
+    scene.advance_mobs(10);
+    assert_eq!(scene.mobs[&1].hit_effects[0].frame_index, 1);
+    scene.advance_mobs(10);
+    assert_eq!(scene.mobs[&1].hit_effects[0].frame_index, 0);
+    scene.cancel_mob_status(openstory_protocol::MobStatusCancel {
+        object_id: 1,
+        first_mask: 0,
+        second_mask: 0x200,
+    });
+    scene.advance_mobs(1);
+    assert!(scene.mobs[&1].hit_effects.is_empty());
 }

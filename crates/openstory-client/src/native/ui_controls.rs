@@ -1122,6 +1122,7 @@ impl GameplayInput {
     fn prepare_map_transition(&mut self) {
         self.charged_skill = None;
         self.released_skill_charge = None;
+        self.chakra = None;
         self.held_bindings
             .retain(|_, binding| binding.kind == 5 && matches!(binding.action, 200..=202));
         self.down = false;

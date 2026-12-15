@@ -802,6 +802,13 @@ impl ClientApp {
                 _ => None,
             })
         });
+        if hp_delta.is_some_and(|delta| delta < 0)
+            && self.gameplay_input.chakra.take().is_some()
+            && let Some(scene) = self.map_scene.as_mut()
+        {
+            scene.cancel_charged_skill_effect(None, SKILL_CHAKRA);
+            scene.attack_stance = None;
+        }
         let now = Instant::now();
         let heal_feedback_pending = self
             .pending_zombify_heal_feedback_until

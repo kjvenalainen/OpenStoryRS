@@ -969,6 +969,44 @@ fn append_skill_use_effects_with_charge(
     Ok(animations)
 }
 
+fn firearm_effect_uses_muzzle(skill_id: i32) -> bool {
+    matches!(skill_id, 5_001_003 | 5_210_000 | 5_201_004 | 5_211_004 | 5_211_005)
+}
+
+fn align_firearm_use_effect(
+    skill_id: i32,
+    frames: &[AvatarFrameRuntime],
+    stance: u8,
+    animations: &mut [CharacterSkillEffectAnimation],
+) {
+    if !firearm_effect_uses_muzzle(skill_id) { return; }
+    let pose_frames = frames.iter()
+        .filter(|frame| frame.motion == AvatarMotion::Attack(stance))
+        .collect::<Vec<_>>();
+    if pose_frames.is_empty() { return; }
+    for animation in animations {
+        let mut elapsed = Duration::ZERO;
+        for frame in &mut animation.frames {
+            let mut remaining = elapsed;
+            let pose = pose_frames.iter().find(|pose| {
+                if remaining < pose.delay { true } else {
+                    remaining = remaining.saturating_sub(pose.delay);
+                    false
+                }
+            }).copied().or_else(|| pose_frames.last().copied());
+            if let Some((x, y)) = pose.and_then(|pose| pose.gun_muzzle)
+                .or_else(|| pose_frames.iter().find_map(|pose| pose.gun_muzzle))
+            {
+                for (_, rect) in &mut frame.sprites {
+                    rect.x += x;
+                    rect.y += y;
+                }
+            }
+            elapsed = elapsed.saturating_add(frame.delay);
+        }
+    }
+}
+
 fn charged_blow_effect_variant(element: u8) -> Option<u8> {
     match element.to_ascii_uppercase() {
         b'F' => Some(2),

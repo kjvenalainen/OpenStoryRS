@@ -369,6 +369,119 @@ fn band_of_thieves_assigns_one_distinct_thief_per_target() {
 }
 
 #[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks thief skill animation assets"]
+fn thief_skill_effects_load_from_v83_assets() {
+    let archive =
+        NxArchive::open(Path::new(&std::env::var("OPENSTORY_DATA_DIR").unwrap()).join("Skill.nx"))
+            .unwrap();
+    let effects = [
+        4_001_003, 4_001_344, 4_101_003, 4_101_004, 4_101_005, 4_111_001, 4_111_002, 4_111_003,
+        4_111_004, 4_111_005, 4_121_000, 4_121_003, 4_121_004, 4_121_006, 4_121_007, 4_121_008,
+        4_121_009, 4_201_002, 4_201_003, 4_201_004, 4_201_005, 4_211_001, 4_211_003, 4_211_004,
+        4_211_005, 4_211_006, 4_221_000, 4_221_001, 4_221_003, 4_221_004, 4_221_006, 4_221_007,
+        4_221_008,
+    ];
+    for id in effects {
+        let mut sprites = Vec::new();
+        let frames = append_skill_use_effects(
+            &mut sprites,
+            &archive,
+            id,
+            1,
+            120,
+            false,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        assert!(!frames.is_empty(), "missing use effect for {id}");
+    }
+    for id in [
+        4_001_334, 4_001_344, 4_111_004, 4_121_003, 4_121_007, 4_121_008, 4_201_005, 4_211_002,
+        4_211_004, 4_211_006, 4_221_003, 4_221_007,
+    ] {
+        let mut sprites = Vec::new();
+        let frames = append_skill_hit_effects(
+            &mut sprites,
+            &archive,
+            id,
+            1,
+            120,
+            false,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        assert!(!frames.is_empty(), "missing hit effect for {id}");
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; renders thief effect placement sheets"]
+fn preview_thief_use_effect_placement() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&directory).join("Skill.nx")).unwrap();
+    let characters = NxArchive::open(Path::new(&directory).join("Character.nx")).unwrap();
+    let cases = [
+        4_001_003, 4_001_344, 4_101_003, 4_101_004, 4_101_005, 4_111_001, 4_111_002, 4_111_003,
+        4_111_004, 4_111_005, 4_121_000, 4_121_003, 4_121_004, 4_121_006, 4_121_007, 4_121_008,
+        4_121_009, 4_201_002, 4_201_003, 4_201_004, 4_201_005, 4_211_001, 4_211_003, 4_211_004,
+        4_211_005, 4_211_006, 4_221_000, 4_221_001, 4_221_003, 4_221_004, 4_221_006, 4_221_007,
+        4_221_008,
+    ];
+    for (page, ids) in cases.chunks(12).enumerate() {
+        let mut canvas = vec![32_u8; 1024 * 768 * 4];
+        for pixel in canvas.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        for (index, &id) in ids.iter().enumerate() {
+            let x = 128.0 + (index % 4) as f32 * 256.0;
+            let y = 215.0 + (index / 4) as f32 * 256.0;
+            let mut sprites = Vec::new();
+            let avatars = append_character_animations(
+                &mut sprites,
+                &characters,
+                &fixture_look(),
+                x,
+                y,
+                &mut MapArtCache::default(),
+            )
+            .unwrap();
+            if let Some(frame) = avatars
+                .iter()
+                .find(|frame| frame.motion == AvatarMotion::Stand)
+            {
+                for sprite in &sprites[frame.sprites.clone()] {
+                    composite_sprite(&mut canvas, 1024, 768, sprite);
+                }
+            }
+            let mut effects = Vec::new();
+            let animations = append_skill_use_effects(
+                &mut effects,
+                &skills,
+                id,
+                1,
+                120,
+                false,
+                &mut MapArtCache::default(),
+            )
+            .unwrap();
+            for animation in animations {
+                let frame = &animation.frames[animation.frames.len() / 2];
+                for sprite in &mut effects[frame.sprites.clone()] {
+                    sprite.rect.x += x - 512.0;
+                    sprite.rect.y += y - GAMEPLAY_CAMERA_CENTER_Y;
+                    composite_sprite(&mut canvas, 1024, 768, sprite);
+                }
+            }
+        }
+        let output = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/ui-previews/thief-use-effects-{page}.png"
+        ));
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        write_png(&output, 1024, 768, &canvas).unwrap();
+    }
+}
+
+#[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews skill screenshots"]
 fn band_of_thieves_uses_level_hit_animation() {
     let archive =
@@ -672,6 +785,7 @@ fn magic_cast_action_blocks_until_its_timed_animation_finishes() {
                 motion: AvatarMotion::Attack(stance),
                 delay: Duration::from_millis(millis),
                 face_offset: (0.0, 0.0),
+                gun_muzzle: None,
                 sprites: Vec::new(),
             })
             .collect();
@@ -754,6 +868,7 @@ fn gun_shot_loads_and_finishes_its_authored_animation() {
             motion: frame.motion,
             delay: Duration::from_millis(u64::from(frame.delay_ms)),
             face_offset: (0.0, 0.0),
+            gun_muzzle: None,
             sprites: Vec::new(),
         })
         .collect();
@@ -966,6 +1081,7 @@ fn mage_actions_and_cast_timing_follow_v83_assets() {
             motion: frame.motion,
             delay: Duration::from_millis(u64::from(frame.delay_ms)),
             face_offset: frame.face_offset,
+            gun_muzzle: frame.gun_muzzle,
             sprites: Vec::new(),
         })
         .collect();
@@ -1086,6 +1202,7 @@ pub(super) fn scene_with_mob() -> MapSceneRuntime {
             control_acked: false,
             movement_dirty: false,
             ai_counter: 0,
+            pursuit_edge_backoff: 0,
             random_state: 1,
             fly_direction: 0,
             jump_origin_foothold: None,
@@ -3319,6 +3436,154 @@ fn magic_damage_uses_spell_power_and_each_spells_mastery() {
 }
 
 #[test]
+fn chakra_requires_less_than_half_maximum_hp() {
+    assert!(chakra_hp_allows_cast(49, 100));
+    assert!(!chakra_hp_allows_cast(50, 100));
+    assert!(chakra_hp_allows_cast(50, 101));
+    assert!(!chakra_hp_allows_cast(0, 0));
+}
+
+#[test]
+fn chakra_recovers_only_after_uninterrupted_time() {
+    let make = || ChakraRecovery {
+        level: 1,
+        remaining: Duration::from_secs(1),
+        origin: (10.0, 20.0),
+    };
+    let mut recovery = make();
+    assert_eq!(
+        recovery.advance(Duration::from_millis(999), (10.0, 20.0), false, false),
+        ChakraProgress::Recovering
+    );
+    assert_eq!(
+        recovery.advance(Duration::from_millis(1), (10.0, 20.0), false, false),
+        ChakraProgress::Complete
+    );
+    for (position, movement, incapacitated) in [
+        ((10.0, 20.0), true, false),
+        ((11.0, 20.0), false, false),
+        ((10.0, 21.0), false, false),
+        ((10.0, 20.0), false, true),
+    ] {
+        assert_eq!(
+            make().advance(Duration::from_secs(2), position, movement, incapacitated),
+            ChakraProgress::Interrupted
+        );
+    }
+}
+
+#[test]
+fn chakra_damage_penalty_matches_v83_descriptions() {
+    assert_eq!(chakra_interrupted_damage(100, 1), 200);
+    assert_eq!(chakra_interrupted_damage(100, 10), 164);
+    assert_eq!(chakra_interrupted_damage(100, 20), 133);
+    assert_eq!(chakra_interrupted_damage(100, 30), 112);
+    assert_eq!(chakra_interrupted_damage(0, 1), 0);
+    assert_eq!(chakra_interrupted_damage(-1, 1), -1);
+    assert_eq!(chakra_interrupted_damage(i32::MAX, 1), i32::MAX);
+}
+
+#[test]
+fn chakra_damage_interrupts_only_on_a_hit() {
+    let mut scene = scene_with_mob();
+    let mut input = GameplayInput::default();
+    input.chakra = Some(ChakraRecovery {
+        level: 10,
+        remaining: Duration::from_secs(1),
+        origin: (0.0, 0.0),
+    });
+    assert_eq!(
+        interrupt_chakra_for_damage(&mut input, &mut scene, 0, true),
+        0
+    );
+    assert!(input.chakra.is_some());
+    assert_eq!(
+        interrupt_chakra_for_damage(&mut input, &mut scene, 100, true),
+        164
+    );
+    assert!(input.chakra.is_none());
+    assert_eq!(
+        interrupt_chakra_for_damage(&mut input, &mut scene, 100, true),
+        100
+    );
+    input.chakra = Some(ChakraRecovery {
+        level: 1,
+        remaining: Duration::from_secs(1),
+        origin: (0.0, 0.0),
+    });
+    assert_eq!(
+        interrupt_chakra_for_damage(&mut input, &mut scene, 100, false),
+        100
+    );
+    assert!(input.chakra.is_none());
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Chakra's v83 recovery data"]
+fn chakra_recovery_matches_authored_levels() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let skills = NxArchive::open(Path::new(&directory).join("Skill.nx")).unwrap();
+    let strings = NxArchive::open(Path::new(&directory).join("String.nx")).unwrap();
+    let text = strings
+        .root()
+        .resolve("Skill.img/4211001")
+        .unwrap()
+        .unwrap();
+    for level in 1..=30 {
+        let stats = skills
+            .root()
+            .resolve(&format!("421.img/skill/4211001/level/{level}"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(integer_property(&stats, "time"), Some(1));
+        let description = string_property(&text, &format!("h{level}")).unwrap();
+        let expected: i32 = description
+            .rsplit_once("if hit: ")
+            .unwrap()
+            .1
+            .trim_end_matches('%')
+            .parse()
+            .unwrap();
+        assert_eq!(chakra_interrupted_damage(100, level), expected);
+    }
+}
+
+#[test]
+fn assassinate_requires_an_unexpired_dark_sight() {
+    let now = Instant::now();
+    let mut character = openstory_protocol::CharacterInfo::default();
+    character.stats.job = 422;
+    character.stats.hp = 100;
+    character.stats.mp = 100;
+    let mut skill = preview_skill_entry();
+    skill.id = 4_221_001;
+    skill.attack = true;
+    skill.required_weapon = None;
+    skill.bullet_cost = 0;
+    let mut buffs = CharacterBuffs::default();
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, None, &buffs, now),
+        Some("Assassinate requires Dark Sight.")
+    );
+    let key = character_buff_key(openstory_protocol::BuffMaskGroup::Second, STATUS_DARKSIGHT);
+    buffs.apply(key, 1, 4_001_003, 1000, now);
+    assert_eq!(
+        skill_use_block_reason(&skill, &character, None, &buffs, now),
+        None
+    );
+    assert_eq!(
+        skill_use_block_reason(
+            &skill,
+            &character,
+            None,
+            &buffs,
+            now + Duration::from_secs(1)
+        ),
+        Some("Assassinate requires Dark Sight.")
+    );
+}
+
+#[test]
 fn ranged_buffs_do_not_require_ammunition_but_attacks_do() {
     let mut character = openstory_protocol::CharacterInfo::default();
     character.stats.job = 310;
@@ -3810,7 +4075,9 @@ fn mob_damage_and_hit_rate_use_upstream_v83_formulas() {
 fn shadow_web_sends_a_positive_hit_for_the_server_status_roll() {
     let scene = scene_with_mob();
     let mob = scene.mobs[&1].traits;
-    for skill in [4_111_003, 14_111_001, 4_121_003, 4_221_003, 5_221_009] {
+    for skill in [
+        4_001_002, 4_111_003, 14_111_001, 4_121_003, 4_221_003, 5_221_009,
+    ] {
         assert_eq!(shadow_web_packet_damage(skill, true, mob, 0), 1);
         assert_eq!(shadow_web_packet_damage(skill, false, mob, 0), 0);
         assert_eq!(
@@ -4026,20 +4293,20 @@ fn scene_with_roaming_mob(mode: i8, flying: bool) -> MapSceneRuntime {
 }
 
 #[test]
-fn controlled_mobs_roam_independently_of_player_position_and_control_mode() {
+fn neutral_mobs_roam_independently_of_player_position_and_local_hits() {
     for flying in [false, true] {
         let mut reference = scene_with_roaming_mob(1, flying);
         reference.player.x = -1000.0;
-        let mut aggressive = scene_with_roaming_mob(2, flying);
-        aggressive.player.x = 100.0;
-        aggressive.mark_mob_attacked(1);
+        let mut attacked = scene_with_roaming_mob(1, flying);
+        attacked.player.x = 100.0;
+        attacked.mark_mob_attacked(1);
         let mut paused = false;
         let mut moved = false;
         for _ in 0..1000 {
             let expected_packets = reference.advance_mobs(1);
-            let packets = aggressive.advance_mobs(1);
+            let packets = attacked.advance_mobs(1);
             let expected = &reference.mobs[&1];
-            let actual = &aggressive.mobs[&1];
+            let actual = &attacked.mobs[&1];
             assert_eq!(actual.body, expected.body);
             assert_eq!(actual.motion, expected.motion);
             assert_eq!(actual.server_stance, expected.server_stance);
@@ -4052,30 +4319,157 @@ fn controlled_mobs_roam_independently_of_player_position_and_control_mode() {
 }
 
 #[test]
-fn controlled_mobs_walk_through_the_player_instead_of_parking_beside_them() {
-    for mode in [1, 2] {
-        let mut scene = scene_with_roaming_mob(mode, false);
-        scene.player.x = 120.0;
-        scene.mark_mob_attacked(1);
+fn aggressive_mobs_approach_and_make_repeated_passes_near_the_player() {
+    for flying in [false, true] {
+        let mut scene = scene_with_roaming_mob(2, flying);
+        scene.player.x = 240.0;
+        scene.player.y = if flying { -70.0 } else { 0.0 };
         let mob = scene.mobs.get_mut(&1).unwrap();
-        mob.server_flip = true;
+        mob.server_flip = false;
         mob.refresh_server_stance();
-        scene.advance_mobs(100);
+        scene.advance_mobs(240);
+        let mut passed_left = false;
+        let mut passed_right = false;
+        for _ in 0..250 {
+            scene.advance_mobs(1);
+            let mob = &scene.mobs[&1];
+            assert!((mob.x - scene.player.x).abs() < 40.0, "x = {}", mob.x);
+            assert!((mob.y - scene.player.y).abs() <= 6.0, "y = {}", mob.y);
+            passed_left |= mob.x < scene.player.x - 10.0;
+            passed_right |= mob.x > scene.player.x + 10.0;
+        }
+        assert!(passed_left && passed_right);
+
+        scene.player.x = 60.0;
+        if flying {
+            // Pursuit can cross the long foothold at y = 0.
+            scene.player.y = 30.0;
+        }
+        scene.advance_mobs(240);
         let mob = &scene.mobs[&1];
-        assert_eq!(mob.motion, MobMotion::Move);
-        assert!(mob.x > scene.player.x + 32.0);
-        assert!(!mob.nameplate_remaining.is_zero());
+        assert!((mob.x - scene.player.x).abs() < 40.0, "x = {}", mob.x);
+        assert!((mob.y - scene.player.y).abs() <= 6.0, "y = {}", mob.y);
     }
 }
 
 #[test]
-fn releasing_mob_control_stops_local_roaming() {
+fn aggressive_ground_mob_patrols_the_ledge_toward_another_platform() {
     let mut scene = scene_with_roaming_mob(2, false);
-    scene.advance_mobs(50);
+    scene.footholds = Some(
+        FootholdTree::new(vec![
+            Foothold {
+                id: 1,
+                previous: 0,
+                next: 0,
+                layer: 1,
+                x1: -2000,
+                y1: 0,
+                x2: 180,
+                y2: 0,
+            },
+            Foothold {
+                id: 2,
+                previous: 0,
+                next: 0,
+                layer: 1,
+                x1: 200,
+                y1: 60,
+                x2: 2000,
+                y2: 60,
+            },
+        ])
+        .unwrap(),
+    );
+    scene.player.x = 250.0;
+    scene.player.y = 60.0;
+    scene.advance_mobs(150);
+    let mut turned_at_edge = false;
+    let mut moved_back = false;
+    for _ in 0..150 {
+        scene.advance_mobs(1);
+        let mob = &scene.mobs[&1];
+        assert_eq!(mob.foothold, 1);
+        assert_eq!(mob.y, 0.0);
+        assert!((155.0..=180.0).contains(&mob.x), "x = {}", mob.x);
+        turned_at_edge |= mob.x == 180.0 && !mob.server_flip;
+        moved_back |= mob.body.horizontal_speed < 0.0;
+    }
+    assert!(turned_at_edge && moved_back);
+}
+
+#[test]
+fn server_aggro_updates_start_and_clear_pursuit_without_granting_control() {
+    let mut scene = scene_with_roaming_mob(1, false);
+    scene.player.x = 400.0;
+    let response = |aggro| {
+        let mut packet =
+            openstory_protocol::PacketWriter::new(openstory_protocol::OPCODE_MOVE_MOB_RESPONSE);
+        packet.write_i32(1);
+        packet.write_i16(1);
+        packet.write_u8(u8::from(aggro));
+        packet.write_u16(100);
+        packet.write_i8(0);
+        packet.write_i8(0);
+        openstory_protocol::parse_mob_movement_response(&packet.into_bytes()).unwrap()
+    };
+    assert!(scene.apply_mob_movement_response(response(true)).is_none());
+    assert_eq!(scene.mobs[&1].control_mode, 2);
+    scene.advance_mobs(40);
+    assert!(scene.mobs[&1].x > 100.0);
+    assert!(scene.apply_mob_movement_response(response(false)).is_none());
+    assert_eq!(scene.mobs[&1].control_mode, 1);
+    scene.player.x = -400.0;
+    scene.advance_mobs(1);
+    assert!(scene.mobs[&1].server_flip);
+
     scene.set_mob_control(1, 0);
+    assert!(scene.apply_mob_movement_response(response(true)).is_none());
+    assert_eq!(scene.mobs[&1].control_mode, 0);
     let before = scene.mobs[&1].body.clone();
     assert!(scene.advance_mobs(100).is_empty());
     assert_eq!(scene.mobs[&1].body, before);
+
+    scene.apply_mob_movement(openstory_protocol::MapMobMovement {
+        object_id: 1,
+        skill_possible: false,
+        action: -1,
+        skill_id: 0,
+        skill_level: 0,
+        option: 0,
+        start_x: 100,
+        start_y: 0,
+        fragments: vec![openstory_protocol::MovementFragment {
+            command: 3,
+            kind: openstory_protocol::MovementKind::Teleport,
+            x: 350,
+            y: -50,
+            last_x: 100,
+            stance: 4,
+            ..Default::default()
+        }],
+    });
+    assert_eq!(scene.mobs[&1].body.interpolate(0.5), (350.0, -50.0));
+}
+
+#[test]
+fn knockback_pushes_an_aggressive_mob_away_before_it_resumes_pursuit() {
+    let mut scene = scene_with_roaming_mob(2, false);
+    scene.player.x = 35.0;
+    scene.mobs.get_mut(&1).unwrap().animations.insert(
+        MobMotion::Hit,
+        vec![MobFrameRuntime {
+            delay: Duration::from_millis(100),
+            head_offset: None,
+            sprites: Vec::new(),
+        }],
+    );
+    scene.apply_mob_damage_reaction(1, 50, false);
+    scene.advance_mobs(20);
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Hit);
+    assert!(scene.mobs[&1].x > 100.0);
+    scene.advance_mobs(80);
+    assert_eq!(scene.mobs[&1].motion, MobMotion::Move);
+    assert!(scene.mobs[&1].x < 100.0);
 }
 
 #[test]
@@ -5174,7 +5568,8 @@ fn unarmed_heal_uses_equipment_and_buffed_stats() {
             attack.total_luck,
             attack.magic_total
         ),
-        (121, 38, 135)
+        // Maple Warrior's INT increase also contributes to magic attack.
+        (121, 38, 146)
     );
     assert!(
         heal_undead_max_damage(
@@ -6092,4 +6487,446 @@ fn homing_beacon_prioritizes_only_targets_in_the_attack_area() {
     let mut targets = scene.nearest_attack_targets(15, [-400, 0, -150, 100], 1.0, 0, None);
     prioritize_homing_target(&mut targets, 42, 1);
     assert_eq!(targets[0].0, 1);
+}
+
+#[test]
+fn cosmic_full_energy_packet_activates_marauder_gauge() {
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&openstory_protocol::OPCODE_GIVE_BUFF.to_le_bytes());
+    packet.extend_from_slice(&0x0004_0000_0000_0000_u64.to_le_bytes());
+    packet.extend_from_slice(&0_u64.to_le_bytes());
+    packet.extend_from_slice(&10_000_i16.to_le_bytes());
+    packet.extend_from_slice(&10_000_i32.to_le_bytes());
+    packet.extend_from_slice(&0_i32.to_le_bytes());
+    let update = openstory_protocol::parse_character_buff_update(&packet).unwrap();
+    let now = Instant::now();
+    let mut buffs = CharacterBuffs::default();
+    let entry = &update.entries[0];
+    update_energy_charge(&mut buffs, entry.value, 511, now);
+    assert!(energy_charge_active(&buffs, now));
+    update_energy_charge(&mut buffs, 0, 511, now);
+    assert!(!energy_charge_active(&buffs, now));
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/gun-firing-alignment.png"]
+fn gun_firing_alignment_preview() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_492_000;
+    look.equips.push((-11, look.weapon_id));
+    let mut canvas = vec![32_u8; 768 * 1050 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (row, (id, action)) in [
+        (5_001_003, "doublefire"),
+        (5_210_000, "triplefire"),
+        (5_221_004, "rapidfire"),
+        (5_201_004, "fake"),
+        (5_211_004, "fireburner"),
+        (5_211_005, "coolingeffect"),
+        (5_001_003, "doublefire"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut art = Vec::new();
+        let frames = append_character_animations(
+            &mut art,
+            &characters,
+            &look,
+            100.0,
+            130.0 + row as f32 * 150.0,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        let stance = pirate_action_visual_stance(action).unwrap();
+        let selected: Vec<_> = frames
+            .iter()
+            .filter(|f| f.motion == AvatarMotion::Attack(stance))
+            .take(4)
+            .collect();
+        let muzzle = selected.iter().find_map(|frame| frame.gun_muzzle).unwrap();
+        let mut effects = Vec::new();
+        let animations = append_skill_use_effects(
+            &mut effects,
+            &skills,
+            id,
+            1,
+            100,
+            false,
+            &mut MapArtCache::default(),
+        )
+        .unwrap();
+        for (column, frame) in selected.into_iter().enumerate() {
+            for sprite in &art[frame.sprites.clone()] {
+                let mut copy = DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect: sprite.rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                };
+                copy.rect.x += column as f32 * 170.0;
+                if row == 6 {
+                    transform_action_sprites(
+                        std::slice::from_mut(&mut copy),
+                        (100.0 + column as f32 * 170.0, 130.0 + row as f32 * 150.0),
+                        true,
+                        0,
+                    );
+                }
+                composite_sprite(&mut canvas, 768, 1050, &copy);
+            }
+            for animation in &animations {
+                if let Some(effect) = animation
+                    .frames
+                    .get(column.min(animation.frames.len().saturating_sub(1)))
+                {
+                    for sprite in &effects[effect.sprites.clone()] {
+                        let mut copy = DecodedSprite {
+                            texture_key: sprite.texture_key.clone(),
+                            rect: sprite.rect,
+                            depth_order: sprite.depth_order,
+                            texture_width: sprite.texture_width,
+                            texture_height: sprite.texture_height,
+                            pixels: sprite.pixels.clone(),
+                        };
+                        copy.rect.x += 100.0 + column as f32 * 170.0 - 512.0;
+                        copy.rect.y += 130.0 + row as f32 * 150.0 - GAMEPLAY_CAMERA_CENTER_Y;
+                        if firearm_effect_uses_muzzle(id) {
+                            copy.rect.x += muzzle.0;
+                            copy.rect.y += muzzle.1;
+                        }
+                        if row == 6 {
+                            transform_action_sprites(
+                                std::slice::from_mut(&mut copy),
+                                (100.0 + column as f32 * 170.0, 130.0 + row as f32 * 150.0),
+                                true,
+                                0,
+                            );
+                        }
+                        composite_sprite(&mut canvas, 768, 1050, &copy);
+                    }
+                }
+            }
+        }
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/gun-firing-alignment.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 768, 1050, &canvas).unwrap();
+}
+
+#[test]
+fn gun_firing_effects_follow_the_selected_weapon_frame() {
+    let stance = 77;
+    let frames = vec![AvatarFrameRuntime {
+        motion: AvatarMotion::Attack(stance),
+        delay: Duration::from_millis(100),
+        face_offset: (0.0, 0.0),
+        gun_muzzle: Some((-38.0, -29.0)),
+        sprites: Vec::new(),
+    }];
+    let rect = SpriteRect {
+        x: 512.0,
+        y: 300.0,
+        width: 10.0,
+        height: 10.0,
+        blend_mode: BlendMode::Alpha,
+    };
+    let effect = CharacterSkillEffectAnimation {
+        z: 0,
+        flip_with_facing: true,
+        frames: vec![ProjectileFrameRuntime {
+            delay: Duration::from_millis(90),
+            sprites: vec![(0, rect)],
+        }],
+    };
+    let mut shifted = vec![effect.clone()];
+    align_firearm_use_effect(5_001_003, &frames, stance, &mut shifted);
+    assert_eq!(shifted[0].frames[0].sprites[0].1.x, 474.0);
+    assert_eq!(shifted[0].frames[0].sprites[0].1.y, 271.0);
+    let mut background = vec![effect];
+    align_firearm_use_effect(5_221_004, &frames, stance, &mut background);
+    assert_eq!(background[0].frames[0].sprites[0].1.x, 512.0);
+    assert_eq!(background[0].frames[0].sprites[0].1.y, 300.0);
+}
+
+#[test]
+fn blank_shot_flag_tracks_each_weapon_pose_without_a_bullet() {
+    assert!(!attack_shows_projectile(5_201_004));
+    assert!(attack_shows_projectile(5_001_003));
+    let stance = pirate_action_visual_stance("fake").unwrap();
+    let poses = [(-30.0, -25.0), (-10.0, -40.0)]
+        .into_iter()
+        .map(|gun_muzzle| AvatarFrameRuntime {
+            motion: AvatarMotion::Attack(stance),
+            delay: Duration::from_millis(90),
+            face_offset: (0.0, 0.0),
+            gun_muzzle: Some(gun_muzzle),
+            sprites: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let rect = SpriteRect {
+        x: 512.0,
+        y: 300.0,
+        width: 5.0,
+        height: 5.0,
+        blend_mode: BlendMode::Alpha,
+    };
+    let frames = (0..2)
+        .map(|_| ProjectileFrameRuntime {
+            delay: Duration::from_millis(90),
+            sprites: vec![(0, rect)],
+        })
+        .collect();
+    let mut effects = vec![CharacterSkillEffectAnimation {
+        z: 0,
+        flip_with_facing: true,
+        frames,
+    }];
+    align_firearm_use_effect(5_201_004, &poses, stance, &mut effects);
+    assert_eq!(
+        (
+            effects[0].frames[0].sprites[0].1.x,
+            effects[0].frames[0].sprites[0].1.y
+        ),
+        (482.0, 275.0)
+    );
+    assert_eq!(
+        (
+            effects[0].frames[1].sprites[0].1.x,
+            effects[0].frames[1].sprites[0].1.y
+        ),
+        (502.0, 260.0)
+    );
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/blank-shot.png"]
+fn blank_shot_flag_preview_follows_the_gun_in_both_directions() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let characters = NxArchive::open(Path::new(&dir).join("Character.nx")).unwrap();
+    let skills = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let mut look = fixture_look();
+    look.equips.retain(|(slot, _)| *slot != -11);
+    look.weapon_id = 1_492_000;
+    look.equips.push((-11, look.weapon_id));
+    let mut avatar_art = Vec::new();
+    let avatars = append_character_animations(
+        &mut avatar_art,
+        &characters,
+        &look,
+        100.0,
+        140.0,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let stance = pirate_action_visual_stance("fake").unwrap();
+    let poses = avatars
+        .iter()
+        .filter(|frame| frame.motion == AvatarMotion::Attack(stance))
+        .collect::<Vec<_>>();
+    let runtime_poses = poses
+        .iter()
+        .map(|frame| AvatarFrameRuntime {
+            motion: frame.motion,
+            delay: Duration::from_millis(u64::from(frame.delay_ms)),
+            face_offset: frame.face_offset,
+            gun_muzzle: frame.gun_muzzle,
+            sprites: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let mut effect_art = Vec::new();
+    let effects = append_skill_use_effects(
+        &mut effect_art,
+        &skills,
+        5_201_004,
+        1,
+        100,
+        false,
+        &mut MapArtCache::default(),
+    )
+    .unwrap();
+    let mut runtime_effects = effects
+        .iter()
+        .map(|animation| CharacterSkillEffectAnimation {
+            z: animation.z,
+            flip_with_facing: true,
+            frames: animation
+                .frames
+                .iter()
+                .map(|frame| ProjectileFrameRuntime {
+                    delay: Duration::from_millis(u64::from(frame.delay_ms)),
+                    sprites: frame
+                        .sprites
+                        .clone()
+                        .map(|index| (index, effect_art[index].rect))
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    align_firearm_use_effect(5_201_004, &runtime_poses, stance, &mut runtime_effects);
+    let frames = &runtime_effects[0].frames;
+    let mut canvas = vec![32_u8; 1200 * 320 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    let mut elapsed = Duration::ZERO;
+    for (column, effect) in frames.iter().take(10).enumerate() {
+        let mut remaining = elapsed;
+        let pose = poses
+            .iter()
+            .find(|pose| {
+                let delay = Duration::from_millis(u64::from(pose.delay_ms));
+                if remaining < delay {
+                    true
+                } else {
+                    remaining = remaining.saturating_sub(delay);
+                    false
+                }
+            })
+            .copied()
+            .unwrap_or(*poses.last().unwrap());
+        for row in 0..2 {
+            let pivot = (100.0 + column as f32 * 110.0, 140.0 + row as f32 * 160.0);
+            for sprite in &avatar_art[pose.sprites.clone()] {
+                let mut copy = DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect: sprite.rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                };
+                copy.rect.x += column as f32 * 110.0;
+                copy.rect.y += row as f32 * 160.0;
+                if row == 1 {
+                    transform_action_sprites(std::slice::from_mut(&mut copy), pivot, true, 0);
+                }
+                composite_sprite(&mut canvas, 1200, 320, &copy);
+            }
+            for (index, rect) in &effect.sprites {
+                let source = &effect_art[*index];
+                let mut copy = DecodedSprite {
+                    texture_key: source.texture_key.clone(),
+                    rect: *rect,
+                    depth_order: source.depth_order,
+                    texture_width: source.texture_width,
+                    texture_height: source.texture_height,
+                    pixels: source.pixels.clone(),
+                };
+                copy.rect.x += pivot.0 - 512.0;
+                copy.rect.y += pivot.1 - GAMEPLAY_CAMERA_CENTER_Y;
+                if row == 1 {
+                    transform_action_sprites(std::slice::from_mut(&mut copy), pivot, true, 0);
+                }
+                composite_sprite(&mut canvas, 1200, 320, &copy);
+            }
+        }
+        elapsed += effect.delay;
+    }
+    let output =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/blank-shot.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1200, 320, &canvas).unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; checks Blank Shot's targeting area"]
+fn blank_shot_uses_its_authored_range_in_both_directions() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&dir).join("Skill.nx")).unwrap();
+    let level = archive
+        .root()
+        .resolve("520.img/skill/5201004/level/1")
+        .unwrap()
+        .unwrap();
+    let (left, top) = vector_path(&level, "lt").unwrap();
+    let (right, bottom) = vector_path(&level, "rb").unwrap();
+    let range = [left as i16, right as i16, top as i16, bottom as i16];
+    assert_eq!(range, [-250, -20, -80, 30]);
+    let reach = stepped_target_reach(
+        openstory_protocol::AttackType::Ranged,
+        149,
+        5_201_004,
+        3,
+        true,
+        1.0,
+        0,
+    );
+    assert_eq!(reach, None);
+    let mut scene = scene_with_mob();
+    for facing_right in [false, true] {
+        scene.facing_right = facing_right;
+        let sign = if facing_right { 1.0 } else { -1.0 };
+        scene.mobs.get_mut(&1).unwrap().x = 220.0 * sign;
+        assert_eq!(
+            scene.nearest_attack_targets(3, range, 1.0, 0, reach).len(),
+            1
+        );
+        scene.mobs.get_mut(&1).unwrap().x = 320.0 * sign;
+        assert!(
+            scene
+                .nearest_attack_targets(3, range, 1.0, 0, reach)
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes poison animation preview"]
+fn render_poison_status_preview() {
+    let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = NxArchive::open(Path::new(&directory).join("Skill.nx")).unwrap();
+    let mut sprites = Vec::new();
+    let mut cache = MapArtCache::default();
+    for source in [2_121_003, 2_221_003, 5_111_004] {
+        assert!(
+            append_player_mob_status_impact(&mut sprites, &archive, source, &mut cache)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let (frames, pos, repeat) =
+        append_player_mob_status_impact(&mut sprites, &archive, 2_101_005, &mut cache)
+            .unwrap()
+            .unwrap();
+    assert_eq!(pos, 2);
+    assert!(repeat && frames.len() > 1);
+    let mut canvas = vec![32_u8; 1024 * 768 * 4];
+    for pixel in canvas.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    for (column, frame) in frames.iter().enumerate() {
+        for sprite in &sprites[frame.sprites.clone()] {
+            let mut rect = sprite.rect;
+            rect.x += column as f32 * 180.0 - 360.0;
+            rect.y -= 150.0;
+            composite_sprite(
+                &mut canvas,
+                1024,
+                768,
+                &DecodedSprite {
+                    texture_key: sprite.texture_key.clone(),
+                    rect,
+                    depth_order: sprite.depth_order,
+                    texture_width: sprite.texture_width,
+                    texture_height: sprite.texture_height,
+                    pixels: sprite.pixels.clone(),
+                },
+            );
+        }
+    }
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews/poison-status.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_png(&path, 1024, 768, &canvas).unwrap();
 }

@@ -690,6 +690,22 @@ impl ClientApp {
         if skill.level <= 0 || skill.passive {
             return;
         }
+        if self.gameplay_input.chakra.is_some() {
+            return;
+        }
+        if skill.id == SKILL_CHAKRA
+            && self.active_character.as_ref().is_some_and(|character| {
+                let (maximum_hp, _) =
+                    self.effective_resource_maxima(character.stats.max_hp, character.stats.max_mp);
+                !chakra_hp_allows_cast(character.stats.hp, maximum_hp)
+            })
+        {
+            self.push_chat_line(
+                "[Notice] Chakra requires less than half HP.".to_owned(),
+                [255, 215, 128],
+            );
+            return;
+        }
         if !is_teleport_skill(skill.id)
             && skill.id != 4_111_006
             && self
@@ -803,6 +819,63 @@ impl ClientApp {
             return;
         }
         if self.gameplay_input.charged_skill.is_some() {
+            return;
+        }
+        if skill.id == SKILL_CHAKRA {
+            let moving = self.gameplay_input.left
+                || self.gameplay_input.right
+                || self.gameplay_input.up
+                || self.gameplay_input.down
+                || self.gameplay_input.jump_buffer > 0;
+            let Some(scene) = self.map_scene.as_ref() else {
+                return;
+            };
+            if moving
+                || !scene.player.on_ground
+                || scene.local_ladder.is_some()
+                || scene.is_locally_seated()
+                || !self.channel_connected
+                || self.session.is_none()
+            {
+                return;
+            }
+            let duration = learned_skill_level(&self.skill_archive, &self.skills, skill.id)
+                .and_then(|stats| integer_property(&stats, "time"))
+                .unwrap_or(1)
+                .clamp(1, 60) as u64;
+            let position = (scene.player.x, scene.player.y);
+            let facing_right = scene.facing_right;
+            let effect_start = scene.character_effects.len();
+            let level = skill.level.clamp(1, 30) as u8;
+            self.gameplay_input.chakra = Some(ChakraRecovery {
+                level,
+                remaining: Duration::from_secs(duration),
+                origin: position,
+            });
+            self.show_local_skill_use_effect(skill.id, level);
+            if let Some(scene) = self.map_scene.as_mut() {
+                for effect in &mut scene.character_effects[effect_start..] {
+                    effect.held_skill_id = Some(SKILL_CHAKRA);
+                }
+            }
+            self.audio.play_skill_use(
+                &self.sound_archive,
+                skill.id,
+                (rounded_i16(position.0), rounded_i16(position.1)),
+            );
+            if let Some(session) = self.session.as_ref()
+                && let Err(error) = session.send_packet(openstory_protocol::skill_effect_packet(
+                    skill.id,
+                    level,
+                    0,
+                    6,
+                    u8::from(facing_right),
+                ))
+            {
+                eprintln!("OpenStory: could not announce Chakra: {error}");
+                self.channel_connected = false;
+                self.gameplay_input.chakra = None;
+            }
             return;
         }
         if is_release_charged_skill(skill.id)

@@ -136,6 +136,9 @@ pub(super) fn skill_weapon_requirement(
         // nodes omit the weapon property used by other pirate skills.
         5_101_006 => Some(148),
         5_201_003 => Some(149),
+        // Several Explorer thief skills omit their described weapon in NX.
+        4_001_334 | 4_201_002 | 4_201_005 | 4_211_002 | 4_221_001 | 4_221_007 => Some(133),
+        4_001_344 | 4_101_003 | 4_101_005 | 4_111_005 | 4_121_007 => Some(147),
         _ => None,
     })
 }
@@ -304,6 +307,9 @@ fn skill_cast_is_attack(
     !has_summon
         && !is_puppet_skill(skill_id)
         && !is_server_monster_status_cast(skill_id)
+        // Cosmic creates Poison Mist when it handles USE_SKILL, even though
+        // the NX level has damage/status fields resembling an attack.
+        && skill_id != 2_111_003
         && (skill_has_attack_damage(
             skill_id,
             skill_damage_value(skill_id, stats),
@@ -335,6 +341,14 @@ fn skill_has_targeted_status_effect(
 fn skill_has_money_attack_effect(stats: &openstory_assets::NxNode) -> bool {
     integer_property(stats, "moneyCon").is_some_and(|cost| cost > 0)
         && stats.child("hit").ok().flatten().is_some()
+}
+
+fn skill_attack_count(skill_id: i32, stats: &openstory_assets::NxNode) -> u8 {
+    integer_property(stats, "attackCount")
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1)
+        .min(if skill_id == 4_211_006 { 20 } else { 15 })
 }
 
 fn skill_attack_range_override(skill_id: i32) -> Option<[i16; 4]> {
@@ -1424,16 +1438,18 @@ impl ClientApp {
                         let damage = skill_damage_value(id, &stats);
                         let mad = integer_property(&stats, "mad").unwrap_or(0);
                         let fixed = integer_property(&stats, "fixdamage").unwrap_or(0);
-                        let bounded_count = |key| {
+                        let bounded_count = |key, limit| {
                             integer_property(&stats, key)
                                 .and_then(|value| u8::try_from(value).ok())
                                 .filter(|value| *value > 0)
                                 .unwrap_or(1)
-                                .min(15)
+                                .min(limit)
                         };
-                        let attack_count = bounded_count("attackCount");
-                        let bullet_count = bounded_count("bulletCount");
-                        let mob_count = bounded_count("mobCount");
+                        // Meso Explosion carries its meso count separately from
+                        // the four-bit ordinary attack hit count.
+                        let attack_count = skill_attack_count(id, &stats);
+                        let bullet_count = bounded_count("bulletCount", 15);
+                        let mob_count = bounded_count("mobCount", 15);
                         let read_point = |name: &str| {
                             let node = stats.child(name).ok().flatten()?;
                             match node.value().ok()? {
@@ -1453,7 +1469,8 @@ impl ClientApp {
                                     })
                                 })
                         });
-                        let targeted_status = is_status_projectile_skill(id)
+                        let targeted_status = id == 4_001_002
+                            || is_status_projectile_skill(id)
                             || skill_has_targeted_status_effect(
                                 &stats,
                                 damage,
@@ -1965,6 +1982,36 @@ mod stat_buff_classification_tests {
     }
 
     #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks Poison Mist routing"]
+    fn poison_mist_uses_skill_cast_packet() {
+        use super::*;
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let id = 2_111_003;
+        let skill = archive
+            .root()
+            .resolve("211.img/skill/2111003")
+            .unwrap()
+            .unwrap();
+        let stats = skill.resolve("level/1").unwrap().unwrap();
+        assert_eq!(integer_property(&stats, "fixdamage").unwrap_or(0), 0);
+        let buff = is_toggleable_buff_skill(id, &stats);
+        let has_hit = skill.child("hit").unwrap().is_some();
+        let has_summon = skill.child("summon").unwrap().is_some();
+        let targeted = skill_has_targeted_status_effect(
+            &stats,
+            skill_damage_value(id, &stats),
+            integer_property(&stats, "mad").unwrap_or(0),
+            integer_property(&stats, "fixdamage").unwrap_or(0),
+            integer_property(&stats, "mobCount").unwrap_or(1) as u8,
+            stats.child("lt").unwrap().is_some() && stats.child("rb").unwrap().is_some(),
+        );
+        assert!(!skill_cast_is_attack(
+            id, &stats, buff, has_hit, has_summon, targeted, false
+        ));
+    }
+
+    #[test]
     #[ignore = "requires OPENSTORY_DATA_DIR"]
     fn cold_beam_and_meditation_use_their_asset_metadata() {
         use super::*;
@@ -2280,6 +2327,82 @@ mod summon_cast_tests {
 }
 
 #[cfg(test)]
+mod magician_cast_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks Cosmic demon weakness duration"]
+    fn demon_weakness_uses_authored_duration_and_cosmic_units() {
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        for id in [2_121_003, 2_221_003] {
+            let path = format!("{:03}.img/skill/{id:07}/level/1", id / 10_000);
+            let level = archive.root().resolve(&path).unwrap().unwrap();
+            let time = integer_property(&level, "time").unwrap() as u64;
+            assert!(time > 0);
+            assert_eq!(
+                demon_weakness_duration(&archive, id, 1),
+                Some(Duration::from_secs(time * 1000))
+            );
+        }
+        assert_eq!(demon_weakness_duration(&archive, 2_001_004, 1), None);
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks Explorer magician cast routing"]
+    fn magician_active_skills_use_expected_cast_paths() {
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let attacks = [
+            2_001_004, 2_001_005, 2_101_004, 2_101_005, 2_201_004, 2_201_005, 2_301_005, 2_111_002,
+            2_111_006, 2_211_002, 2_211_003, 2_211_006, 2_311_004, 2_121_001, 2_121_003, 2_121_006,
+            2_121_007, 2_221_001, 2_221_003, 2_221_006, 2_221_007, 2_321_001, 2_321_007, 2_321_008,
+        ];
+        let casts = [
+            2_001_002, 2_001_003, 2_101_001, 2_101_002, 2_101_003, 2_201_001, 2_201_002, 2_201_003,
+            2_301_001, 2_301_002, 2_301_003, 2_301_004, 2_111_003, 2_111_004, 2_111_005, 2_211_004,
+            2_211_005, 2_311_001, 2_311_002, 2_311_003, 2_311_005, 2_311_006, 2_121_000, 2_121_002,
+            2_121_004, 2_121_005, 2_121_008, 2_221_000, 2_221_002, 2_221_004, 2_221_005, 2_221_008,
+            2_321_000, 2_321_002, 2_321_003, 2_321_004, 2_321_005, 2_321_006, 2_321_009,
+        ];
+        for (id, expected) in attacks
+            .into_iter()
+            .map(|id| (id, true))
+            .chain(casts.into_iter().map(|id| (id, false)))
+        {
+            let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
+            let skill = archive.root().resolve(&path).unwrap().unwrap();
+            for stats in skill.child("level").unwrap().unwrap().children().unwrap() {
+                let level_name = stats.name().unwrap();
+                let damage = skill_damage_value(id, &stats);
+                let mad = integer_property(&stats, "mad").unwrap_or(0);
+                let fixed = integer_property(&stats, "fixdamage").unwrap_or(0);
+                let count = integer_property(&stats, "mobCount")
+                    .unwrap_or(1)
+                    .clamp(1, 15) as u8;
+                let range =
+                    stats.child("lt").unwrap().is_some() && stats.child("rb").unwrap().is_some();
+                let targeted =
+                    skill_has_targeted_status_effect(&stats, damage, mad, fixed, count, range);
+                let actual = skill_cast_is_attack(
+                    id,
+                    &stats,
+                    is_toggleable_buff_skill(id, &stats),
+                    skill.child("hit").unwrap().is_some(),
+                    skill.child("summon").unwrap().is_some(),
+                    targeted,
+                    skill_has_money_attack_effect(&stats),
+                ) || fixed > 0;
+                assert_eq!(
+                    actual, expected,
+                    "wrong cast path for {id} level {level_name}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod warrior_cast_tests {
     use super::*;
 
@@ -2328,6 +2451,112 @@ mod warrior_cast_tests {
                 skill_has_money_attack_effect(&stats),
             );
             assert_eq!(actual, expected_attack, "wrong cast path for {id}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod thief_cast_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks thief weapon restrictions"]
+    fn thief_weapon_restrictions_match_skill_descriptions() {
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        for (id, expected) in [
+            (4_001_334, 133),
+            (4_001_344, 147),
+            (4_101_003, 147),
+            (4_101_005, 147),
+            (4_111_005, 147),
+            (4_121_007, 147),
+            (4_201_002, 133),
+            (4_201_005, 133),
+            (4_211_002, 133),
+            (4_221_001, 133),
+            (4_221_007, 133),
+        ] {
+            let skill = archive
+                .root()
+                .resolve(&format!("{:03}.img/skill/{id:07}", id / 10_000))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                skill_weapon_requirement(id, &skill),
+                Some(expected),
+                "skill {id}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks Meso Explosion's v83 level data"]
+    fn meso_explosion_keeps_its_authored_meso_limit() {
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        for (level, expected) in [(1, 10), (20, 16), (30, 20)] {
+            let stats = archive
+                .root()
+                .resolve(&format!("421.img/skill/4211006/level/{level}"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(skill_attack_count(4_211_006, &stats), expected);
+            assert_eq!(skill_attack_count(0, &stats), expected.min(15));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OPENSTORY_DATA_DIR; checks thief skill routing against v83 assets"]
+    fn thief_active_skills_use_expected_cast_paths() {
+        let directory = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+        let archive = NxArchive::open(std::path::Path::new(&directory).join("Skill.nx")).unwrap();
+        let attacks = [
+            4_001_002, 4_001_334, 4_001_344, 4_101_005, 4_111_003, 4_111_004, 4_111_005, 4_121_003,
+            4_121_007, 4_121_008, 4_201_004, 4_201_005, 4_211_002, 4_211_004, 4_211_006, 4_221_001,
+            4_221_003, 4_221_007,
+        ];
+        let casts = [
+            4_001_003, 4_101_003, 4_101_004, 4_111_001, 4_111_002, 4_111_006, 4_121_000, 4_121_004,
+            4_121_006, 4_121_009, 4_201_002, 4_201_003, 4_211_001, 4_211_003, 4_211_005, 4_221_000,
+            4_221_004, 4_221_006, 4_221_008,
+        ];
+        for (id, expected) in attacks
+            .into_iter()
+            .map(|id| (id, true))
+            .chain(casts.into_iter().map(|id| (id, false)))
+        {
+            let path = format!("{:03}.img/skill/{id:07}", id / 10_000);
+            let skill = archive.root().resolve(&path).unwrap().unwrap();
+            for stats in skill.child("level").unwrap().unwrap().children().unwrap() {
+                let damage = skill_damage_value(id, &stats);
+                let mad = integer_property(&stats, "mad").unwrap_or(0);
+                let fixed = integer_property(&stats, "fixdamage").unwrap_or(0);
+                let count = integer_property(&stats, "mobCount")
+                    .unwrap_or(1)
+                    .clamp(1, 15) as u8;
+                let range = skill_attack_range_override(id).is_some()
+                    || (stats.child("lt").unwrap().is_some()
+                        && stats.child("rb").unwrap().is_some());
+                let targeted = id == 4_001_002
+                    || is_status_projectile_skill(id)
+                    || skill_has_targeted_status_effect(&stats, damage, mad, fixed, count, range);
+                let actual = skill_cast_is_attack(
+                    id,
+                    &stats,
+                    is_toggleable_buff_skill(id, &stats),
+                    skill.child("hit").unwrap().is_some(),
+                    skill.child("summon").unwrap().is_some(),
+                    targeted,
+                    skill_has_money_attack_effect(&stats),
+                );
+                assert_eq!(
+                    actual,
+                    expected,
+                    "wrong cast path for {id} level {}",
+                    stats.name().unwrap()
+                );
+            }
         }
     }
 }

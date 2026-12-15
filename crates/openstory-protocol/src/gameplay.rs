@@ -1890,6 +1890,7 @@ pub struct MobDamage {
 pub struct MobMovementResponse {
     pub object_id: i32,
     pub move_id: i16,
+    /// Controller aggro on v83 servers such as Cosmic. Also gates the skill offer.
     pub use_skills: bool,
     pub current_mp: u16,
     pub skill_id: i8,
