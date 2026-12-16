@@ -128,8 +128,8 @@ operating system.
 
 ### 7. Platform delivery and performance pass
 
-- Make macOS the first native delivery target, then enable Windows without duplicating
-  game logic.
+- Use the shared native client for macOS and Windows, with platform-specific packaging,
+  graphics backends, and OS integrations.
 - Keep the browser target buildable at the crate/interface level; complete browser
   networking and asset delivery when a compatible server gateway is available.
 - Profile asset loading, update allocations, draw-call batching, GPU uploads, and map
@@ -897,10 +897,12 @@ and sends the matching selection index.
   stock selection and submission reject cash items and NX `tradeBlock` items, including a
   second check against the current inventory slot before sending. Remaining disease-specific
   visuals and other shop restrictions remain open work.
-- The native macOS client build passes. This pass validates macOS only. The target
-  boundaries retain Windows and browser/WASM as future platform goals; WASM still needs
-  a browser lifecycle, a browser-backed asset source, and a WebSocket adapter, and
-  Windows has not had a native run in this pass.
+- The Windows x64 MSVC target uses the same native client as macOS, with Win32
+  adapter and volume identifiers for character selection and a Windows release
+  executable with embedded icon and version metadata. The Windows CI workflow
+  covers build, workspace tests, and a launch of the command-line help. A native
+  Windows build and live gameplay run remain to be verified. WASM still needs a
+  browser lifecycle, a browser-backed asset source, and a WebSocket adapter.
 - Native `Sound.nx` skill-use sounds now follow local skill casts and remote skill-use or
   attack packets through the existing distance-attenuated mixer. The audio payload cache
   evicts older entries at a 64 MiB/4096-entry bound so new sounds can still be cached.
@@ -949,7 +951,7 @@ and sends the matching selection index.
   states, combat formula and status coverage, consumable-specific item actions, richer
   server failure feedback, and additional client screens. The browser lifecycle, WebSocket
   gateway, ranged asset delivery, persistence, and browser audio adapter also remain future
-  work; native macOS is the first delivery target.
+  work.
 - v83 guild/family level-up and job-advancement packets now decode their group, name, and
   level/job fields and display the matching legacy yellow chat notice.
 - v83 spouse/fiance chat and ship transition/status packets now decode into the legacy

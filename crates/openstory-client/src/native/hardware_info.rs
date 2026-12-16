@@ -1,4 +1,4 @@
-//! Legacy v83 character-selection identifiers for macOS.
+//! Legacy v83 character-selection identifiers for macOS and Windows.
 //!
 //! The old client sends a MAC string and a derived HWID when selecting a
 //! character or handling a PIC. Explicit environment overrides remain
@@ -19,7 +19,19 @@ pub(super) fn legacy_hardware_info() -> HardwareInfo {
         return macos_hardware_info();
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let (primary_mac, packet_mac) = super::windows::adapter_macs();
+        let host_serial = super::windows::system_volume_serial().unwrap_or_else(|| {
+            std::env::var("COMPUTERNAME")
+                .ok()
+                .map(|name| fnv1a(name.as_bytes()))
+                .unwrap_or(0)
+        });
+        return format_hardware_info(primary_mac, packet_mac, host_serial);
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         HardwareInfo {
             macs: String::new(),
@@ -44,36 +56,30 @@ fn macos_hardware_info() -> HardwareInfo {
                 .unwrap_or(0)
         });
 
-    let mac = read_primary_mac().unwrap_or_else(|| {
-        [
-            0x02,
-            0x00,
-            (host_hash >> 24) as u8,
-            (host_hash >> 16) as u8,
-            (host_hash >> 8) as u8,
-            host_hash as u8,
-        ]
-    });
+    format_hardware_info(read_primary_mac(), None, host_hash)
+}
 
-    let macs = format_mac(&mac, '-');
-    let mac_hwid = format_mac(&mac, '\0').replace('\0', "");
-    let serial = if host_hash == 0 {
-        fnv1a(&mac)
+#[cfg(any(target_os = "macos", windows, test))]
+fn format_hardware_info(
+    primary_mac: Option<[u8; 6]>,
+    packet_mac: Option<[u8; 6]>,
+    host_serial: u32,
+) -> HardwareInfo {
+    let [a, b, c, d] = host_serial.to_be_bytes();
+    let primary_mac = primary_mac.unwrap_or([0x02, 0x00, a, b, c, d]);
+    let serial = if host_serial == 0 {
+        fnv1a(&primary_mac)
     } else {
-        host_hash
+        host_serial
     };
-    let serial = format!("{serial:08X}");
-    let reversed_serial = format!(
-        "{}{}{}{}",
-        &serial[6..8],
-        &serial[4..6],
-        &serial[2..4],
-        &serial[0..2]
-    );
 
     HardwareInfo {
-        macs,
-        hwid: format!("{mac_hwid}_{reversed_serial}"),
+        macs: format_hex(&packet_mac.unwrap_or(primary_mac), "-"),
+        hwid: format!(
+            "{}_{}",
+            format_hex(&primary_mac, ""),
+            format_hex(&serial.to_le_bytes(), "")
+        ),
     }
 }
 
@@ -148,15 +154,16 @@ fn parse_mac(value: &str) -> Option<[u8; 6]> {
     (mac != [0; 6]).then_some(mac)
 }
 
-#[cfg(target_os = "macos")]
-fn format_mac(mac: &[u8; 6], separator: char) -> String {
-    mac.iter()
+#[cfg(any(target_os = "macos", windows, test))]
+fn format_hex(bytes: &[u8], separator: &str) -> String {
+    bytes
+        .iter()
         .map(|byte| format!("{byte:02X}"))
         .collect::<Vec<_>>()
-        .join(&separator.to_string())
+        .join(separator)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, test))]
 fn fnv1a(bytes: &[u8]) -> u32 {
     bytes.iter().fold(2_166_136_261_u32, |hash, byte| {
         (hash ^ u32::from(*byte)).wrapping_mul(16_777_619)
@@ -170,5 +177,30 @@ fn hex_value(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_hardware_info;
+
+    #[test]
+    fn formats_legacy_adapter_macs_and_little_endian_serial() {
+        let primary = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB];
+        let secondary = [0x0C, 0xDE, 0x80, 0x56, 0x34, 0x12];
+        let info = format_hardware_info(Some(primary), Some(secondary), 0x0123_ABCD);
+        assert_eq!(info.macs, "0C-DE-80-56-34-12");
+        assert_eq!(info.hwid, "0123456789AB_CDAB2301");
+
+        let info = format_hardware_info(Some(primary), None, 0x0123_ABCD);
+        assert_eq!(info.macs, "01-23-45-67-89-AB");
+        assert_eq!(info.hwid, "0123456789AB_CDAB2301");
+    }
+
+    #[test]
+    fn falls_back_to_locally_administered_mac() {
+        let info = format_hardware_info(None, None, 0x0012_3456);
+        assert_eq!(info.macs, "02-00-00-12-34-56");
+        assert_eq!(info.hwid, "020000123456_56341200");
     }
 }

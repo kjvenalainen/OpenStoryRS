@@ -1,0 +1,43 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WINDOWS_TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install stable Rust for Windows
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - name: Test the workspace
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked --workspace --target $env:WINDOWS_TARGET
+      - name: Build the release executable
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --release -p openstory-client --bin OpenStoryRS --target $env:WINDOWS_TARGET
+      - name: Check the release command line
+        env:
+          OPENSTORY_LOG_CONSOLE: '1'
+        run: |
+          $exe = "target/$env:WINDOWS_TARGET/release/OpenStoryRS.exe"
+          $help = & $exe --help | Out-String
+          if ($LASTEXITCODE -ne 0 -or $help -notmatch '--ui-preview') {
+            throw "OpenStoryRS.exe --help failed: $help"
+          }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: OpenStoryRS-windows-x64
+          path: |
+            target/${{ env.WINDOWS_TARGET }}/release/OpenStoryRS.exe
+            LICENSE
+          if-no-files-found: error

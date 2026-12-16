@@ -308,25 +308,9 @@ impl InputSettings {
 }
 
 pub(super) fn apply_mouse_speed(slider_value: u8) {
-    #[cfg(target_os = "windows")]
-    unsafe {
-        use std::ffi::c_void;
-
-        unsafe extern "system" {
-            fn SystemParametersInfoW(
-                action: u32,
-                ui_param: u32,
-                pv_param: *mut c_void,
-                flags: u32,
-            ) -> i32;
-        }
-
-        let slider_value = u32::from(slider_value.min(100));
-        let system_speed = 1 + ((slider_value * 19 + 50) / 100);
-        let encoded_speed = system_speed as usize as *mut c_void;
-        let _ = SystemParametersInfoW(0x0071, 0, encoded_speed, 0);
-    }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(windows)]
+    super::windows::apply_mouse_speed(slider_value);
+    #[cfg(not(windows))]
     let _ = slider_value;
 }
 
@@ -505,11 +489,6 @@ pub(super) fn save_pet_item_filter(
     let temporary_path = path.with_extension("ini.tmp");
     fs::write(&temporary_path, contents)
         .map_err(|error| format!("could not write pet item filter: {error}"))?;
-    #[cfg(windows)]
-    if path.exists() {
-        fs::remove_file(&path)
-            .map_err(|error| format!("could not replace pet item filter: {error}"))?;
-    }
     fs::rename(&temporary_path, &path)
         .map_err(|error| format!("could not save pet item filter: {error}"))?;
     Ok(path)

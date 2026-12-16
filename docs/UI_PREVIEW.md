@@ -53,3 +53,24 @@ The preview renderer composites decoded BGRA sprites in software so it can run
 without a display server. Texture sampling can differ slightly from WGPU's
 linear sampler. These are static composition references, not interactive UI
 simulations.
+
+## Windows runtime checks
+
+Use the [Windows x64 build](../README.md#windows-x64-msvc) and point it to the
+same version of the NX archives used on macOS. From the repository root in PowerShell,
+render a Windows reference using the shared offline runner.
+
+```powershell
+$exe = '.\target\x86_64-pc-windows-msvc\release\OpenStoryRS.exe'
+$env:OPENSTORY_DATA_DIR = 'C:\Games\OpenStory\wz'
+$env:OPENSTORY_LOG_CONSOLE = '1'
+& $exe --ui-preview page-character-select-populated --out target/ui-previews --ui-hitboxes
+```
+
+Compare the 1024x768 and 1440x900 previews with the macOS outputs for character
+placement, controls, and letterboxing. Then launch the client with `--connect`
+and a v83 server address. Check keyboard and clipboard input, character entry
+with the server's PIC flow, BGM and sound effects, resizing in both canvas
+modes, and settings and window placement after restarting. The offline images
+exercise the software preview renderer. The live run exercises the Windows
+graphics and audio backends.

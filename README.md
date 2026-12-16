@@ -1,13 +1,54 @@
 # OpenStoryRS
 
-This repository is the Rust port of the OpenStory v83 MapleStory game client. The
-implementation roadmap is in [PORT_PLAN.md](PORT_PLAN.md).
+This repository is the Rust port of the OpenStory v83 MapleStory game client for
+macOS and Windows. The implementation roadmap is in [PORT_PLAN.md](PORT_PLAN.md).
 
 The client reads the existing NX assets in place. `UI.nx` is the version 83 UI archive
 and the client resolves UI asset paths from it. Keep the files in the existing
 `OpenStory/wz` directory; point
 the client at them with
 `OPENSTORY_DATA_DIR=/path/to/wz` or `--data-dir /path/to/wz`.
+
+## Build and run
+
+Use a current stable Rust toolchain. Both desktop targets use the same client,
+v83 server protocol, and existing NX archives.
+
+### macOS
+
+```sh
+cargo run --locked -p openstory-client -- --data-dir ../OpenStory/wz
+scripts/package-macos.sh
+```
+
+The packaging script writes `target/OpenStoryRS.app` and signs the bundle ad hoc
+for development. The renderer uses Metal.
+
+### Windows x64 (MSVC)
+
+Install the Rust MSVC toolchain and the Visual Studio C++ build tools with a
+Windows SDK. From the repository root in PowerShell, build and run the client
+with your existing NX directory and v83 server address.
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc
+cargo +stable-x86_64-pc-windows-msvc build --locked --release -p openstory-client --bin OpenStoryRS --target x86_64-pc-windows-msvc
+$env:OPENSTORY_LOG_CONSOLE = '1'
+.\target\x86_64-pc-windows-msvc\release\OpenStoryRS.exe --data-dir 'C:\Games\OpenStory\wz' --connect 127.0.0.1:8484
+```
+
+The release executable is the portable build and uses Direct3D 12 or Vulkan. To
+launch it from Explorer, set `OPENSTORY_DATA_DIR` as a Windows user environment
+variable pointing to the existing `wz` folder. The executable and macOS bundle
+both use the icon in `assets/icon.png`.
+
+The [Windows CI workflow](.github/workflows/windows.yml) builds the release
+executable, runs the workspace tests and `--help` smoke test, and uploads the
+executable and license as `OpenStoryRS-windows-x64`. See the
+[Windows runtime checks](docs/UI_PREVIEW.md#windows-runtime-checks) for testing
+with local NX files and a v83 server.
+
+## Client features
 
 Core in-game panels use their v83 frames and controls from `UI.nx`, including
 stats, inventory and equipment, skills, quests, chat, map windows, and options.
@@ -53,10 +94,11 @@ selection supports PIC registration, verification, and the disabled-PIC path;
 PIC entry is masked and accepts 6–16 letters or numbers from the keyboard. Each row
 also has a Delete action with confirmation and optional PIC verification. Set
 `OPENSTORY_MACS` and `OPENSTORY_HWID` to override the legacy selection hardware strings.
-On macOS, when either override is absent, the client supplies the v83-compatible MAC/HWID
-format from the primary network interface and the platform UUID, matching the legacy
-client's character-selection packets. These values are sent only as part of character
-selection and PIC requests to the configured Maple server.
+The defaults use network adapter addresses and a platform-derived serial in the
+legacy v83 format. macOS derives the serial from the platform UUID. Windows uses
+the system volume serial and prefers the first adapter for the HWID and the
+second for the MAC string when available. These values are sent only as part of
+character selection and PIC requests to the configured Maple server.
 When a character slot is free, Create Character opens Explorer customization directly;
 Explorer is the only class family supported by this client and server. The customization
 page uses the Maple Island login scenery from `Map.nx` and the character boards and
@@ -84,16 +126,12 @@ serial as hexadecimal and defaults to zero.
 Set `OPENSTORY_DEBUG_NETWORK=1` to log connection stages and packet opcodes for diagnosis;
 packet contents are not logged. Release builds also write console diagnostics to
 `~/Library/Logs/OpenStoryRS/OpenStoryRS.log` on macOS or
-`%LOCALAPPDATA%/OpenStoryRS/Logs/OpenStoryRS.log` on Windows. Logs rotate at 1 MiB,
+`%LOCALAPPDATA%\OpenStoryRS\Logs\OpenStoryRS.log` on Windows. Logs rotate at 1 MiB,
 keeping two previous files. Set `OPENSTORY_LOG_FILE=/path/to/file` to choose another
 log destination (`OPENSTORY_DEBUG_LOG` remains an alias). Debug builds keep console
-output by default; set either path variable to save it to a file too. Set
-`OPENSTORY_BGM_VOLUME` or `OPENSTORY_SFX_VOLUME` to a percentage from 0 to 100.
-
-To package a native macOS app bundle, run `scripts/package-macos.sh`; it writes
-`target/OpenStoryRS.app` and signs the local bundle ad hoc for development. The
-bundle and Windows executable use the icon in `assets/icon.png`; each platform's
-icon format is generated during packaging or the Windows build.
+output by default and write a log file when either path variable is set. Set
+`OPENSTORY_LOG_CONSOLE=1` for console output in release builds. Set `OPENSTORY_BGM_VOLUME`
+or `OPENSTORY_SFX_VOLUME` to a percentage from 0 to 100.
 
 The NX reader, fixed-step clock, logical viewport, foothold physics, bounded packet
 primitives, v83 Maple encryption, partial-frame decoder, and login, world-list,
@@ -120,8 +158,8 @@ The first `SET_FIELD` transition
 uses the selected character's map and portal from the character list. The map scene shows
 the selected character's body, head, face, hair, and equipped items. Character selection
 shows a compact equipped-avatar preview beside each character row. Use Left/Right
-to walk; the bound Jump action (Option by default) jumps, and NPC interaction (Space by
-default) talks to the nearest nearby NPC. Movement
+to walk. Jump defaults to Option on macOS and Alt on Windows. NPC interaction
+defaults to Space and talks to the nearest nearby NPC. Movement
 acceleration and jump force use equipped and buffed SPEED/JUMP with the legacy stat caps;
 hold Up to activate map portals. The avatar uses NX-authored one-handed or two-handed
 stand/walk frames and jump frames, including the legacy body arm and hand z layers.
@@ -255,7 +293,8 @@ or accept the current choice. On text-entry prompts, Space reveals the prompt fi
 remains available for spaces in the answer; Enter submits it. Up/Down moves the selection
 highlight through long lists, which also scroll with the mouse wheel. Space submits number
 prompts. Outside dialogue, Space requests a conversation with the nearest NPC within
-legacy interaction range; both Option keys jump. NPC shops show server-provided buy and sell
+legacy interaction range. Either Option key on macOS or Alt key on Windows jumps by default.
+NPC shops show server-provided buy and sell
 lists, with a Recommended view that checks equipment against job, gender, stats, and fame,
 and keeps required levels from the closest lower multiple of five through the next multiple
 (15–20 at level 17). Inventory
@@ -308,9 +347,9 @@ follow requests. Drag a slider or use Tab and the arrow keys. Space toggles the 
 checkbox. Click OK or press Enter to save. Cancel or Escape restores the saved values. Incoming
 whispers, group chat, and the implemented party, guild, alliance, messenger, family, and trade
 request flows honor their corresponding setting. On Windows, mouse speed uses the legacy
-system pointer-speed mapping; other platforms follow the C++ no-op behavior. On macOS,
-settings are stored in
-`~/Library/Application Support/OpenStoryRS/settings.ini`. The file also stores the Save
+system pointer-speed mapping; other platforms follow the C++ no-op behavior. Settings
+are stored in `~/Library/Application Support/OpenStoryRS/settings.ini` on macOS and
+`%APPDATA%\OpenStoryRS\settings.ini` on Windows. The file also stores the Save
 Login ID choice and account name. Saving options preserves these values and removes any
 legacy saved-password entry. Missing social permission settings default to allow, matching
 the v83 client. Expedition and follow settings are saved for compatibility, though those

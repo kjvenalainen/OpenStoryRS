@@ -25,6 +25,9 @@ mod ui_foundation;
 mod ui_pet_item_filter;
 mod ui_preview;
 mod weather;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
 mod world_map;
 
 use super::session;

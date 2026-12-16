@@ -60,6 +60,9 @@ fn embed_windows_icon() -> Result<(), Box<dyn Error>> {
     let icon_path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("OpenStoryRS.ico");
     fs::write(&icon_path, icon)?;
     let mut resource = winres::WindowsResource::new();
+    resource.set("ProductName", "OpenStoryRS");
+    resource.set("FileDescription", "OpenStoryRS");
+    resource.set("OriginalFilename", "OpenStoryRS.exe");
     resource.set_icon(icon_path.to_str().ok_or("invalid icon output path")?);
     resource.compile()?;
     Ok(())
