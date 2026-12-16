@@ -2382,10 +2382,10 @@ struct MapleTvAnchors {
 
 struct MapleTvBroadcastRuntime {
     type_id: u8,
-    has_partner: bool,
     expires_at: Instant,
-    sender_avatar_draws: Vec<(usize, SpriteRect)>,
-    partner_avatar_draws: Vec<(usize, SpriteRect)>,
+    // The broadcast persists across maps, which each have their own sprite table.
+    avatar_textures: Vec<GpuTexture>,
+    avatar_draws: Vec<(usize, SpriteRect)>,
 }
 
 struct MapleTvAnimation {

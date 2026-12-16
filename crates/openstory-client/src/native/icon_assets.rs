@@ -694,27 +694,15 @@ fn integer_property(node: &openstory_assets::NxNode, name: &str) -> Option<i64> 
     }
 }
 
-fn maple_tv_screen_anchors(archive: &NxArchive, npc_id: i32) -> Option<MapleTvAnchors> {
-    let is_maple_tv_npc = npc_id == 9_201_066
-        || (9_250_020..=9_250_100).contains(&npc_id)
-        || (9_270_000..9_271_000).contains(&npc_id);
-    if !is_maple_tv_npc {
-        return None;
-    }
-    let path = format!("{npc_id:07}.img/info");
-    let info = archive
-        .root()
-        .resolve(&path)
-        .ok()?
-        .and_then(|npc| npc.child("info").ok().flatten())?;
-    let read_short = |name| integer_property(&info, name).map_or(0, |value| value as u16 as i16);
-    let anchors = MapleTvAnchors {
-        message_x: read_short("MapleTVmsgX"),
-        message_y: read_short("MapleTVmsgY"),
-        ad_x: read_short("MapleTVadX"),
-        ad_y: read_short("MapleTVadY"),
-    };
-    (anchors.ad_x != 0 || anchors.ad_y != 0).then_some(anchors)
+fn maple_tv_screen_anchors(info: &openstory_assets::NxNode) -> Option<MapleTvAnchors> {
+    // NX can store WZ shorts as unsigned integers. Preserve their signed offsets.
+    let read_short = |name| integer_property(info, name).map(|value| value as i16);
+    Some(MapleTvAnchors {
+        message_x: read_short("MapleTVmsgX")?,
+        message_y: read_short("MapleTVmsgY")?,
+        ad_x: read_short("MapleTVadX")?,
+        ad_y: read_short("MapleTVadY")?,
+    })
 }
 
 fn read_ui_bitmap(

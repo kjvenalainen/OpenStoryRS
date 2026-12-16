@@ -643,13 +643,15 @@ impl ClientApp {
         }
         self.maple_tv_assets_loaded = true;
 
-        let idle = self.load_maple_tv_bitmap("MapleTV.img/TVbasic/0");
-        match idle {
-            Ok((texture, pixels, _)) => {
-                self.maple_tv_idle_texture = Some(texture);
-                self.maple_tv_base_pixels = Some(pixels);
+        for (path, idle) in [
+            ("MapleTV.img/TVbasic/0", true),
+            ("MapleTV.img/TVchat/0", false),
+        ] {
+            match self.load_maple_tv_bitmap(path) {
+                Ok((texture, _)) if idle => self.maple_tv_idle_texture = Some(texture),
+                Ok((texture, _)) => self.maple_tv_chat_texture = Some(texture),
+                Err(error) => eprintln!("OpenStory: Maple TV screen art unavailable: {error}"),
             }
-            Err(error) => eprintln!("OpenStory: Maple TV screen art unavailable: {error}"),
         }
         let mut ad_animations = Vec::with_capacity(3);
         for index in 0..3 {
@@ -679,7 +681,7 @@ impl ClientApp {
     pub(super) fn load_maple_tv_bitmap(
         &self,
         path: &str,
-    ) -> Result<(GpuTexture, Arc<[u8]>, (i16, i16)), String> {
+    ) -> Result<(GpuTexture, (i16, i16)), String> {
         let (width, height, pixels, origin) = read_ui_bitmap(&self.ui_archive, path)?;
         let renderer = self
             .renderer
@@ -688,7 +690,7 @@ impl ClientApp {
         let texture = renderer
             .upload_bgra(width, height, &pixels)
             .map_err(|error| error.to_string())?;
-        Ok((texture, pixels, origin))
+        Ok((texture, origin))
     }
 
     pub(super) fn load_maple_tv_animation(&self, path: &str) -> Result<MapleTvAnimation, String> {
@@ -708,7 +710,7 @@ impl ClientApp {
         }
         let mut frames = Vec::with_capacity(frame_nodes.len().max(1));
         if frame_nodes.is_empty() {
-            let (texture, _, origin) = self.load_maple_tv_bitmap(path)?;
+            let (texture, origin) = self.load_maple_tv_bitmap(path)?;
             frames.push(MapleTvAnimationFrame {
                 texture,
                 delay: Duration::from_millis(100),
@@ -718,7 +720,7 @@ impl ClientApp {
             for frame in frame_nodes {
                 let name = frame.name().map_err(|error| error.to_string())?;
                 let frame_path = format!("{path}/{name}");
-                let (texture, _, origin) = self.load_maple_tv_bitmap(&frame_path)?;
+                let (texture, origin) = self.load_maple_tv_bitmap(&frame_path)?;
                 let delay = integer_property(&frame, "delay")
                     .and_then(|delay| u64::try_from(delay).ok())
                     .filter(|delay| *delay > 0)
@@ -765,64 +767,20 @@ impl ClientApp {
         broadcast: openstory_protocol::MapleTvBroadcast,
     ) {
         self.ensure_maple_tv_assets();
-        let mut sprites = Vec::new();
-        let mut cache = MapArtCache::default();
-        let sender_start = sprites.len();
-        if let Err(error) = append_character_preview(
-            &mut sprites,
-            &self.character_archive,
-            &broadcast.sender_look,
-            30.0,
-            82.0,
-            0.65,
-            false,
-            &mut cache,
-        ) {
-            eprintln!("OpenStory: could not render Maple TV sender: {error}");
-            sprites.truncate(sender_start);
-        }
-        let sender_end = sprites.len();
-        let partner_start = sprites.len();
-        if let Some(partner) = broadcast.partner_look.as_ref()
-            && let Err(error) = append_character_preview(
-                &mut sprites,
-                &self.character_archive,
-                partner,
-                72.0,
-                82.0,
-                0.65,
-                false,
-                &mut cache,
-            )
-        {
-            eprintln!("OpenStory: could not render Maple TV partner: {error}");
-            sprites.truncate(partner_start);
-        }
-        let partner_end = sprites.len();
-        let avatar_draws = match self.upload_dynamic_sprites(sprites) {
-            Ok(draws) => draws,
-            Err(error) => {
-                eprintln!("OpenStory: could not upload Maple TV avatars: {error}");
-                Vec::new()
-            }
-        };
-        let sender_avatar_draws = avatar_draws
-            .get(sender_start..sender_end)
-            .unwrap_or_default()
-            .to_vec();
-        let partner_avatar_draws = avatar_draws
-            .get(partner_start..partner_end)
-            .unwrap_or_default()
-            .to_vec();
+        let sprites = maple_tv_avatar_sprites(&self.character_archive, &broadcast);
+        let (avatar_textures, avatar_draws) = self
+            .renderer
+            .as_ref()
+            .and_then(|renderer| match upload_scene_sprites(renderer, &sprites) {
+                Ok((textures, draws, _)) => Some((textures, draws)),
+                Err(error) => {
+                    eprintln!("OpenStory: could not upload Maple TV avatars: {error}");
+                    None
+                }
+            })
+            .unwrap_or_default();
 
-        let themed = matches!(broadcast.type_id % 4, 1 | 2);
-        let color = if themed { [255, 255, 255] } else { [0, 0, 0] };
-        let text_left = if broadcast.partner_look.is_some() {
-            106
-        } else {
-            66
-        };
-        let pixels = rasterize_maple_tv_text(&self.font, &broadcast.lines, text_left, color);
+        let pixels = rasterize_maple_tv_text(&self.font, &broadcast);
         self.maple_tv_text_texture = self.renderer.as_ref().and_then(|renderer| {
             match renderer.upload_bgra(240, 90, &pixels) {
                 Ok(texture) => Some(texture),
@@ -834,11 +792,10 @@ impl ClientApp {
         });
         self.maple_tv_broadcast = Some(MapleTvBroadcastRuntime {
             type_id: broadcast.type_id,
-            has_partner: broadcast.partner_look.is_some(),
             expires_at: Instant::now()
                 + Duration::from_millis(u64::from(broadcast.remaining_ms.max(1))),
-            sender_avatar_draws,
-            partner_avatar_draws,
+            avatar_textures,
+            avatar_draws,
         });
         self.push_chat_line(
             "[Maple TV] A world broadcast is on the air.".to_owned(),

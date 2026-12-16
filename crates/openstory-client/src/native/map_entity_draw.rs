@@ -390,11 +390,11 @@ fn append_map_entity_draws<'a>(
     active_buffs: &CharacterBuffs,
     textures: &'a [GpuTexture],
     solid_textures: &'a [GpuTexture],
-    maple_tv_idle_texture: Option<&'a GpuTexture>,
+    maple_tv_screen_texture: Option<&'a GpuTexture>,
     maple_tv_ad_texture: Option<&'a GpuTexture>,
     maple_tv_theme_frames: [Option<&'a MapleTvAnimationFrame>; 2],
     maple_tv_text_texture: Option<&'a GpuTexture>,
-    maple_tv_broadcast: Option<&MapleTvBroadcastRuntime>,
+    maple_tv_broadcast: Option<&'a MapleTvBroadcastRuntime>,
     damage_texture: Option<&'a GpuTexture>,
     speech_textures: &'a HashMap<i32, GpuTexture>,
     chalkboard_textures: &'a HashMap<i32, GpuTexture>,
@@ -801,7 +801,7 @@ fn append_map_entity_draws<'a>(
                     let message_x = 512.0 + offset_x + f32::from(anchors.message_x);
                     let message_y =
                         GAMEPLAY_CAMERA_CENTER_Y + offset_y + f32::from(anchors.message_y);
-                    if let Some(texture) = maple_tv_idle_texture {
+                    if let Some(texture) = maple_tv_screen_texture {
                         draws.push(SpriteDraw {
                             texture,
                             x: message_x,
@@ -853,8 +853,8 @@ fn append_map_entity_draws<'a>(
                                 opacity: 1.0,
                             });
                         }
-                        for (texture_index, rect) in &broadcast.sender_avatar_draws {
-                            if let Some(texture) = textures.get(*texture_index) {
+                        for (texture_index, rect) in &broadcast.avatar_draws {
+                            if let Some(texture) = broadcast.avatar_textures.get(*texture_index) {
                                 draws.push(SpriteDraw {
                                     texture,
                                     x: message_x + rect.x,
@@ -867,24 +867,6 @@ fn append_map_entity_draws<'a>(
                                     flip_x: false,
                                     opacity: 1.0,
                                 });
-                            }
-                        }
-                        if broadcast.has_partner {
-                            for (texture_index, rect) in &broadcast.partner_avatar_draws {
-                                if let Some(texture) = textures.get(*texture_index) {
-                                    draws.push(SpriteDraw {
-                                        texture,
-                                        x: message_x + rect.x,
-                                        y: message_y + rect.y,
-                                        width: rect.width,
-                                        height: rect.height,
-                                        uv: [0.0, 0.0, 1.0, 1.0],
-                                        tint: [1.0, 1.0, 1.0],
-                                        blend_mode: rect.blend_mode,
-                                        flip_x: false,
-                                        opacity: 1.0,
-                                    });
-                                }
                             }
                         }
                         if let Some(texture) = maple_tv_text_texture {

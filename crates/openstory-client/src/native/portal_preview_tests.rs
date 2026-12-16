@@ -395,7 +395,7 @@ fn render_moving_background_preview(map_id: i32, width: u32, filename: &str) {
     write_map_preview(&sprites, width, filename);
 }
 
-fn map_preview_sprites(
+pub(super) fn map_preview_sprites(
     sprites: Vec<DecodedSprite>,
     draws: Vec<(usize, SpriteRect)>,
     scene: &MapSceneRuntime,

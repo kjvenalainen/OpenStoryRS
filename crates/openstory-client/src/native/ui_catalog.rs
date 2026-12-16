@@ -175,6 +175,7 @@ pub(super) const CASES: &[&str] = &[
     "panel-npc-chat-face-style",
     "panel-revive-character",
     "hud-clock",
+    "hud-clock-long",
     "panel-wedding",
     "panel-rps",
     "panel-rps-lose",

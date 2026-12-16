@@ -382,6 +382,26 @@ fn append_character_preview(
     Ok(())
 }
 
+fn maple_tv_avatar_sprites(
+    archive: &NxArchive,
+    broadcast: &openstory_protocol::MapleTvBroadcast,
+) -> Vec<DecodedSprite> {
+    let mut sprites = Vec::new();
+    let mut cache = MapArtCache::default();
+    let looks = [Some(&broadcast.sender_look), broadcast.partner_look.as_ref()];
+    for (look, x) in looks.into_iter().zip([30.0, 72.0]) {
+        let Some(look) = look else { continue };
+        let first_sprite = sprites.len();
+        if let Err(error) =
+            append_character_preview(&mut sprites, archive, look, x, 82.0, 0.65, false, &mut cache)
+        {
+            eprintln!("OpenStory: could not render Maple TV avatar: {error}");
+            sprites.truncate(first_sprite);
+        }
+    }
+    sprites
+}
+
 fn character_weapon_id(look: &openstory_protocol::CharacterLook) -> Option<i32> {
     look.masked_equips
         .iter()

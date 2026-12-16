@@ -579,11 +579,16 @@ pub(super) fn run(
                 pixels: Arc::from(pixels),
             });
             scene
-        } else if *name == "hud-clock" {
+        } else if *name == "hud-clock" || *name == "hud-clock-long" {
             let panel = super::ui_clock::render(
                 ui,
+                map,
                 super::ui_clock::ClockState::Countdown {
-                    remaining_seconds: 83 * 60 + 7,
+                    remaining_seconds: if *name == "hud-clock-long" {
+                        2 * 3600 + 3 * 60 + 7
+                    } else {
+                        83 * 60 + 7
+                    },
                     elapsed: Duration::ZERO,
                 },
             )?;
@@ -1929,6 +1934,136 @@ mod portal_preview_tests;
 #[cfg(test)]
 #[path = "menu_preview_tests.rs"]
 mod menu_preview_tests;
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/henesys-maple-tv.png"]
+fn render_henesys_maple_tv_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").expect("set OPENSTORY_DATA_DIR");
+    let archive = |name| NxArchive::open(Path::new(&data_dir).join(name)).unwrap();
+    let maps = archive("Map.nx");
+    let npcs = archive("Npc.nx");
+    let ui = archive("UI.nx");
+    let characters = archive("Character.nx");
+    let font = load_system_font().unwrap();
+
+    let info = npcs.root().resolve("9250042.img/info").unwrap().unwrap();
+    let anchors = maple_tv_screen_anchors(&info).unwrap();
+    assert_eq!((anchors.message_x, anchors.message_y), (-271, -373));
+    let board = maps
+        .root()
+        .resolve("Map/Map1/100000000.img/life/20")
+        .unwrap()
+        .unwrap();
+    assert_eq!(integer_property(&board, "id"), Some(9_250_042));
+    let board_x = integer_property(&board, "x").unwrap() as f32;
+    let board_y = integer_property(&board, "cy").unwrap() as f32;
+    let assets = load_map_scene(&maps, None, 100_000_000, 0, None, &font, 1024.0).unwrap();
+    let mut draws = assets
+        .sprites
+        .iter()
+        .enumerate()
+        .map(|(index, sprite)| (index, sprite.rect))
+        .collect::<Vec<_>>();
+    let mut scene = MapSceneRuntime::new(assets.map_scene.unwrap(), &mut draws);
+    let camera = scene.camera_bounds.unwrap().offset_for(
+        f64::from(board_x - 150.0),
+        f64::from(board_y),
+        1024.0,
+    );
+    let dx = camera.0 - scene.camera_offset.0;
+    let dy = camera.1 - scene.camera_offset.1;
+    scene.advance_background_positions(dx, dy, 0, &mut draws);
+    for &index in &scene.world_draw_indices {
+        draws[index].1.x += dx;
+        draws[index].1.y += dy;
+    }
+    let layer = map_entity_foothold_layer(
+        &scene,
+        integer_property(&board, "fh").unwrap() as u16,
+        f64::from(board_x),
+        f64::from(board_y),
+    );
+    let mut sprites = portal_preview_tests::map_preview_sprites(assets.sprites, draws, &scene);
+    let insert_at = sprites
+        .partition_point(|(index, _)| *index < scene.layer_insert_indices[usize::from(layer)]);
+    let mut board_sprites = Vec::new();
+    let (x, y) = (board_x + camera.0, board_y + camera.1);
+    append_sprite(&mut board_sprites, &npcs, "9250042.img/stand/0", x, y, 1.0).unwrap();
+    let (message_x, message_y) = (
+        x + f32::from(anchors.message_x),
+        y + f32::from(anchors.message_y),
+    );
+    for (path, x, y) in [
+        ("MapleTV.img/TVchat/0", message_x, message_y),
+        (
+            "MapleTV.img/TVmedia/0/0",
+            x + f32::from(anchors.ad_x),
+            y + f32::from(anchors.ad_y),
+        ),
+    ] {
+        append_sprite(&mut board_sprites, &ui, path, x, y, 1.0).unwrap();
+        let rect = &mut board_sprites.last_mut().unwrap().rect;
+        rect.x = x;
+        rect.y = y;
+    }
+    let broadcast = openstory_protocol::MapleTvBroadcast {
+        has_partner: false,
+        type_id: 0,
+        sender_look: fixture_look(),
+        partner_look: None,
+        lines: [
+            "Hello, Henesys!",
+            "This is Maple TV.",
+            "A message from the server",
+            "can use five lines.",
+            "See you around!",
+        ]
+        .map(str::to_owned)
+        .into(),
+        remaining_ms: 15_000,
+    };
+    let avatars = maple_tv_avatar_sprites(&characters, &broadcast);
+    assert!(!avatars.is_empty());
+    board_sprites.extend(avatars.into_iter().map(|mut sprite| {
+        sprite.rect.x += message_x;
+        sprite.rect.y += message_y;
+        sprite
+    }));
+    let pixels = rasterize_maple_tv_text(&font, &broadcast);
+    assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+    board_sprites.push(DecodedSprite {
+        texture_key: "maple-tv-message".to_owned(),
+        rect: SpriteRect {
+            x: message_x,
+            y: message_y,
+            width: 240.0,
+            height: 90.0,
+            blend_mode: BlendMode::Alpha,
+        },
+        depth_order: 0,
+        texture_width: 240,
+        texture_height: 90,
+        pixels: pixels.into(),
+    });
+    sprites.splice(
+        insert_at..insert_at,
+        board_sprites.into_iter().map(|sprite| (0, sprite)),
+    );
+    let sprites = sprites
+        .into_iter()
+        .map(|(_, sprite)| sprite)
+        .filter(|sprite| sprite.texture_key != "label:15:Map 100000000")
+        .collect::<Vec<_>>();
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
+    fs::create_dir_all(&output).unwrap();
+    write_png(
+        &output.join("henesys-maple-tv.png"),
+        CANVAS_WIDTH,
+        CANVAS_HEIGHT,
+        &compose_scene(&sprites, CANVAS_WIDTH, CANVAS_HEIGHT),
+    )
+    .unwrap();
+}
 
 #[test]
 #[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews ladder screenshot"]

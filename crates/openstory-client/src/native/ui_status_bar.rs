@@ -214,14 +214,23 @@ fn build_boss_hp_gauge_panel_with_colors(
         9,
     )?;
     let icon_path = format!("UIWindow.img/MobGage/Mob/{mob_id}");
-    if archive
+    let icon = archive
         .root()
         .resolve(&icon_path)
         .map_err(|error| error.to_string())?
-        .is_some()
-    {
-        composite_ui_bitmap(&mut pixels, WIDTH, HEIGHT, archive, &icon_path, 17, 15)?;
-    } else if let Some((width, height, portrait)) = boss_fallback_portrait(mob_archive, mob_id) {
+        .and_then(|node| node.bitmap().ok().flatten())
+        .filter(|bitmap| bitmap.width() > 1 && bitmap.height() > 1)
+        .and_then(|bitmap| {
+            let source = bitmap.decode_bgra_shared().ok()?;
+            fit_boss_portrait(
+                &source,
+                bitmap.width() as usize,
+                bitmap.height() as usize,
+                false,
+            )
+        })
+        .or_else(|| boss_fallback_portrait(mob_archive, mob_id));
+    if let Some((width, height, portrait)) = icon {
         composite_bgra_pixels(
             &mut pixels,
             WIDTH,
@@ -332,14 +341,44 @@ fn boss_fallback_portrait(archive: &NxArchive, mob_id: i32) -> Option<(usize, us
         return None;
     }
     let source = bitmap.decode_bgra_shared().ok()?;
-    let longest = source_width.max(source_height);
-    let width = (source_width * 25 / longest).max(1);
-    let height = (source_height * 25 / longest).max(1);
+    fit_boss_portrait(&source, source_width, source_height, true)
+}
+
+fn fit_boss_portrait(
+    source: &[u8],
+    source_width: usize,
+    source_height: usize,
+    trim_transparency: bool,
+) -> Option<(usize, usize, Vec<u8>)> {
+    let (mut left, mut top, mut right, mut bottom) = (0, 0, source_width, source_height);
+    if trim_transparency {
+        left = source_width;
+        top = source_height;
+        right = 0;
+        bottom = 0;
+        for y in 0..source_height {
+            for x in 0..source_width {
+                if source[(y * source_width + x) * 4 + 3] != 0 {
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+        }
+    }
+    let content_width = right.checked_sub(left).filter(|width| *width > 0)?;
+    let content_height = bottom.checked_sub(top).filter(|height| *height > 0)?;
+    let longest = content_width.max(content_height).max(25);
+    let width = (content_width * 25 / longest).max(1);
+    let height = (content_height * 25 / longest).max(1);
     let mut pixels = vec![0; width * height * 4];
     for y in 0..height {
         for x in 0..width {
-            let source_index =
-                ((y * source_height / height) * source_width + x * source_width / width) * 4;
+            let source_index = (((top + y * content_height / height) * source_width)
+                + left
+                + x * content_width / width)
+                * 4;
             let target_index = (y * width + x) * 4;
             pixels[target_index..target_index + 4]
                 .copy_from_slice(&source[source_index..source_index + 4]);

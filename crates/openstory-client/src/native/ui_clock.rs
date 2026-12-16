@@ -2,6 +2,8 @@ use super::*;
 
 const CLOCK_BACKGROUND: &str = "UIWindow.img/muruengRaid/clock/0";
 const CLOCK_NUMBER_ROOT: &str = "UIWindow.img/muruengRaid/number";
+const TIMER_BACKGROUND: &str = "Obj/etc.img/timer/backgrnd";
+const TIMER_NUMBER_ROOT: &str = "Obj/etc.img/clock/fontTime";
 
 #[derive(Clone, Copy)]
 pub(super) enum ClockState {
@@ -128,7 +130,81 @@ fn draw_number(
     Ok(())
 }
 
-pub(super) fn render(archive: &NxArchive, state: ClockState) -> Result<ClockPanel, String> {
+fn render_countdown(archive: &NxArchive, remaining_seconds: i32) -> Result<ClockPanel, String> {
+    let (background_width, background_height, _) = bitmap_properties(archive, TIMER_BACKGROUND)?;
+    let width = usize::from(background_width);
+    let height = usize::from(background_height);
+    let mut pixels = vec![0; width * height * 4];
+    composite_nx_ui_bitmap(&mut pixels, width, height, archive, TIMER_BACKGROUND, 0, 0)?;
+
+    let seconds = remaining_seconds.max(0);
+    let minutes = seconds / 60;
+    let fields = if minutes >= 100 {
+        vec![minutes / 60, minutes % 60, seconds % 60]
+    } else {
+        vec![minutes, seconds % 60]
+    };
+    // Keep all three fields visible without covering the frame's label.
+    let (digit_width, digit_height, colon_width) = if fields.len() == 3 {
+        (21, 28, 13)
+    } else {
+        (26, 35, 17)
+    };
+    let total_width = fields.len() * 2 * digit_width + (fields.len() - 1) * colon_width;
+    let mut x = width.saturating_sub(8 + total_width);
+    let y = (height - digit_height) / 2;
+    for (index, value) in fields.iter().enumerate() {
+        if index != 0 {
+            composite_nx_ui_bitmap_scaled_to(
+                &mut pixels,
+                width,
+                height,
+                archive,
+                &format!("{TIMER_NUMBER_ROOT}/comma"),
+                x,
+                y,
+                colon_width,
+                digit_height,
+            )?;
+            x += colon_width;
+        }
+        let value = value.rem_euclid(100);
+        for digit in [value / 10, value % 10] {
+            composite_nx_ui_bitmap_scaled_to(
+                &mut pixels,
+                width,
+                height,
+                archive,
+                &format!("{TIMER_NUMBER_ROOT}/{digit}"),
+                x,
+                y,
+                digit_width,
+                digit_height,
+            )?;
+            x += digit_width;
+        }
+    }
+    Ok(ClockPanel {
+        width: u32::from(background_width),
+        height: u32::from(background_height),
+        x: 512.0 - width as f32 / 2.0,
+        y: 3.0,
+        pixels,
+    })
+}
+
+pub(super) fn render(
+    ui: &NxArchive,
+    map: &NxArchive,
+    state: ClockState,
+) -> Result<ClockPanel, String> {
+    if let ClockState::Countdown {
+        remaining_seconds, ..
+    } = state
+    {
+        return render_countdown(map, remaining_seconds);
+    }
+    let archive = ui;
     let (background_width, background_height, background_origin) =
         bitmap_properties(archive, CLOCK_BACKGROUND)?;
     let (digit_width, _, _) = bitmap_properties(archive, &format!("{CLOCK_NUMBER_ROOT}/0"))?;
@@ -146,6 +222,18 @@ pub(super) fn render(archive: &NxArchive, state: ClockState) -> Result<ClockPane
         background_origin.0,
         background_origin.1,
     )?;
+
+    // The raid clock artwork includes rectangular tabs beneath its sloping
+    // edges, normally covered by the adjacent player and monster panels.
+    // Remove those tabs when the clock is displayed on its own.
+    if (width, height) == (205, 53) {
+        for y in 24..height {
+            let inset = 31 + (y - 24) * 21 / 28;
+            for x in (0..inset).chain(width - inset..width) {
+                pixels[(y * width + x) * 4 + 3] = 0;
+            }
+        }
+    }
 
     let digit_width = i32::from(digit_width);
     let colon_width = i32::from(colon_width);
@@ -254,7 +342,7 @@ impl ClientApp {
         let Some(state) = self.clock_state else {
             return;
         };
-        let panel = match render(&self.ui_archive, state) {
+        let panel = match render(&self.ui_archive, &self.map_archive, state) {
             Ok(panel) => panel,
             Err(error) => {
                 eprintln!("OpenStoryRS: clock assets unavailable: {error}");

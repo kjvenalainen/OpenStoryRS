@@ -189,7 +189,9 @@ characters using NX body, face, hair, and equipped item art, aligned through att
 points and ordered by equipment z layers, with name labels, stance-based facing, and
 smoothed server positions. NPC spawn, controller, and removal packets draw art from
 `Npc.nx`, including linked NPC definitions and animated stand, move, and say states
-selected by server `NPC_ACTION` packets. Mob spawn,
+selected by server `NPC_ACTION` packets. Town Maple TV boards use their NX screen positions
+to show messages and character portraits from legacy and Cosmic `SEND_TV` broadcasts. The
+board returns to its idle screen on `REMOVE_TV` or when the broadcast expires. Mob spawn,
 controller, movement, and kill packets update map entities using `Mob.nx` stance art.
 Summon spawn, movement, stance, and removal packets load stand/fly frames from
 `Skill.nx`, falling back to skill effect frames when needed; summons are ordered with map

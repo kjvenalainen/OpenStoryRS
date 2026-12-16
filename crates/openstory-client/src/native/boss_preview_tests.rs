@@ -10,7 +10,12 @@ fn render_boss_portrait_previews() {
     let font = load_system_font().unwrap();
     let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
     fs::create_dir_all(&output).unwrap();
-    for (id, name) in [(6_090_001, "Snow Witch"), (8_800_000, "Zakum")] {
+    for (id, name) in [
+        (6_090_001, "Snow Witch"),
+        (8_800_000, "Zakum"),
+        (8_220_013, "Centered origin"),
+        (9_300_214, "Placeholder icon"),
+    ] {
         let gauge =
             build_boss_hp_gauge_panel_with_colors(&ui, &mobs, &font, id, name, 1.0, 1, 0).unwrap();
         let blank =
@@ -22,6 +27,19 @@ fn render_boss_portrait_previews() {
             })),
             "missing portrait for {name}"
         );
+        for y in 0..gauge.height as usize {
+            for x in 0..60 {
+                if (17..42).contains(&x) && (15..40).contains(&y) {
+                    continue;
+                }
+                let index = (y * gauge.width as usize + x) * 4;
+                assert_eq!(
+                    &gauge.pixels[index..index + 4],
+                    &blank.pixels[index..index + 4],
+                    "portrait for {name} spills outside its frame at {x},{y}"
+                );
+            }
+        }
         write_png(
             &output.join(format!("boss-portrait-{id}.png")),
             gauge.width,

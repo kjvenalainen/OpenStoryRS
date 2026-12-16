@@ -530,6 +530,7 @@ pub fn parse_stop_clock(bytes: &[u8]) -> Result<(), PacketError> {
 
 const MAPLE_TV_LINE_COUNT: usize = 5;
 const MAX_MAPLE_TV_LINE_BYTES: usize = 256;
+const MAPLE_TV_DEFAULT_MS: u32 = 15_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapleTvBroadcast {
@@ -541,47 +542,78 @@ pub struct MapleTvBroadcast {
     pub remaining_ms: u32,
 }
 
-/// Parses the v83 world-wide Maple TV broadcast packet. The packet carries one
-/// character look (and a second for partnered broadcasts), exactly five message
-/// strings, and an optional signed remaining-time value in milliseconds.
+/// Parses the legacy and Cosmic layouts of the v83 world-wide Maple TV broadcast.
 pub fn parse_send_tv(bytes: &[u8]) -> Result<MapleTvBroadcast, PacketError> {
     let mut packet = PacketReader::new(bytes);
     expect_opcode(&mut packet, OPCODE_SEND_TV)?;
     let has_partner = packet.read_u8()? == 3;
     let type_id = packet.read_u8()?;
     let sender_look = read_character_look(&mut packet)?;
-    let partner_look = if has_partner {
-        Some(read_character_look(&mut packet)?)
-    } else {
-        None
-    };
-
-    let mut lines = Vec::with_capacity(MAPLE_TV_LINE_COUNT);
-    for _ in 0..MAPLE_TV_LINE_COUNT {
-        let line = packet.read_string()?;
-        if line.len() > MAX_MAPLE_TV_LINE_BYTES {
-            return Err(PacketError::StringTooLong(line.len()));
-        }
-        lines.push(line);
-    }
-
-    let remaining_ms = if packet.remaining() >= 4 {
-        u32::try_from(packet.read_i32()?.max(0)).unwrap_or(0)
-    } else {
-        15_000
-    };
+    let (partner_look, lines, remaining_ms) =
+        match read_cosmic_maple_tv(packet.clone(), has_partner) {
+            Ok(content) => content,
+            Err(_) => {
+                let partner_look = has_partner
+                    .then(|| read_character_look(&mut packet))
+                    .transpose()?;
+                let lines = read_maple_tv_lines(&mut packet)?;
+                let duration = match packet.remaining() {
+                    0 => 0,
+                    4 => packet.read_i32()?,
+                    remaining => return Err(PacketError::InvalidFrameLength(remaining)),
+                };
+                (partner_look, lines, duration)
+            }
+        };
     Ok(MapleTvBroadcast {
         has_partner,
         type_id,
         sender_look,
         partner_look,
         lines,
-        remaining_ms: if remaining_ms == 0 {
-            15_000
-        } else {
-            remaining_ms
-        },
+        remaining_ms: u32::try_from(remaining_ms)
+            .ok()
+            .filter(|&duration| duration > 0)
+            .unwrap_or(MAPLE_TV_DEFAULT_MS),
     })
+}
+
+fn read_cosmic_maple_tv(
+    mut packet: PacketReader<'_>,
+    has_partner: bool,
+) -> Result<(Option<CharacterLook>, Vec<String>, i32), PacketError> {
+    // Cosmic puts two names before the message and the partner look at the end.
+    for has_name in [true, has_partner] {
+        let length = usize::from(packet.read_u16()?);
+        if length > 13 || (length != 0) != has_name {
+            return Err(PacketError::InvalidFrameLength(length));
+        }
+        packet.skip(length)?;
+    }
+    let lines = read_maple_tv_lines(&mut packet)?;
+    let duration = packet.read_i32()?;
+    let partner_look = has_partner
+        .then(|| read_character_look(&mut packet))
+        .transpose()?;
+    if !packet.is_empty() {
+        return Err(PacketError::InvalidFrameLength(packet.remaining()));
+    }
+    // Cosmic writes a fixed 1337 marker and sends REMOVE_TV after 15, 30, or 60
+    // seconds. Allow the longest broadcast in case REMOVE_TV is missed.
+    let duration = if duration == 1337 { 60_000 } else { duration };
+    Ok((partner_look, lines, duration))
+}
+
+fn read_maple_tv_lines(packet: &mut PacketReader<'_>) -> Result<Vec<String>, PacketError> {
+    (0..MAPLE_TV_LINE_COUNT)
+        .map(|_| {
+            let length = usize::from(packet.read_u16()?);
+            if length > MAX_MAPLE_TV_LINE_BYTES {
+                return Err(PacketError::StringTooLong(length));
+            }
+            packet.read_string_bytes(length)
+        })
+        .collect()
 }
 
 pub fn parse_remove_tv(bytes: &[u8]) -> Result<(), PacketError> {
@@ -5036,6 +5068,74 @@ pub fn parse_movements(
         movements.push(fragment);
     }
     Ok(movements)
+}
+
+#[cfg(test)]
+mod maple_tv_packet_tests {
+    use super::*;
+
+    fn write_look(packet: &mut PacketWriter, face: i32, hair: i32) {
+        packet.write_bytes(&[0, 0]); // Gender and skin.
+        packet.write_i32(face);
+        packet.write_u8(1);
+        packet.write_i32(hair);
+        packet.write_bytes(&[0xff, 0xff]); // Equipped and masked slot terminators.
+        packet.write_bytes(&[0; 16]); // Weapon sticker and three pet slots.
+    }
+
+    #[test]
+    fn cosmic_maple_tv_reads_all_five_lines_and_the_trailing_partner() {
+        let lines = ["First line", "", "Third line", "Fourth line", "Fifth line"];
+        for partnered in [false, true] {
+            let mut packet = PacketWriter::new(OPCODE_SEND_TV);
+            packet.write_bytes(&[if partnered { 3 } else { 1 }, 2]);
+            write_look(&mut packet, 20_000, 30_030);
+            packet.write_string("Mapler").unwrap();
+            packet
+                .write_string(if partnered { "Partner" } else { "" })
+                .unwrap();
+            for line in lines {
+                packet.write_string(line).unwrap();
+            }
+            packet.write_i32(1337);
+            if partnered {
+                write_look(&mut packet, 20_005, 30_020);
+            }
+
+            let bytes = packet.into_bytes();
+            let broadcast = parse_send_tv(&bytes).unwrap();
+            assert_eq!(broadcast.has_partner, partnered);
+            assert_eq!(broadcast.type_id, 2);
+            assert_eq!(broadcast.sender_look.hair_id, 30_030);
+            assert_eq!(
+                broadcast.partner_look.map(|look| look.hair_id),
+                partnered.then_some(30_020)
+            );
+            assert_eq!(broadcast.lines, lines);
+            assert_eq!(broadcast.remaining_ms, 60_000);
+            assert!(parse_send_tv(&bytes[..bytes.len() - 1]).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_maple_tv_keeps_its_optional_duration_and_inline_partner() {
+        let mut packet = PacketWriter::new(OPCODE_SEND_TV);
+        packet.write_bytes(&[3, 1]);
+        write_look(&mut packet, 20_000, 30_030);
+        write_look(&mut packet, 20_005, 30_020);
+        for line in ["Hello", "from", "Maple", "TV", "!"] {
+            packet.write_string(line).unwrap();
+        }
+        let mut bytes = packet.into_bytes();
+        let broadcast = parse_send_tv(&bytes).unwrap();
+        assert_eq!(broadcast.remaining_ms, 15_000);
+        assert_eq!(broadcast.partner_look.unwrap().hair_id, 30_020);
+        assert_eq!(broadcast.lines, ["Hello", "from", "Maple", "TV", "!"]);
+
+        bytes.extend_from_slice(&8_000_i32.to_le_bytes());
+        assert_eq!(parse_send_tv(&bytes).unwrap().remaining_ms, 8_000);
+        assert!(parse_send_tv(&bytes[..bytes.len() - 1]).is_err());
+    }
 }
 
 #[cfg(test)]

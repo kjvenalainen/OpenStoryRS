@@ -831,19 +831,16 @@ impl ClientApp {
 
     pub(super) fn spawn_npc_inner(&mut self, spawn: openstory_protocol::MapNpcSpawn) {
         let flipped = !spawn.flipped;
-        let maple_tv_anchors = maple_tv_screen_anchors(&self.npc_archive, spawn.npc_id);
+        let npc_id = spawn.npc_id.max(0);
+        let info_path = format!("{npc_id:07}.img/info");
+        let info = self.npc_archive.root().resolve(&info_path).ok().flatten();
+        let maple_tv_anchors = info.as_ref().and_then(maple_tv_screen_anchors);
         if maple_tv_anchors.is_some() {
             self.ensure_maple_tv_assets();
         }
-        let npc_id = spawn.npc_id.max(0);
-        let info_path = format!("{:07}.img/info", npc_id);
-        let hide_name = self
-            .npc_archive
-            .root()
-            .resolve(&info_path)
-            .ok()
-            .flatten()
-            .and_then(|info| integer_property(&info, "hideName"))
+        let hide_name = info
+            .as_ref()
+            .and_then(|info| integer_property(info, "hideName"))
             .is_some_and(|value| value != 0);
         let mut name_tag_sprites = Vec::with_capacity(2);
         let name_label_index = if hide_name {

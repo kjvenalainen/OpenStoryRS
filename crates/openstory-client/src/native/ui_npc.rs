@@ -1694,19 +1694,22 @@ fn dialogue_text_width(font: &fontdue::Font, text: &str, size: f32) -> f32 {
 
 fn rasterize_maple_tv_text(
     font: &fontdue::Font,
-    lines: &[String],
-    start_x: i32,
-    color: [u8; 3],
+    broadcast: &openstory_protocol::MapleTvBroadcast,
 ) -> Vec<u8> {
     const WIDTH: usize = 240;
     const HEIGHT: usize = 90;
     const FONT_SIZE: f32 = 11.0;
     const LINE_HEIGHT: i32 = 16;
+    let start_x = if broadcast.partner_look.is_some() {
+        106
+    } else {
+        66
+    };
     let mut pixels = vec![0; WIDTH * HEIGHT * 4];
     let right = WIDTH as f32 - 5.0;
     let mut y = 8_i32;
 
-    for line in lines.iter().take(5) {
+    for line in broadcast.lines.iter().take(5) {
         let mut x = start_x as f32;
         let mut previous = None;
         for character in line.chars() {
@@ -1752,8 +1755,7 @@ fn rasterize_maple_tv_text(
                         continue;
                     }
                     let index = (py as usize * WIDTH + px as usize) * 4;
-                    pixels[index..index + 4]
-                        .copy_from_slice(&[color[2], color[1], color[0], alpha]);
+                    pixels[index..index + 4].copy_from_slice(&[255, 255, 255, alpha]);
                 }
             }
             x += metrics.advance_width;

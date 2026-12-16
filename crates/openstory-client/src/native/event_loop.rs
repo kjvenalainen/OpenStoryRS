@@ -3902,6 +3902,13 @@ impl ApplicationHandler for ClientApp {
                     self.map_scene.as_ref().map_or(0, |scene| scene.drops.len());
                 let mut draws =
                     Vec::with_capacity(self.sprite_draws.len() + 128 + drop_draw_capacity);
+                let maple_tv_screen_texture = if self.maple_tv_broadcast.is_some() {
+                    self.maple_tv_chat_texture
+                        .as_ref()
+                        .or(self.maple_tv_idle_texture.as_ref())
+                } else {
+                    self.maple_tv_idle_texture.as_ref()
+                };
                 let maple_tv_ad_texture = self
                     .maple_tv_ad_animations
                     .get(self.maple_tv_ad_index)
@@ -3930,7 +3937,7 @@ impl ApplicationHandler for ClientApp {
                                 &self.active_buffs,
                                 &self.sprite_textures,
                                 &self.solid_textures,
-                                self.maple_tv_idle_texture.as_ref(),
+                                maple_tv_screen_texture,
                                 maple_tv_ad_texture,
                                 maple_tv_theme_frames,
                                 self.maple_tv_text_texture.as_ref(),
@@ -3957,7 +3964,7 @@ impl ApplicationHandler for ClientApp {
                                 &self.active_buffs,
                                 &self.sprite_textures,
                                 &self.solid_textures,
-                                self.maple_tv_idle_texture.as_ref(),
+                                maple_tv_screen_texture,
                                 maple_tv_ad_texture,
                                 maple_tv_theme_frames,
                                 self.maple_tv_text_texture.as_ref(),
@@ -4025,7 +4032,7 @@ impl ApplicationHandler for ClientApp {
                             &self.active_buffs,
                             &self.sprite_textures,
                             &self.solid_textures,
-                            self.maple_tv_idle_texture.as_ref(),
+                            maple_tv_screen_texture,
                             maple_tv_ad_texture,
                             maple_tv_theme_frames,
                             self.maple_tv_text_texture.as_ref(),
@@ -4052,7 +4059,7 @@ impl ApplicationHandler for ClientApp {
                             &self.active_buffs,
                             &self.sprite_textures,
                             &self.solid_textures,
-                            self.maple_tv_idle_texture.as_ref(),
+                            maple_tv_screen_texture,
                             maple_tv_ad_texture,
                             maple_tv_theme_frames,
                             self.maple_tv_text_texture.as_ref(),
