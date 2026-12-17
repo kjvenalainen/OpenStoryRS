@@ -801,6 +801,11 @@ impl ClientApp {
             );
             return;
         }
+        if self.gameplay_input.charged_skill.is_some()
+            || self.try_point_blank_bow_skill_swing(skill)
+        {
+            return;
+        }
         let block_reason = self.active_character.as_ref().and_then(|character| {
             let mut checked_skill = skill.clone();
             let (mp_percent, _) =
@@ -816,9 +821,6 @@ impl ClientApp {
         });
         if let Some(reason) = block_reason {
             self.push_chat_line(format!("[Notice] {reason}"), [255, 215, 128]);
-            return;
-        }
-        if self.gameplay_input.charged_skill.is_some() {
             return;
         }
         if skill.id == SKILL_CHAKRA {

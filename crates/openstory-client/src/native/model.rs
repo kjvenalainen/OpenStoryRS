@@ -1125,6 +1125,7 @@ struct MapSceneRuntime {
     summons: HashMap<i32, MapSummonRuntime>,
     dragons: HashMap<i32, MapDragonRuntime>,
     pets: HashMap<(i32, u8), MapPetRuntime>,
+    pet_teleport_effect: Option<Vec<ProjectileFrameRuntime>>,
     pet_loot_cooldown: u8,
     loot_search: LootSearchWorker,
     character_effects: Vec<MapCharacterSkillEffect>,
@@ -3235,6 +3236,9 @@ struct PetLootDecision {
 }
 
 const PET_LOOT_TARGET_RANGE: f64 = 400.0;
+const PET_PICKUP_HORIZONTAL_RANGE: f64 = 30.0;
+const PET_PICKUP_VERTICAL_RANGE: f64 = 25.0;
+const PET_MOVEMENT_INTERVAL_TICKS: u8 = 10;
 
 fn pet_loot_target_range(inventory: Option<&openstory_protocol::InventorySnapshot>) -> f64 {
     const WING_BOOTS_ID: i32 = 1_812_004;
@@ -3256,6 +3260,11 @@ fn pet_loot_target_range(inventory: Option<&openstory_protocol::InventorySnapsho
 
 fn pet_loot_target_in_range(player: (f64, f64), drop_x: f64, drop_y: f64, range: f64) -> bool {
     (drop_x - player.0).abs() + (drop_y - player.1).abs() < range
+}
+
+fn pet_loot_in_pickup_range(pet: (f64, f64), drop: (f64, f64)) -> bool {
+    (drop.0 - pet.0).abs() <= PET_PICKUP_HORIZONTAL_RANGE
+        && (drop.1 - pet.1).abs() <= PET_PICKUP_VERTICAL_RANGE
 }
 
 enum LootSearchRequest {
@@ -3285,6 +3294,7 @@ struct LootSearchWorker {
     results: std::sync::mpsc::Receiver<LootSearchResult>,
     player_pending: bool,
     pet_pending: bool,
+    pet_result_stale: bool,
     player_result: Option<Option<(i32, (f64, f64))>>,
     pet_result: Option<Vec<PetLootDecision>>,
 }
@@ -3308,6 +3318,7 @@ impl LootSearchWorker {
             results: result_receiver,
             player_pending: false,
             pet_pending: false,
+            pet_result_stale: false,
             player_result: None,
             pet_result: None,
         }
@@ -3322,7 +3333,9 @@ impl LootSearchWorker {
                 }
                 LootSearchResult::Pets(decisions) => {
                     self.pet_pending = false;
-                    self.pet_result = Some(decisions);
+                    if !std::mem::take(&mut self.pet_result_stale) {
+                        self.pet_result = Some(decisions);
+                    }
                 }
             }
         }
@@ -3361,6 +3374,11 @@ impl LootSearchWorker {
 
     fn take_pet_result(&mut self) -> Option<Vec<PetLootDecision>> {
         self.pet_result.take()
+    }
+
+    fn invalidate_pet_search(&mut self) {
+        self.pet_result = None;
+        self.pet_result_stale = self.pet_pending;
     }
 }
 
@@ -3470,7 +3488,7 @@ fn search_pet_drops(
         for drop in available {
             let pet_dx = (drop.x - pet.x).abs();
             let pet_dy = (drop.y - pet.y).abs();
-            if pet_dx <= 30.0 && pet_dy <= 25.0 {
+            if pet_dx <= PET_PICKUP_HORIZONTAL_RANGE && pet_dy <= PET_PICKUP_VERTICAL_RANGE {
                 let distance = pet_dx + pet_dy;
                 if pickup.is_none_or(|(best_distance, best_id)| {
                     distance < best_distance
@@ -4075,26 +4093,47 @@ impl MapPetRuntime {
         self.body.y = y;
     }
 
-    fn teleport_to_owner(
+    fn teleport_to(
         &mut self,
-        owner: (f64, f64),
-        owner_foothold_id: u16,
-        owner_on_ground: bool,
+        destination: (f64, f64),
+        foothold_id: u16,
+        on_ground: bool,
         footholds: Option<&FootholdTree>,
     ) {
-        self.set_position(owner.0, owner.1);
+        self.set_position(destination.0, destination.1);
         self.body.horizontal_speed = 0.0;
         self.body.vertical_speed = 0.0;
         self.body.horizontal_force = 0.0;
         self.body.vertical_force = 0.0;
-        self.body.foothold_id = owner_foothold_id;
+        self.body.foothold_id = foothold_id;
         self.body.foothold_layer = footholds
-            .and_then(|tree| tree.get(owner_foothold_id))
+            .and_then(|tree| tree.get(foothold_id))
             .map_or(0, |floor| floor.layer);
-        self.body.on_ground = owner_on_ground;
+        self.body.on_ground = on_ground;
         self.body.jump_down_enabled = false;
         self.body.mode = PhysicsMode::Normal;
         self.body.flags.no_gravity = false;
+    }
+
+    fn jump_teleport(
+        &mut self,
+        destination: (f64, f64),
+        foothold_id: u16,
+        footholds: &FootholdTree,
+    ) {
+        let delta_x = destination.0 - self.body.x;
+        let flipped = if delta_x == 0.0 {
+            self.stance & 1 == 1
+        } else {
+            delta_x > 0.0
+        };
+        self.teleport_to(destination, foothold_id, true, Some(footholds));
+        self.body.vertical_speed = -1.5;
+        PhysicsEngine.move_body(footholds, &mut self.body);
+        self.x = self.body.x;
+        self.y = self.body.y;
+        self.set_local_motion(2, flipped);
+        self.movement_ticks = PET_MOVEMENT_INTERVAL_TICKS;
     }
 
     fn follow_local(
@@ -4106,7 +4145,7 @@ impl MapPetRuntime {
         owner_on_ground: bool,
         owner_is_climbing: bool,
         footholds: Option<&FootholdTree>,
-    ) {
+    ) -> bool {
         const WALK_FORCE: f64 = 0.35;
         const FLY_FORCE: f64 = 0.2;
         const FOLLOW_START_DEADZONE: f64 = 50.0;
@@ -4126,7 +4165,7 @@ impl MapPetRuntime {
             self.body.vertical_force = 0.0;
             self.body.mode = PhysicsMode::Normal;
             self.body.flags.no_gravity = false;
-            return;
+            return false;
         }
 
         if owner_was_climbing && !owner_is_climbing {
@@ -4151,7 +4190,7 @@ impl MapPetRuntime {
             self.body.flags.no_gravity = true;
             self.body.flags.turn_at_edges = false;
             self.set_local_motion(6, self.stance & 1 == 1);
-            return;
+            return false;
         }
 
         let owner_delta_x = owner.0 - self.body.x;
@@ -4204,26 +4243,63 @@ impl MapPetRuntime {
         const NORMAL_OWNER_LEASH: f64 = 150.0;
         const LOOT_OWNER_LEASH: f64 = 800.0;
         const NORMAL_OWNER_VERTICAL_LEASH: f64 = 60.0;
-        const LOOT_OWNER_VERTICAL_LEASH: f64 = 160.0;
-        if self.loot_target.is_some() {
-            self.loot_excursion = true;
-        } else {
+        const LOOT_VERTICAL_LEASH_WITHOUT_FOOTHOLDS: f64 = 160.0;
+        self.loot_excursion |= self.loot_target.is_some();
+        if self.loot_target.is_none()
+            && owner_on_ground
+            && owner_on_walkable_route
+            && owner_delta_x.abs() <= FOLLOW_START_DEADZONE
+            && owner_delta_y.abs() <= NORMAL_OWNER_VERTICAL_LEASH
+        {
             self.loot_excursion = false;
         }
-        let (max_owner_distance, max_owner_vertical_distance) = if self.loot_target.is_some() {
-            (LOOT_OWNER_LEASH, LOOT_OWNER_VERTICAL_LEASH)
+        let use_loot_leash =
+            self.loot_target.is_some() || (self.loot_excursion && footholds.is_some());
+        let (max_owner_distance, max_owner_vertical_distance) = if use_loot_leash {
+            (
+                LOOT_OWNER_LEASH,
+                if footholds.is_some() {
+                    LOOT_OWNER_LEASH
+                } else {
+                    LOOT_VERTICAL_LEASH_WITHOUT_FOOTHOLDS
+                },
+            )
         } else {
             (NORMAL_OWNER_LEASH, NORMAL_OWNER_VERTICAL_LEASH)
         };
         if owner_distance > max_owner_distance || owner_delta_y.abs() > max_owner_vertical_distance
         {
-            self.teleport_to_owner(owner, owner_foothold_id, owner_on_ground, footholds);
+            self.teleport_to(owner, owner_foothold_id, owner_on_ground, footholds);
             self.loot_target = None;
+            self.loot_target_id = None;
             self.loot_excursion = false;
             self.follow_stuck_ticks = 0;
             self.best_follow_distance = f64::INFINITY;
             self.set_local_motion(1, self.stance & 1 == 1);
-            return;
+            return true;
+        }
+        if self.loot_excursion
+            && self.body.on_ground
+            && matches!(self.state(), 0..=2)
+            && let Some(tree) = footholds
+        {
+            if let Some((x, y)) = self.loot_target {
+                if !pet_loot_in_pickup_range((self.body.x, self.body.y), (x, y))
+                    && let Some((floor_id, ground_y)) = tree.find_below(x, y)
+                    && ground_y - y <= PET_PICKUP_VERTICAL_RANGE
+                    && !pet_can_walk_to_floor(tree, self.body.foothold_id, floor_id, x, self.body.x)
+                {
+                    self.jump_teleport((x, ground_y), floor_id, tree);
+                    return true;
+                }
+            } else if owner_on_ground
+                && !owner_on_walkable_route
+                && tree.get(owner_foothold_id).is_some()
+            {
+                self.jump_teleport(owner, owner_foothold_id, tree);
+                self.loot_excursion = false;
+                return true;
+            }
         }
         let following_disconnected_owner = self.loot_target.is_none()
             && owner_on_ground
@@ -4240,7 +4316,7 @@ impl MapPetRuntime {
                 self.follow_stuck_ticks = self.follow_stuck_ticks.saturating_add(1);
             }
             if self.follow_stuck_ticks >= FOLLOW_STUCK_TICKS {
-                self.teleport_to_owner(owner, owner_foothold_id, owner_on_ground, footholds);
+                self.teleport_to(owner, owner_foothold_id, owner_on_ground, footholds);
                 self.loot_target = None;
                 self.loot_excursion = false;
                 self.follow_stuck_ticks = 0;
@@ -4251,7 +4327,7 @@ impl MapPetRuntime {
                     self.x = self.body.x;
                     self.y = self.body.y;
                 }
-                return;
+                return true;
             }
         } else {
             self.follow_stuck_ticks = 0;
@@ -4272,7 +4348,7 @@ impl MapPetRuntime {
                 footholds
                     .and_then(|tree| tree.get(self.body.foothold_id))
                     .and_then(|floor| floor.ground_y(x))
-                    .is_some_and(|ground_y| (y - ground_y).abs() <= 25.0)
+                    .is_some_and(|ground_y| (y - ground_y).abs() <= PET_PICKUP_VERTICAL_RANGE)
             });
         if !loot_target_is_reachable_from_floor
             && owner_distance <= max_owner_distance
@@ -4287,9 +4363,10 @@ impl MapPetRuntime {
 
         // Give up on a stalled drop until it leaves the map. Reset the progress
         // window when the destination changes or the pet reaches pickup range.
-        if let Some(target) = self.loot_target.filter(|target| {
-            (target.0 - self.body.x).abs() > 30.0 || (target.1 - self.body.y).abs() > 25.0
-        }) {
+        if let Some(target) = self
+            .loot_target
+            .filter(|&target| !pet_loot_in_pickup_range((self.body.x, self.body.y), target))
+        {
             let distance = (target.0 - self.body.x).hypot(target.1 - self.body.y);
             if self
                 .loot_progress_target
@@ -4341,7 +4418,7 @@ impl MapPetRuntime {
                     self.set_local_motion(2, self.stance & 1 == 1);
                 }
                 if owner_distance > max_owner_distance {
-                    self.teleport_to_owner(owner, owner_foothold_id, owner_on_ground, footholds);
+                    self.teleport_to(owner, owner_foothold_id, owner_on_ground, footholds);
                     self.loot_target = None;
                     self.loot_excursion = false;
                 } else {
@@ -4409,7 +4486,7 @@ impl MapPetRuntime {
                         self.set_local_motion(1, self.stance & 1 == 1);
                     }
                 } else if owner_distance > max_owner_distance {
-                    self.teleport_to_owner(owner, owner_foothold_id, owner_on_ground, footholds);
+                    self.teleport_to(owner, owner_foothold_id, owner_on_ground, footholds);
                     self.loot_target = None;
                     self.loot_excursion = false;
                 } else if delta_x > FOLLOW_START_DEADZONE {
@@ -4463,6 +4540,7 @@ impl MapPetRuntime {
             self.x = self.body.x;
             self.y = self.body.y;
         }
+        false
     }
 
     fn advance(&mut self, updates: u8) {
@@ -5559,7 +5637,7 @@ mod pet_pathing_tests {
         assert!(!pet_can_walk_to_floor(&tree, 1, 4, 110.0, 10.0));
     }
 
-    fn test_pet() -> MapPetRuntime {
+    pub(super) fn test_pet() -> MapPetRuntime {
         let body = PhysicsBody::new(0.0, 0.0);
         MapPetRuntime {
             owner_id: 1,
@@ -5638,6 +5716,144 @@ mod pet_pathing_tests {
     }
 
     #[test]
+    fn pet_jump_teleports_to_loot_and_rechecks_nearby_drops_before_returning() {
+        let floor = |id, x1, x2, y| Foothold {
+            id,
+            previous: 0,
+            next: 0,
+            layer: 0,
+            x1,
+            y1: y,
+            x2,
+            y2: y,
+        };
+        let tree = FootholdTree::new(vec![floor(1, -80, 80, 0), floor(2, 100, 200, -180)]).unwrap();
+        let mut pet = test_pet();
+        pet.body.on_ground = true;
+        pet.body.foothold_id = 1;
+        pet.loot_target = Some((130.0, -184.0));
+        let follow = |pet: &mut MapPetRuntime| {
+            pet.follow_local((0.0, 0.0), 0.0, 0.0, 1, true, false, Some(&tree))
+        };
+        assert!(follow(&mut pet));
+        assert_eq!(pet.x, 130.0);
+        assert_eq!(pet.body.foothold_id, 2);
+        assert_eq!(pet.state(), 2);
+
+        let drop = |object_id, x, y| LootDropSnapshot {
+            object_id,
+            item_id: 100,
+            required_level: None,
+            meso: false,
+            pet_pickup_blocked: false,
+            x,
+            y,
+            picked_up: false,
+            pickup_attempt: None,
+            pet_pickup_attempt: None,
+        };
+        let search = |pet: &MapPetRuntime, drops: &[LootDropSnapshot]| {
+            search_pet_drops(
+                (0.0, 0.0),
+                PET_LOOT_TARGET_RANGE,
+                &[LootPetSnapshot {
+                    failed_drops: HashSet::new(),
+                    slot: pet.slot,
+                    unique_id: pet.unique_id,
+                    x: pet.x,
+                    y: pet.y,
+                }],
+                drops,
+                [true; 5],
+                &PetLootFilterSnapshot::default(),
+                Instant::now(),
+            )
+        };
+        let upper_drop = drop(2, 155.0, -184.0);
+        let decisions = search(
+            &pet,
+            &[drop(1, 130.0, -184.0), drop(3, 40.0, -4.0), upper_drop],
+        );
+        assert_eq!(decisions[0].pickup, Some(1));
+        assert_eq!(decisions[0].target, Some((2, 155.0, -184.0)));
+        pet.loot_target = Some((155.0, -184.0));
+        for _ in 0..30 {
+            assert!(!follow(&mut pet));
+        }
+        assert_eq!(pet.body.foothold_id, 2);
+        assert!(pet.body.on_ground);
+        assert_eq!(search(&pet, &[upper_drop])[0].pickup, Some(2));
+
+        pet.loot_target = None;
+        assert!(follow(&mut pet));
+        assert_eq!(pet.x, 0.0);
+        assert_eq!(pet.body.foothold_id, 1);
+        assert!(!pet.loot_excursion);
+    }
+
+    #[test]
+    fn pet_walks_out_and_back_on_connected_footholds() {
+        let floor = |id, previous, next, x1, x2| Foothold {
+            id,
+            previous,
+            next,
+            layer: 0,
+            x1,
+            y1: 0,
+            x2,
+            y2: 0,
+        };
+        let tree =
+            FootholdTree::new(vec![floor(1, 0, 2, -80, 80), floor(2, 1, 0, 80, 250)]).unwrap();
+        let mut pet = test_pet();
+        pet.body.on_ground = true;
+        pet.body.foothold_id = 1;
+        pet.loot_target = Some((220.0, -4.0));
+        let follow = |pet: &mut MapPetRuntime| {
+            pet.follow_local((0.0, 0.0), 0.0, 0.0, 1, true, false, Some(&tree))
+        };
+        for _ in 0..160 {
+            assert!(!follow(&mut pet));
+        }
+        assert!(pet.x > 190.0);
+        assert_eq!(pet.body.foothold_id, 2);
+
+        pet.loot_target = None;
+        for _ in 0..160 {
+            assert!(!follow(&mut pet));
+        }
+        assert!(pet.x.abs() <= 50.0);
+        assert_eq!(pet.body.foothold_id, 1);
+        assert!(!pet.loot_excursion);
+    }
+
+    #[test]
+    fn teleport_invalidates_only_the_pending_pet_search() {
+        let (sender, results) = std::sync::mpsc::channel();
+        let mut worker = LootSearchWorker {
+            requests: None,
+            results,
+            player_pending: true,
+            pet_pending: true,
+            pet_result_stale: false,
+            player_result: None,
+            pet_result: None,
+        };
+        worker.invalidate_pet_search();
+        assert!(worker.pet_pending);
+        sender.send(LootSearchResult::Pets(Vec::new())).unwrap();
+        sender.send(LootSearchResult::Player(None)).unwrap();
+        worker.poll();
+        assert!(!worker.pet_pending);
+        assert!(worker.take_pet_result().is_none());
+        assert_eq!(worker.take_player_result(), Some(None));
+
+        sender.send(LootSearchResult::Pets(Vec::new())).unwrap();
+        worker.poll();
+        assert!(worker.take_pet_result().is_some());
+    }
+
+    #[test]
     fn stranded_pet_above_owner_recovers() {
         let tree = FootholdTree::new(vec![
             Foothold {
@@ -5664,6 +5880,7 @@ mod pet_pathing_tests {
         .unwrap();
         let mut pet = test_pet();
         pet.loot_target = None;
+        pet.loot_excursion = false;
         pet.body.on_ground = true;
         pet.body.foothold_id = 1;
         pet.follow_stuck_ticks = 239;

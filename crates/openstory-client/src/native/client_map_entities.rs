@@ -3262,6 +3262,29 @@ impl ClientApp {
             );
             return;
         }
+        if self
+            .map_scene
+            .as_ref()
+            .is_some_and(|scene| scene.pet_teleport_effect.is_none())
+        {
+            let mut sprites = Vec::new();
+            let frames = append_pet_teleport_effect(
+                &mut sprites,
+                &self.effect_archive,
+                &mut self.remote_art_cache,
+            )
+            .and_then(|frames| {
+                let draws = self.upload_dynamic_sprites(sprites)?;
+                Ok(projectile_frames_runtime(frames, &draws))
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("OpenStoryRS: could not load pet teleport art: {error}");
+                Vec::new()
+            });
+            if let Some(scene) = self.map_scene.as_mut() {
+                scene.pet_teleport_effect = Some(frames);
+            }
+        }
         let owner_look = self.pet_owner_look(spawn.character_id);
         let name_label = if spawn.name.is_empty()
             || self.pet_name_matches_owner(spawn.character_id, &spawn.name)

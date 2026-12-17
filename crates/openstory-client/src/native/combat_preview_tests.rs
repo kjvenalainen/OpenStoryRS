@@ -286,6 +286,7 @@ fn cosmic_charge_and_combo_sources_use_the_matching_job_and_full_gauge() {
 fn arrow_rain_and_eruption_do_not_show_weapon_projectiles() {
     assert!(!attack_shows_projectile(3_111_004));
     assert!(!attack_shows_projectile(3_211_004));
+    assert!(!attack_shows_projectile(13_111_000));
     assert!(!attack_shows_projectile(4_121_008));
     assert!(!attack_shows_projectile(3_101_003));
     assert!(!attack_shows_projectile(3_201_003));
@@ -2141,6 +2142,224 @@ fn bowman_projectile_attacks_search_forward_at_each_range_boundary() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/bow-point-blank-swings.png"]
+fn bow_and_crossbow_point_blank_attacks_preview() {
+    let dir = std::env::var("OPENSTORY_DATA_DIR").unwrap();
+    let archive = |name: &str| NxArchive::open(Path::new(&dir).join(name)).unwrap();
+    let characters = archive("Character.nx");
+    let mobs = archive("Mob.nx");
+    let ui = archive("UI.nx");
+    let mut app = ClientApp::new(
+        LoginSceneAssets {
+            sprites: Vec::new(),
+            actions: Vec::new(),
+            map_scene: None,
+            animated_art: Vec::new(),
+            login_buttons: Vec::new(),
+            save_id_indicator_draws: None,
+        },
+        HashMap::new(),
+        load_system_font().unwrap(),
+        None,
+        archive("Map.nx"),
+        ui.clone(),
+        ui,
+        characters.clone(),
+        None,
+        archive("Npc.nx"),
+        mobs.clone(),
+        archive("Effect.nx"),
+        archive("Item.nx"),
+        archive("Quest.nx"),
+        archive("Skill.nx"),
+        archive("String.nx"),
+        archive("Reactor.nx"),
+        archive("Etc.nx"),
+        archive("Sound.nx"),
+    );
+    let mut canvas = [32_u8, 32, 32, 255].repeat(1024 * 768);
+    for (row, (job, weapon, ammo, area, impact, shot, chance)) in [
+        (311, 1_452_000, 2_060_000, 3_111_004, 3_101_005, 11, 0.36),
+        (321, 1_462_000, 2_061_000, 3_211_004, 3_211_003, 12, 0.35),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut character = ui_preview::preview_character();
+        character.stats.job = job;
+        character.look.weapon_id = weapon;
+        character.look.equips.retain(|(slot, _)| *slot != -11);
+        character.look.equips.push((-11, weapon));
+        assert_eq!(
+            bow_swing_knockback_chance(&characters, &character.look),
+            chance
+        );
+        let mut sprites = Vec::new();
+        let mut cache = MapArtCache::default();
+        let avatar = append_character_animations(
+            &mut sprites,
+            &characters,
+            &character.look,
+            512.0,
+            GAMEPLAY_CAMERA_CENTER_Y,
+            &mut cache,
+        )
+        .unwrap();
+        let (mob_frames, _, _, _, _) =
+            append_mob_animations(&mut sprites, &mobs, 100_100, &mut cache).unwrap();
+        let arrows =
+            append_projectile_animation(&mut sprites, &app.item_archive, ammo, &mut cache).unwrap();
+        let draws: Vec<_> = sprites
+            .iter()
+            .map(|sprite| sprite.rect)
+            .enumerate()
+            .collect();
+        let mut scene = scene_with_mob();
+        scene.player.on_ground = true;
+        scene.facing_right = false;
+        scene.avatar_frames = avatar_frames_runtime(avatar, &draws);
+        let mob = scene.mobs.get_mut(&1).unwrap();
+        mob.x = -40.0;
+        mob.body.x = mob.x;
+        mob.control_mode = 1;
+        mob.traits.knockback = 999;
+        mob.traits.fixed_damage = Some(1);
+        mob.animations = mob_frames_runtime(mob_frames, &draws);
+        scene.attack_random_state = 1;
+        app.sprite_draws = draws.clone();
+        app.map_scene = Some(scene);
+        app.active_character = Some(character);
+        app.inventory = Some(openstory_protocol::InventorySnapshot {
+            items: vec![openstory_protocol::InventoryItem {
+                inventory_type: openstory_protocol::InventoryType::Use,
+                slot: 1,
+                item_id: ammo,
+                count: 100,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        app.projectile_frames_cache
+            .insert(ammo, projectile_frames_runtime(arrows, &draws));
+        for id in [3_001_005, area, impact] {
+            app.skills.insert(
+                id,
+                openstory_protocol::SkillEntry {
+                    id,
+                    level: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        let double_shot = app.skill_ui_entry_by_id(3_001_005).unwrap();
+        let area = app.skill_ui_entry_by_id(area).unwrap();
+        let impact = app.skill_ui_entry_by_id(impact).unwrap();
+        let look = &app.active_character.as_ref().unwrap().look;
+        let scene = app.map_scene.as_ref().unwrap();
+        assert!(point_blank_bow_swing(scene, &characters, look, Some(&area)).is_none());
+        assert!(point_blank_bow_swing(scene, &characters, look, Some(&impact)).is_some());
+
+        app.try_local_basic_attack();
+        let scene = app.map_scene.as_mut().unwrap();
+        assert_eq!(scene.attack_stance, Some(30));
+        assert!(scene.projectiles.is_empty());
+        let [hit] = scene.pending_mob_attack_impacts.as_slice() else {
+            panic!("the swing must hit exactly one target");
+        };
+        assert_eq!(hit.hit_damage, Some(999));
+        assert_eq!(hit.damage.as_ref().unwrap().digits, [1]);
+        assert!(hit.knockback_left);
+        let hit_ticks = u8::try_from(hit.remaining.as_millis().div_ceil(8)).unwrap();
+        scene.advance_mobs(hit_ticks);
+        assert_eq!(scene.mobs[&1].motion, MobMotion::Hit);
+
+        let is_bow = weapon / 10_000 == 145;
+        let (alternate_stance, alternate_action) = if is_bow {
+            (32, "swingT3")
+        } else {
+            (18, "stabT1")
+        };
+        assert_eq!(attack_stance_name(alternate_stance), Some(alternate_action));
+        let look = &app.active_character.as_ref().unwrap().look;
+        assert!(normal_weapon_attack_range(&characters, look, alternate_stance).is_some());
+        scene.attack_stance = None;
+        scene.attack_random_state = 0x1234_5678;
+        app.inventory.as_mut().unwrap().items[0].count = 0;
+        app.use_skill(&double_shot);
+        let scene = app.map_scene.as_mut().unwrap();
+        assert_eq!(scene.attack_stance, Some(alternate_stance));
+        assert!(scene.projectiles.is_empty());
+        assert_eq!(scene.pending_mob_attack_impacts.len(), 1);
+        assert_eq!(scene.pending_mob_attack_impacts[0].hit_damage, Some(1));
+
+        let attack_rows = if is_bow {
+            [(30, "Bow swing 1"), (alternate_stance, "Bow swing 2")]
+        } else {
+            [(30, "Crossbow swing"), (alternate_stance, "Crossbow poke")]
+        };
+        let mob = &scene.mobs[&1];
+        for (variant, (stance, label)) in attack_rows.into_iter().enumerate() {
+            let row_y = 159.0 + (row * 2 + variant) as f32 * 158.0;
+            append_text_sprite(&mut sprites, &app.font, label, 94.0, row_y - 64.0, 19.0);
+            composite_sprite(&mut canvas, 1024, 768, sprites.last().unwrap());
+            for (column, frame) in scene
+                .avatar_frames
+                .iter()
+                .filter(|frame| frame.motion == AvatarMotion::Attack(stance))
+                .enumerate()
+            {
+                let target_motion = if variant == 0 && column > 0 {
+                    MobMotion::Hit
+                } else {
+                    MobMotion::Stand
+                };
+                let mob_frame = &mob.animations[&target_motion][0];
+                for (index, x_offset) in frame
+                    .sprites
+                    .iter()
+                    .map(|sprite| (sprite.texture_index, 0.0))
+                    .chain(
+                        mob_frame
+                            .sprites
+                            .iter()
+                            .map(|(index, _)| (*index, mob.x as f32)),
+                    )
+                {
+                    let sprite = &sprites[index];
+                    let mut rect = sprite.rect;
+                    rect.x += 176.0 * column as f32 - 106.0 + x_offset;
+                    rect.y += row_y - GAMEPLAY_CAMERA_CENTER_Y;
+                    composite_sprite(
+                        &mut canvas,
+                        1024,
+                        768,
+                        &DecodedSprite {
+                            texture_key: sprite.texture_key.clone(),
+                            rect,
+                            depth_order: sprite.depth_order,
+                            texture_width: sprite.texture_width,
+                            texture_height: sprite.texture_height,
+                            pixels: sprite.pixels.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        scene.attack_stance = None;
+        scene.mobs.get_mut(&1).unwrap().x = -130.0;
+        app.inventory.as_mut().unwrap().items[0].count = 100;
+        app.try_local_basic_attack();
+        let scene = app.map_scene.as_ref().unwrap();
+        assert_eq!(scene.attack_stance, Some(shot));
+        assert_eq!(scene.projectiles.len(), 1);
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ui-previews/bow-point-blank-swings.png");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    write_png(&output, 1024, 768, &canvas).unwrap();
 }
 
 #[test]

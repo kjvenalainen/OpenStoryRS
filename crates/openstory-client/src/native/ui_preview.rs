@@ -1919,6 +1919,27 @@ fn write_png(path: &Path, width: u32, height: u32, bgra: &[u8]) -> io::Result<()
 #[path = "combat_preview_tests.rs"]
 mod combat_preview_tests;
 
+#[test]
+fn leash_return_plays_one_flash_at_the_pet_destination() {
+    let mut scene = combat_preview_tests::scene_with_mob();
+    scene.loot_search.requests = None;
+    scene.pet_teleport_effect = Some(vec![ProjectileFrameRuntime {
+        delay: Duration::from_millis(80),
+        sprites: Vec::new(),
+    }]);
+    let mut pet = pet_pathing_tests::test_pet();
+    pet.loot_target = None;
+    pet.loot_excursion = false;
+    pet.set_position(200.0, 0.0);
+    scene.pets.insert((pet.owner_id, pet.slot), pet);
+
+    scene.advance_pets(2, Some(1), None, &PetLootFilterSnapshot::default());
+    assert_eq!(scene.character_effects.len(), 1);
+    assert_eq!(scene.character_effects[0].point_position, Some((0.0, 0.0)));
+    scene.advance_character_effects(10);
+    assert!(scene.character_effects.is_empty());
+}
+
 #[cfg(test)]
 #[path = "mob_combat_tests.rs"]
 mod mob_combat_tests;

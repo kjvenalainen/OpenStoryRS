@@ -396,6 +396,8 @@ fn stepped_target_reach(
     Some((base * multiplier + f64::from(bonus)).max(0.0))
 }
 
+const PROJECTILE_TARGET_MIN_DISTANCE: i16 = 50;
+
 fn stepped_target_overlap(
     player: (f64, f64),
     facing_right: bool,
@@ -409,7 +411,7 @@ fn stepped_target_overlap(
         (player.0 - right, player.0 - left)
     };
     let center_y = player.1 - 28.0;
-    let mut start = 50.0;
+    let mut start = f64::from(PROJECTILE_TARGET_MIN_DISTANCE);
     while start < reach {
         let end = (start + 20.0_f64).min(reach);
         let half_height = start / 4.0;
@@ -1317,6 +1319,83 @@ fn bow_expert_minimum_critical_bonus(
         })
 }
 
+fn combat_weapon_info(archive: &NxArchive, weapon_id: i32) -> Result<NxNode, String> {
+    let weapon_path = format!("Weapon/0{weapon_id}.img");
+    let weapon_image = archive
+        .root()
+        .resolve(&weapon_path)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("weapon node {weapon_path:?} was not found"))?;
+    weapon_image
+        .child("info")
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("weapon {weapon_id} has no info node"))
+}
+
+fn combat_weapon_attack_class(info: Option<&NxNode>, weapon_type: i32) -> u8 {
+    info.and_then(|info| integer_property(info, "attack"))
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| *value != 0)
+        .unwrap_or_else(|| fallback_weapon_attack_class(weapon_type))
+}
+
+#[derive(Clone, Copy)]
+struct BowSwing {
+    stance: u8,
+    range: [i16; 4],
+}
+
+fn point_blank_bow_swing(
+    scene: &MapSceneRuntime,
+    archive: &NxArchive,
+    look: &openstory_protocol::CharacterLook,
+    skill: Option<&SkillUiEntry>,
+) -> Option<BowSwing> {
+    let weapon_id = equipped_weapon_id(look)?;
+    let weapon_type = weapon_id / 10_000;
+    if !matches!(weapon_type, 145 | 146) {
+        return None;
+    }
+    if let Some(skill) = skill {
+        // The exploding arrows' rectangles describe the impact, not an area around the caster.
+        let caster_area = targeting_skill_range(skill.id, skill.attack_range)
+            .is_some_and(|[left, right, top, bottom]| left < 0 && right > 0 && top < bottom);
+        if !skill.attack
+            || skill.magic_damage
+            || !matches!(skill.id / 1_000_000, 3 | 13)
+            || skill.required_weapon.is_some_and(|required| required != weapon_type)
+            || is_power_knockback(skill.id)
+            || caster_area
+        {
+            return None;
+        }
+    }
+    let weapon_info = combat_weapon_info(archive, weapon_id).ok()?;
+    let attack_class = combat_weapon_attack_class(Some(&weapon_info), weapon_type);
+    let stance = regular_attack_stance(attack_class, weapon_type, false, scene.attack_count)?;
+    let [left, right, top, bottom] =
+        normal_weapon_attack_range(archive, look, stance).unwrap_or([0; 4]);
+    // Cover the space before the first projectile search band, even for a short afterimage.
+    let range = [
+        left.min(-PROJECTILE_TARGET_MIN_DISTANCE),
+        right.max(0),
+        top.min(-41),
+        bottom.max(0),
+    ];
+    (!scene.nearest_attack_targets(1, range, 1.0, 0, None).is_empty())
+        .then_some(BowSwing { stance, range })
+}
+
+fn bow_swing_knockback_chance(archive: &NxArchive, look: &openstory_protocol::CharacterLook) -> f64 {
+    equipped_weapon_id(look)
+        .filter(|weapon_id| matches!(weapon_id / 10_000, 145 | 146))
+        .and_then(|weapon_id| combat_weapon_info(archive, weapon_id).ok())
+        .and_then(|info| integer_property(&info, "knockback"))
+        .unwrap_or(0)
+        .clamp(0, 100) as f64
+        / 100.0
+}
+
 fn basic_attack_stats(
     character: &openstory_protocol::CharacterInfo,
     inventory: Option<&openstory_protocol::InventorySnapshot>,
@@ -1360,34 +1439,14 @@ fn basic_attack_stats_inner(
     }
     // Cosmic calculates an unarmed summon's damage as if using a one-handed sword.
     let weapon_type = weapon_id.map_or(if unarmed_pirate { 0 } else { 130 }, |id| id / 10_000);
-    let weapon_info = if let Some(weapon_id) = weapon_id {
-        let weapon_path = format!("Weapon/0{weapon_id}.img");
-        let weapon_image = archive
-            .root()
-            .resolve(&weapon_path)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("weapon node {weapon_path:?} was not found"))?;
-        Some(
-            weapon_image
-                .child("info")
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| format!("weapon {weapon_id} has no info node"))?,
-        )
+    let weapon_info = weapon_id
+        .map(|weapon_id| combat_weapon_info(archive, weapon_id))
+        .transpose()?;
+    let attack_class = if unarmed_pirate {
+        7
     } else {
-        None
+        combat_weapon_attack_class(weapon_info.as_ref(), weapon_type)
     };
-    let attack_class = weapon_info
-        .as_ref()
-        .and_then(|info| integer_property(info, "attack"))
-        .and_then(|value| u8::try_from(value).ok())
-        .filter(|value| *value != 0)
-        .unwrap_or_else(|| {
-            if unarmed_pirate {
-                7
-            } else {
-                fallback_weapon_attack_class(weapon_type)
-            }
-        });
     let weapon_attack_speed = weapon_info
         .as_ref()
         .and_then(|info| integer_property(info, "attackSpeed"))

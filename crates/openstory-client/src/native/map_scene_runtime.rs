@@ -184,6 +184,7 @@ impl MapSceneRuntime {
             summons: HashMap::new(),
             dragons: HashMap::new(),
             pets: HashMap::new(),
+            pet_teleport_effect: None,
             pet_loot_cooldown: 0,
             loot_search: LootSearchWorker::new(),
             character_effects: Vec::with_capacity(8),
@@ -2419,19 +2420,17 @@ impl MapSceneRuntime {
         let owner_on_ground = self.player.on_ground;
         let owner_is_climbing = self.local_ladder.is_some();
         let mut packets = self.apply_pet_loot_search_result(local_character_id, inventory, filter);
+        let mut teleport_positions = Vec::new();
         for _ in 0..updates {
             if self.pet_loot_cooldown > 0 {
                 self.pet_loot_cooldown -= 1;
             }
-            if self.pet_loot_cooldown == 0 {
-                self.pet_loot_cooldown = 10;
-                self.request_pet_loot_search(local_character_id, inventory, filter);
-            }
             let footholds = self.footholds.as_ref();
+            let mut pet_teleported = false;
             for pet in self.pets.values_mut() {
                 pet.advance(1);
                 if Some(pet.owner_id) == local_character_id {
-                    pet.follow_local(
+                    if pet.follow_local(
                         owner,
                         owner_horizontal_speed,
                         owner_vertical_speed,
@@ -2439,7 +2438,10 @@ impl MapSceneRuntime {
                         owner_on_ground,
                         owner_is_climbing,
                         footholds,
-                    );
+                    ) {
+                        pet_teleported = true;
+                        teleport_positions.push((pet.x, pet.y));
+                    }
                     if owner_is_climbing {
                         // The pet is drawn with the player while climbing, so
                         // carry the player's foothold through the ladder exit
@@ -2448,7 +2450,7 @@ impl MapSceneRuntime {
                         pet.body.foothold_id = owner_foothold_id;
                     }
                     pet.movement_ticks = pet.movement_ticks.saturating_add(1);
-                    if pet.movement_ticks >= 10 {
+                    if pet.movement_ticks >= PET_MOVEMENT_INTERVAL_TICKS {
                         pet.movement_ticks = 0;
                         let position =
                             (rounded_i16(pet.body.x), rounded_i16(pet.body.y), pet.stance);
@@ -2469,6 +2471,20 @@ impl MapSceneRuntime {
                         }
                     }
                 }
+            }
+            if pet_teleported {
+                // Rankings and reservations were made from the previous positions.
+                self.loot_search.invalidate_pet_search();
+                self.pet_loot_cooldown = 0;
+            }
+            if self.pet_loot_cooldown == 0 && !self.loot_search.pet_pending {
+                self.pet_loot_cooldown = 10;
+                self.request_pet_loot_search(local_character_id, inventory, filter);
+            }
+        }
+        for (x, y) in teleport_positions {
+            if let Some(frames) = self.pet_teleport_effect.clone() {
+                self.show_point_skill_effect(x, y, frames);
             }
         }
         packets
@@ -2576,8 +2592,7 @@ impl MapSceneRuntime {
                     && drop.pet_pickup_attempt.is_none_or(|last| {
                         now.saturating_duration_since(last) >= Duration::from_secs(2)
                     })
-                    && (drop.x - pet.x).abs() <= 30.0
-                    && (drop.y - pet.y).abs() <= 25.0
+                    && pet_loot_in_pickup_range((pet.x, pet.y), (drop.x, drop.y))
             });
 
             if let Some(object_id) = decision.pickup.filter(|_| pickup_valid) {
@@ -2591,6 +2606,7 @@ impl MapSceneRuntime {
                 ));
             }
 
+            // Aim for the settled position so the bobbing sprite cannot change the landing floor.
             let target = decision.target.and_then(|(object_id, _, _)| {
                 if pet.failed_loot_drops.contains(&object_id) {
                     return None;
@@ -2614,8 +2630,13 @@ impl MapSceneRuntime {
                     && drop.pet_pickup_attempt.is_none_or(|last| {
                         now.saturating_duration_since(last) >= Duration::from_secs(2)
                     })
-                    && pet_loot_target_in_range(player, drop.x, drop.y, target_range))
-                .then_some((drop.x, drop.y))
+                    && pet_loot_target_in_range(
+                        player,
+                        drop.destination_x,
+                        drop.destination_y,
+                        target_range,
+                    ))
+                .then_some((drop.destination_x, drop.destination_y))
             });
             if decision.pickup.is_some() && !pickup_valid {
                 pet.loot_target = decision.pickup.and_then(|object_id| {
@@ -2638,8 +2659,13 @@ impl MapSceneRuntime {
                     (!snapshot.picked_up
                         && !filter.ignores(&snapshot)
                         && drop_can_fit_inventory(&snapshot, inventory_has_space)
-                        && pet_loot_target_in_range(player, drop.x, drop.y, target_range))
-                    .then_some((drop.x, drop.y))
+                        && pet_loot_target_in_range(
+                            player,
+                            drop.destination_x,
+                            drop.destination_y,
+                            target_range,
+                        ))
+                    .then_some((drop.destination_x, drop.destination_y))
                 });
                 pet.loot_target_id = pet.loot_target.and(decision.pickup);
                 continue;

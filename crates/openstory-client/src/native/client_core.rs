@@ -1463,11 +1463,36 @@ impl ClientApp {
     }
 
     pub(super) fn try_local_basic_attack(&mut self) {
-        self.try_local_attack(None);
+        let swing = self.point_blank_bow_swing(None);
+        self.try_local_attack_inner(None, None, 0, swing);
     }
 
     pub(super) fn try_local_skill_attack(&mut self, skill: &SkillUiEntry) {
-        self.try_local_attack(Some(skill));
+        self.try_local_attack_inner(Some(skill), None, 0, None);
+    }
+
+    pub(super) fn try_point_blank_bow_skill_swing(&mut self, skill: &SkillUiEntry) -> bool {
+        if (skill.master_level > 0 && skill.level > skill.master_level)
+            || self.active_character.as_ref().is_some_and(|character| {
+                !openstory_core::combat::skill_job_can_use(character.stats.job, skill.id)
+            })
+        {
+            return false;
+        }
+        let Some(swing) = self.point_blank_bow_swing(Some(skill)) else {
+            return false;
+        };
+        self.try_local_attack_inner(Some(skill), None, 0, Some(swing));
+        true
+    }
+
+    fn point_blank_bow_swing(&self, skill: Option<&SkillUiEntry>) -> Option<BowSwing> {
+        point_blank_bow_swing(
+            self.map_scene.as_ref()?,
+            &self.character_archive,
+            &self.active_character.as_ref()?.look,
+            skill,
+        )
     }
 
     fn repeat_held_attacks(&mut self) {
@@ -1643,6 +1668,7 @@ impl ClientApp {
                 Some(&followup),
                 Some(&pending.target_ids),
                 pending.source_skill_id,
+                None,
             );
         }
     }
@@ -1800,19 +1826,21 @@ impl ClientApp {
         true
     }
 
-    pub(super) fn try_local_attack(&mut self, skill: Option<&SkillUiEntry>) {
-        self.try_local_attack_inner(skill, None, 0);
-    }
-
     fn try_local_attack_inner(
         &mut self,
-        skill: Option<&SkillUiEntry>,
+        requested_skill: Option<&SkillUiEntry>,
         final_targets: Option<&[i32]>,
         source_skill_id: i32,
+        bow_swing: Option<BowSwing>,
     ) {
         if self.gameplay_input.chakra.is_some() {
             return;
         }
+        let skill = if bow_swing.is_some() {
+            None
+        } else {
+            requested_skill
+        };
         let skill_id = skill.map_or(0, |skill| skill.id);
         let mortal_followup = final_targets.is_some() && matches!(skill_id, 3_110_001 | 3_210_001);
         if skill_id == 4_211_006 {
@@ -1872,15 +1900,6 @@ impl ClientApp {
                 return;
             }
         };
-        let point_blank_swing = skill.is_none()
-            && final_targets.is_none()
-            && attack_stats.attack_type == openstory_protocol::AttackType::Ranged
-            && matches!(attack_stats.weapon_type, 145 | 146)
-            && self.map_scene.as_ref().is_some_and(|scene| {
-                !scene
-                    .nearest_attack_targets(1, [-100, 0, -50, 50], 1.0, 0, None)
-                    .is_empty()
-            });
         let ranged_weapon = matches!(attack_stats.weapon_type, 145 | 146 | 147 | 149);
         attack_stats.attack_type = if skill_id == 5_121_002
             || is_taunt_skill(skill_id)
@@ -1900,7 +1919,9 @@ impl ClientApp {
                 skill.map(|skill| skill.magic_damage),
             )
         };
-        let mortal_close_damage = point_blank_swing
+        let mortal_close_damage = (bow_swing.is_some()
+            && requested_skill.is_none()
+            && attack_stats.attack_type == openstory_protocol::AttackType::Ranged)
             .then(|| match attack_stats.weapon_type {
                 145 => 3_110_001,
                 146 => 3_210_001,
@@ -1913,7 +1934,8 @@ impl ClientApp {
                 let roll = self.map_scene.as_mut()?.next_attack_random();
                 mortal_blow_close_damage(chance, damage, roll)
             });
-        if point_blank_swing && mortal_close_damage.is_none() {
+        let bow_swing = bow_swing.filter(|_| mortal_close_damage.is_none());
+        if bow_swing.is_some() {
             attack_stats.attack_type = openstory_protocol::AttackType::Close;
         }
         if let Some(multiplier) = mortal_close_damage {
@@ -2049,7 +2071,9 @@ impl ClientApp {
             0
         };
         let skill_level = skill.map_or(0, |skill| skill.level.clamp(0, 255) as u8);
-        let skill_projectile_frames = if skill_id > 0 {
+        let projectile_enabled = attack_shows_projectile(skill_id)
+            && (skill_id > 0 || attack_stats.attack_type == openstory_protocol::AttackType::Ranged);
+        let skill_projectile_frames = if projectile_enabled && skill_id > 0 {
             match self.load_skill_projectile_frames(skill_id, skill_level) {
                 Ok(frames) => frames,
                 Err(error) => {
@@ -2060,7 +2084,8 @@ impl ClientApp {
         } else {
             None
         };
-        let soul_arrow_frames = if skill_projectile_frames.is_none()
+        let soul_arrow_frames = if projectile_enabled
+            && skill_projectile_frames.is_none()
             && attack_stats.attack_type == openstory_protocol::AttackType::Ranged
         {
             soul_arrow_projectile_skill(
@@ -2080,22 +2105,20 @@ impl ClientApp {
         } else {
             None
         };
-        let projectile_frames = match skill_projectile_frames.or(soul_arrow_frames) {
-            Some(frames) => Some(frames),
-            None => attack_stats.projectile_id.and_then(|item_id| {
-                match self.load_projectile_frames(item_id) {
-                    Ok(frames) => Some(frames),
-                    Err(error) => {
-                        eprintln!("OpenStory: could not load projectile {item_id}: {error}");
-                        None
+        let projectile_frames = if projectile_enabled {
+            skill_projectile_frames.or(soul_arrow_frames).or_else(|| {
+                attack_stats.projectile_id.and_then(|item_id| {
+                    match self.load_projectile_frames(item_id) {
+                        Ok(frames) => Some(frames),
+                        Err(error) => {
+                            eprintln!("OpenStory: could not load projectile {item_id}: {error}");
+                            None
+                        }
                     }
-                }
-            }),
-        };
-        let projectile_frames = if !attack_shows_projectile(skill_id) {
-            None
+                })
+            })
         } else {
-            projectile_frames
+            None
         };
         let knockback_chance = if is_power_knockback(skill_id) || is_ninja_storm(skill_id) {
             learned_skill_level(&self.skill_archive, &self.skills, skill_id)
@@ -2103,6 +2126,9 @@ impl ClientApp {
                 .unwrap_or(0)
                 .clamp(0, 100) as f64
                 / 100.0
+        } else if skill_id == 0 && attack_stats.attack_type == openstory_protocol::AttackType::Close
+        {
+            bow_swing_knockback_chance(&self.character_archive, &character.look)
         } else {
             0.0
         };
@@ -2182,6 +2208,7 @@ impl ClientApp {
         } else {
             skill_stance
         })
+        .or(bow_swing.map(|swing| swing.stance))
         .or_else(|| {
             regular_attack_stance(
                 attack_stats.attack_class,
@@ -2246,7 +2273,9 @@ impl ClientApp {
         } else {
             targeting_skill_range(skill_id, skill.and_then(|skill| skill.attack_range))
         };
-        let attack_range = skill_range
+        let attack_range = bow_swing
+            .map(|swing| swing.range)
+            .or(skill_range)
             .or_else(|| {
                 let regular_action = skill_id == 0
                     || is_power_knockback(skill_id)

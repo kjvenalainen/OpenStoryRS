@@ -278,7 +278,7 @@ pub fn combo_finisher_multiplier(
 pub fn attack_shows_projectile(skill_id: i32) -> bool {
     !is_power_knockback(skill_id)
         && !is_ninja_storm(skill_id)
-        && !matches!(skill_id, 3_111_004 | 3_211_004 | 5_201_004)
+        && !matches!(skill_id, 3_111_004 | 3_211_004 | 5_201_004 | 13_111_000)
 }
 
 pub fn soul_arrow_projectile_skill(

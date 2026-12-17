@@ -2327,6 +2327,12 @@ impl ClientApp {
                                     .unwrap_or(0)
                                     .clamp(0, 100) as f64
                                     / 100.0
+                            } else if attack.skill_id == 0
+                                && attack.attack_type == openstory_protocol::RemoteAttackType::Close
+                            {
+                                attacker_look.as_ref().map_or(0.0, |look| {
+                                    bow_swing_knockback_chance(&self.character_archive, look)
+                                })
                             } else {
                                 0.0
                             };

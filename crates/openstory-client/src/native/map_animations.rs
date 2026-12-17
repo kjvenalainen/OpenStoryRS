@@ -530,6 +530,22 @@ fn append_pet_animations(
     Ok(animations)
 }
 
+fn append_pet_teleport_effect(
+    sprites: &mut Vec<DecodedSprite>,
+    archive: &NxArchive,
+    cache: &mut MapArtCache,
+) -> Result<Vec<ProjectileFrameAsset>, String> {
+    let path = "PetEff.img/Basic/Teleport";
+    let Some(effect) = archive
+        .root()
+        .resolve(path)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(Vec::new());
+    };
+    append_summon_frames_from_node(sprites, &effect, path, cache)
+}
+
 fn append_pet_equipment_animations(
     sprites: &mut Vec<DecodedSprite>,
     archive: &NxArchive,

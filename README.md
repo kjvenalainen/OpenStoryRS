@@ -413,6 +413,12 @@ Normal close attacks use the equipped weapon's NX `Afterimage` range for the sel
 stance, matching the legacy client; ranged attacks use the standard projectile range.
 Bow, crossbow, claw, and gun attacks select a compatible projectile stack, add any NX
 attack bonus it provides, use the v83 ranged packet and range, and animate the projectile.
+When a mob is inside the bow or crossbow's close attack range, a regular attack or aimed
+archer skill becomes a one-hit melee attack. Bows alternate between two swings, and
+crossbows alternate between a swing and a forward poke. Both use the equipped weapon's NX
+knockback chance and send a close attack without spending ammo or casting the requested skill.
+Character-centered skills such as Arrow Rain and Arrow Eruption, and the dedicated
+Power Knock-Back skill, keep their own attacks at close range.
 Remote ranged attacks also animate their server-reported projectile; the server owns ammo
 consumption. Fighter, Page, Spearman, Hunter, and Crossbowman Final Attack
 can follow a damaging non-area skill when the matching weapon is equipped, using the learned NX chance
@@ -649,9 +655,12 @@ the v83 `SPAWN_PET` toggle request. Pet spawn/removal and movement packets updat
 using their NX stance art and distinct name labels; a pet label is hidden when it repeats
 its owner's character name, and server pet-name changes refresh the visible label.
 Local pets follow with foothold physics, report movement to the server, and send `PET_LOOT`
-requests for nearby settled drops. Pets choose separate targets and briefly defer retries after
-a pickup request; the server remains authoritative over pickup eligibility. Server pet-chat
-packets display timed speech bubbles above the correct pet, while pet
+requests for nearby settled drops. Pets jump-teleport across disconnected footholds, search for
+more drops from their landing position, and walk back to their owner when the footholds connect.
+They jump-teleport back when the return route is disconnected. The pet teleport flash plays on
+arrival for both loot jumps and leash returns. Pets choose separate targets and
+briefly defer retries after a pickup request. The server remains authoritative over pickup
+eligibility. Server pet-chat packets display timed speech bubbles above the correct pet, while pet
 command packets play the NX success/failure interaction art, legacy alert/jump fallback, and
 matching pet sound category. `PET_EXCEPTION_LIST` packets consume the pet serial and excluded
 item IDs and report the server's exclusion count in yellow chat.
