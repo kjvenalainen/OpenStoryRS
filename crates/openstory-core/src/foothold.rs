@@ -448,6 +448,34 @@ impl FootholdTree {
             .map(|(next, _, _, _, _)| next)
     }
 
+    /// Whether ground movement can reach a foothold by walking straight toward x.
+    pub fn can_walk_between(&self, start: u16, start_x: f64, target: u16, target_x: f64) -> bool {
+        let Some(mut floor) = self.get(start).copied() else {
+            return false;
+        };
+        let left = target_x < start_x;
+        loop {
+            if floor.ground_y(target_x).is_some() {
+                // At a continuous seam physics may still report the previous
+                // segment while the body is already at the destination.
+                return floor.id == target
+                    || self.get(target).is_some_and(|other| {
+                        floor.edge(left).0 == target_x
+                            && !self.has_wall_at_edge(floor, left)
+                            && floor.ground_y(target_x) == other.ground_y(target_x)
+                    });
+            }
+            if self.has_wall_at_edge(floor, left) {
+                return false;
+            }
+            let Some(next) = self.floor_across_edge(floor, left, target_x) else {
+                return false;
+            };
+            // floor_across_edge only chooses segments that advance in this direction.
+            floor = next;
+        }
+    }
+
     /// Finds the first floor crossed while moving between two points. This
     /// sweeps every floor bucket touched by the path, so a fast diagonal step
     /// cannot pass through a neighboring foothold between simulation ticks.

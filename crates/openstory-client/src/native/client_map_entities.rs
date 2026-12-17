@@ -396,7 +396,7 @@ impl ClientApp {
         let footholds = self
             .map_scene
             .as_ref()
-            .and_then(|scene| scene.footholds.as_ref());
+            .and_then(|scene| scene.footholds.as_deref());
         let Some(reactor) = MapReactorRuntime::new(spawn, footholds, assets, &draws) else {
             eprintln!(
                 "OpenStory: reactor {} has no drawable idle frame",
@@ -3329,16 +3329,10 @@ impl ClientApp {
                 x: f64::from(spawn.x),
                 y: f64::from(spawn.y),
                 body,
-                loot_target: None,
-                loot_excursion: false,
+                path: PetPath::Follow,
+                path_revision: 0,
                 owner_was_climbing: false,
-                follow_stuck_ticks: 0,
-                best_follow_distance: f64::INFINITY,
-                loot_target_id: None,
                 failed_loot_drops: HashSet::new(),
-                loot_progress_target: None,
-                best_loot_distance: f64::INFINITY,
-                loot_stuck_ticks: 0,
                 movement_ticks: 0,
                 last_sent_movement: None,
                 stance: spawn.stance,

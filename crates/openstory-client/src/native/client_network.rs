@@ -175,7 +175,7 @@ impl ClientApp {
             guild_label,
         };
         if dead {
-            remote_player.snap_to_ground_if_needed(scene.footholds.as_ref());
+            remote_player.snap_to_ground_if_needed(scene.footholds.as_deref());
         }
         scene.remote_players.insert(id, remote_player);
         if std::env::var("OPENSTORY_DEBUG_REMOTE").as_deref() == Ok("1") {

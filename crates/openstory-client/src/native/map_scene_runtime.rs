@@ -128,7 +128,7 @@ impl MapSceneRuntime {
             camera_bounds: scene.camera_bounds,
             minimap: scene.minimap,
             minimap_presentation,
-            footholds: scene.footholds,
+            footholds: scene.footholds.map(Arc::new),
             map_seats: scene.seats,
             map_ladders: scene.ladders,
             hazards: scene.hazards,
@@ -300,7 +300,7 @@ impl MapSceneRuntime {
             return false;
         };
         self.local_map_seat = Some((x, y));
-        place_player_on_map_seat((x, y), &mut self.player, self.footholds.as_ref());
+        place_player_on_map_seat((x, y), &mut self.player, self.footholds.as_deref());
         self.last_movement = None;
         self.desired_avatar_motion = AvatarMotion::Sit;
         self.active_avatar_frame = first_avatar_frame(&self.avatar_frames, AvatarMotion::Sit);
@@ -538,7 +538,7 @@ impl MapSceneRuntime {
             return false;
         }
         let target = {
-            let Some(footholds) = self.footholds.as_ref() else {
+            let Some(footholds) = self.footholds.as_deref() else {
                 return false;
             };
             let current_x = rounded_i16(self.player.x);
@@ -651,7 +651,7 @@ impl MapSceneRuntime {
         self.local_ladder = None;
         self.climb_cooldown = 0;
         self.cooldown_ladder = None;
-        let (y, foothold_id) = if let Some(footholds) = self.footholds.as_ref() {
+        let (y, foothold_id) = if let Some(footholds) = self.footholds.as_deref() {
             footholds
                 .find_below(x, spawn_y)
                 .map(|(id, ground_y)| (ground_y - 1.0, id))
@@ -795,7 +795,7 @@ impl MapSceneRuntime {
         &mut self,
         movement: openstory_protocol::RemoteCharacterMovement,
     ) {
-        let footholds = self.footholds.as_ref();
+        let footholds = self.footholds.as_deref();
         let Some(player) = self.remote_players.get_mut(&movement.id) else {
             return;
         };
@@ -1227,7 +1227,7 @@ impl MapSceneRuntime {
     }
 
     pub(super) fn advance_npcs(&mut self, updates: u8) {
-        let footholds = self.footholds.as_ref();
+        let footholds = self.footholds.as_deref();
         for npc in self.npcs.values_mut() {
             for _ in 0..updates {
                 if let Some(footholds) = footholds {
@@ -1554,6 +1554,12 @@ impl MapSceneRuntime {
         }
         for pet in self.pets.values_mut() {
             pet.failed_loot_drops.remove(&spawn.object_id);
+            if pet
+                .loot_target()
+                .is_some_and(|target| target.object_id == spawn.object_id)
+            {
+                pet.finish_loot(false);
+            }
         }
         self.drops.insert(spawn.object_id, drop);
     }
@@ -1605,18 +1611,7 @@ impl MapSceneRuntime {
     pub(super) fn loot_drop_snapshots(&self) -> Vec<LootDropSnapshot> {
         self.drops
             .iter()
-            .map(|(&object_id, drop)| LootDropSnapshot {
-                object_id,
-                item_id: drop.item_id,
-                required_level: drop.required_level,
-                meso: drop.meso,
-                pet_pickup_blocked: drop.pet_pickup_blocked,
-                x: drop.x,
-                y: drop.y,
-                picked_up: matches!(drop.motion, DropMotion::PickedUp { .. }),
-                pickup_attempt: drop.pickup_attempt,
-                pet_pickup_attempt: drop.pet_pickup_attempt,
-            })
+            .map(|(&object_id, drop)| drop.loot_snapshot(object_id))
             .collect()
     }
 
@@ -1642,18 +1637,7 @@ impl MapSceneRuntime {
     pub(super) fn player_pickup_candidate_is_valid(&self, object_id: i32) -> Option<(f64, f64)> {
         let now = Instant::now();
         let drop = self.drops.get(&object_id)?;
-        let snapshot = LootDropSnapshot {
-            object_id,
-            item_id: drop.item_id,
-            required_level: drop.required_level,
-            meso: drop.meso,
-            pet_pickup_blocked: drop.pet_pickup_blocked,
-            x: drop.x,
-            y: drop.y,
-            picked_up: matches!(drop.motion, DropMotion::PickedUp { .. }),
-            pickup_attempt: drop.pickup_attempt,
-            pet_pickup_attempt: drop.pet_pickup_attempt,
-        };
+        let snapshot = drop.loot_snapshot(object_id);
         (drop_pickup_is_available(&snapshot, now)
             && self.player.x >= drop.x
             && self.player.x <= drop.x + 32.0
@@ -2097,7 +2081,7 @@ impl MapSceneRuntime {
     pub(super) fn advance_drops(&mut self, updates: u8, local_character_id: Option<i32>) {
         let local = (self.player.x, self.player.y, self.player.horizontal_speed);
         let remote_players = &self.remote_players;
-        let footholds = self.footholds.as_ref();
+        let footholds = self.footholds.as_deref();
         let mut removed = Vec::new();
         for (object_id, drop) in &mut self.drops {
             let mut expired = false;
@@ -2299,7 +2283,7 @@ impl MapSceneRuntime {
     }
 
     pub(super) fn advance_summons(&mut self, updates: u8) {
-        let footholds = self.footholds.as_ref();
+        let footholds = self.footholds.as_deref();
         for summon in self.summons.values_mut() {
             for _ in 0..updates {
                 if !summon.active_frames().is_empty() {
@@ -2383,7 +2367,7 @@ impl MapSceneRuntime {
     }
 
     pub(super) fn advance_dragons(&mut self, updates: u8) {
-        let footholds = self.footholds.as_ref();
+        let footholds = self.footholds.as_deref();
         for dragon in self.dragons.values_mut() {
             for _ in 0..updates {
                 if dragon.frames.len() > 1 {
@@ -2413,76 +2397,100 @@ impl MapSceneRuntime {
         filter: &PetLootFilterSnapshot,
     ) -> Vec<Vec<u8>> {
         self.loot_search.poll();
-        let owner = (self.player.x, self.player.y);
-        let owner_horizontal_speed = self.player.horizontal_speed;
-        let owner_vertical_speed = self.player.vertical_speed;
-        let owner_foothold_id = self.player.foothold_id;
-        let owner_on_ground = self.player.on_ground;
         let owner_is_climbing = self.local_ladder.is_some();
-        let mut packets = self.apply_pet_loot_search_result(local_character_id, inventory, filter);
-        let mut teleport_positions = Vec::new();
-        for _ in 0..updates {
-            if self.pet_loot_cooldown > 0 {
-                self.pet_loot_cooldown -= 1;
-            }
-            let footholds = self.footholds.as_ref();
-            let mut pet_teleported = false;
-            for pet in self.pets.values_mut() {
-                pet.advance(1);
-                if Some(pet.owner_id) == local_character_id {
-                    if pet.follow_local(
+        let owner = (self.player.x, self.player.y);
+        let target_range = pet_loot_target_range(inventory);
+        let now = Instant::now();
+        let decisions = self.loot_search.take_pet_result();
+        let mut packets = Vec::new();
+        let mut arrivals = Vec::new();
+
+        if let Some(owner_id) = local_character_id
+            && !owner_is_climbing
+            && (decisions.is_some()
+                || self
+                    .pets
+                    .values()
+                    .any(|pet| pet.owner_id == owner_id && pet.loot_target().is_some()))
+        {
+            let inventory_has_space = inventory_has_free_slots(inventory);
+            let valid = |target: PetLootTarget| {
+                self.drops.get(&target.object_id).is_some_and(|drop| {
+                    drop.loot_snapshot(target.object_id).pet_loot_position(
                         owner,
-                        owner_horizontal_speed,
-                        owner_vertical_speed,
-                        owner_foothold_id,
-                        owner_on_ground,
-                        owner_is_climbing,
-                        footholds,
-                    ) {
-                        pet_teleported = true;
-                        teleport_positions.push((pet.x, pet.y));
-                    }
-                    if owner_is_climbing {
-                        // The pet is drawn with the player while climbing, so
-                        // carry the player's foothold through the ladder exit
-                        // as well. Otherwise its stale ground layer can briefly
-                        // hide it when the player reaches the bottom.
-                        pet.body.foothold_id = owner_foothold_id;
-                    }
-                    pet.movement_ticks = pet.movement_ticks.saturating_add(1);
-                    if pet.movement_ticks >= PET_MOVEMENT_INTERVAL_TICKS {
-                        pet.movement_ticks = 0;
-                        let position =
-                            (rounded_i16(pet.body.x), rounded_i16(pet.body.y), pet.stance);
-                        if pet.last_sent_movement != Some(position) {
-                            packets.push(openstory_protocol::move_pet(
-                                pet.unique_id,
-                                openstory_protocol::PlayerMovement {
-                                    x: position.0,
-                                    y: position.1,
-                                    last_x: rounded_i16(pet.body.previous_x),
-                                    last_y: rounded_i16(pet.body.previous_y),
-                                    foothold: pet.body.foothold_id,
-                                    stance: position.2,
-                                    duration: 80,
-                                },
-                            ));
-                            pet.last_sent_movement = Some(position);
-                        }
-                    }
+                        target_range,
+                        inventory_has_space,
+                        filter,
+                        now,
+                    ) == Some(target.position)
+                })
+            };
+            for pet in self
+                .pets
+                .values_mut()
+                .filter(|pet| pet.owner_id == owner_id)
+            {
+                if pet.loot_target().is_some_and(|target| !valid(target)) {
+                    pet.finish_loot(false);
                 }
             }
-            if pet_teleported {
-                // Rankings and reservations were made from the previous positions.
-                self.loot_search.invalidate_pet_search();
-                self.pet_loot_cooldown = 0;
+            for decision in decisions.into_iter().flatten() {
+                if let Some(pet) = self.pets.get_mut(&(owner_id, decision.slot))
+                    && pet.unique_id == decision.unique_id
+                    && pet.path_revision == decision.path_revision
+                    && pet.command_remaining.is_zero()
+                    && pet.loot_target().is_none()
+                    && !pet.failed_loot_drops.contains(&decision.target.object_id)
+                    && valid(decision.target)
+                {
+                    pet.start_loot(decision.target);
+                }
             }
-            if self.pet_loot_cooldown == 0 && !self.loot_search.pet_pending {
-                self.pet_loot_cooldown = 10;
+        }
+
+        for _ in 0..updates {
+            self.pet_loot_cooldown = self.pet_loot_cooldown.saturating_sub(1);
+            for pet in self.pets.values_mut() {
+                pet.advance(1);
+                if Some(pet.owner_id) != local_character_id {
+                    continue;
+                }
+                if let Some(arrival) = pet.follow_local(
+                    &self.player,
+                    owner_is_climbing,
+                    target_range,
+                    self.footholds.as_deref(),
+                ) {
+                    arrivals.push(arrival);
+                }
+                let pickup = pet.loot_target().filter(|target| {
+                    !owner_is_climbing
+                        && pet.command_remaining.is_zero()
+                        && (pet.body.on_ground || pet.state() == 5 || self.footholds.is_none())
+                        && pet_loot_in_pickup_range((pet.x, pet.y), target.position)
+                });
+                // The server should see the current pet position before the pickup request.
+                if let Some(movement) = pet.report_local_movement(pickup.is_some()) {
+                    packets.push(movement);
+                }
+                if let Some(target) = pickup
+                    && let Some(drop) = self.drops.get_mut(&target.object_id)
+                {
+                    drop.pet_pickup_attempt = Some(now);
+                    packets.push(openstory_protocol::pet_loot_packet(
+                        pet.unique_id,
+                        target.object_id,
+                    ));
+                    pet.finish_loot(true);
+                    self.pet_loot_cooldown = 0;
+                }
+            }
+            if self.pet_loot_cooldown == 0 && !self.loot_search.pet_pending && !owner_is_climbing {
+                self.pet_loot_cooldown = PET_MOVEMENT_INTERVAL_TICKS;
                 self.request_pet_loot_search(local_character_id, inventory, filter);
             }
         }
-        for (x, y) in teleport_positions {
+        for (x, y) in arrivals {
             if let Some(frames) = self.pet_teleport_effect.clone() {
                 self.show_point_skill_effect(x, y, frames);
             }
@@ -2490,7 +2498,7 @@ impl MapSceneRuntime {
         packets
     }
 
-    pub(super) fn request_pet_loot_search(
+    fn request_pet_loot_search(
         &mut self,
         local_character_id: Option<i32>,
         inventory: Option<&openstory_protocol::InventorySnapshot>,
@@ -2499,184 +2507,41 @@ impl MapSceneRuntime {
         let Some(local_character_id) = local_character_id else {
             return;
         };
-        // Pet looting is best-effort. Never scan a map's full drop list on the
-        // simulation thread if the background worker could not be started.
-        if self.loot_search.requests.is_none() {
-            return;
-        }
-        if self.loot_search.pet_pending {
+        if self.loot_search.requests.is_none() || self.loot_search.pet_pending {
             return;
         }
         let pets = (0..3)
             .filter_map(|slot| {
-                self.pets
-                    .get(&(local_character_id, slot))
-                    .map(|pet| LootPetSnapshot {
+                self.pets.get_mut(&(local_character_id, slot)).map(|pet| {
+                    pet.failed_loot_drops
+                        .retain(|id| self.drops.contains_key(id));
+                    let target_id = pet.loot_target().map(|target| target.object_id);
+                    LootPetSnapshot {
                         failed_drops: pet.failed_loot_drops.clone(),
                         slot,
                         unique_id: pet.unique_id,
-                        x: pet.x,
-                        y: pet.y,
-                    })
+                        path_revision: pet.path_revision,
+                        body: pet.body.clone(),
+                        flying: pet.state() == 5,
+                        target_id,
+                        available: target_id.is_none() && pet.command_remaining.is_zero(),
+                    }
+                })
             })
             .collect::<Vec<_>>();
-        if pets.is_empty() {
+        if !pets.iter().any(|pet| pet.available) {
             return;
         }
-        let now = Instant::now();
-        let player = (self.player.x, self.player.y);
-        let drops = self.loot_drop_snapshots();
-        let inventory_has_space = inventory_has_free_slots(inventory);
-        let target_range = pet_loot_target_range(inventory);
         self.loot_search.request_pets(LootSearchRequest::Pets {
-            player,
-            target_range,
+            player: (self.player.x, self.player.y),
+            target_range: pet_loot_target_range(inventory),
             pets,
-            drops,
-            inventory_has_space,
+            footholds: self.footholds.clone(),
+            drops: self.loot_drop_snapshots(),
+            inventory_has_space: inventory_has_free_slots(inventory),
             filter: filter.clone(),
-            now,
+            now: Instant::now(),
         });
-    }
-
-    pub(super) fn apply_pet_loot_search_result(
-        &mut self,
-        local_character_id: Option<i32>,
-        inventory: Option<&openstory_protocol::InventorySnapshot>,
-        filter: &PetLootFilterSnapshot,
-    ) -> Vec<Vec<u8>> {
-        let Some(local_character_id) = local_character_id else {
-            self.loot_search.take_pet_result();
-            return Vec::new();
-        };
-        let Some(decisions) = self.loot_search.take_pet_result() else {
-            return Vec::new();
-        };
-        let player = (self.player.x, self.player.y);
-        let inventory_has_space = inventory_has_free_slots(inventory);
-        let target_range = pet_loot_target_range(inventory);
-        let now = Instant::now();
-        let mut packets = Vec::new();
-        for decision in decisions {
-            let Some(pet) = self.pets.get_mut(&(local_character_id, decision.slot)) else {
-                continue;
-            };
-            if pet.unique_id != decision.unique_id {
-                continue;
-            }
-
-            pet.failed_loot_drops
-                .retain(|id| self.drops.contains_key(id));
-            let pickup_valid = decision.pickup.is_some_and(|object_id| {
-                if pet.failed_loot_drops.contains(&object_id) {
-                    return false;
-                }
-                let Some(drop) = self.drops.get(&object_id) else {
-                    return false;
-                };
-                let snapshot = LootDropSnapshot {
-                    object_id,
-                    item_id: drop.item_id,
-                    required_level: drop.required_level,
-                    meso: drop.meso,
-                    pet_pickup_blocked: drop.pet_pickup_blocked,
-                    x: drop.x,
-                    y: drop.y,
-                    picked_up: matches!(drop.motion, DropMotion::PickedUp { .. }),
-                    pickup_attempt: drop.pickup_attempt,
-                    pet_pickup_attempt: drop.pet_pickup_attempt,
-                };
-                !snapshot.picked_up
-                    && !filter.ignores(&snapshot)
-                    && drop_can_fit_inventory(&snapshot, inventory_has_space)
-                    && drop.pet_pickup_attempt.is_none_or(|last| {
-                        now.saturating_duration_since(last) >= Duration::from_secs(2)
-                    })
-                    && pet_loot_in_pickup_range((pet.x, pet.y), (drop.x, drop.y))
-            });
-
-            if let Some(object_id) = decision.pickup.filter(|_| pickup_valid) {
-                if let Some(drop) = self.drops.get_mut(&object_id) {
-                    drop.pet_pickup_attempt = Some(now);
-                }
-                pet.loot_excursion = true;
-                packets.push(openstory_protocol::pet_loot_packet(
-                    pet.unique_id,
-                    object_id,
-                ));
-            }
-
-            // Aim for the settled position so the bobbing sprite cannot change the landing floor.
-            let target = decision.target.and_then(|(object_id, _, _)| {
-                if pet.failed_loot_drops.contains(&object_id) {
-                    return None;
-                }
-                let drop = self.drops.get(&object_id)?;
-                let snapshot = LootDropSnapshot {
-                    object_id,
-                    item_id: drop.item_id,
-                    required_level: drop.required_level,
-                    meso: drop.meso,
-                    pet_pickup_blocked: drop.pet_pickup_blocked,
-                    x: drop.x,
-                    y: drop.y,
-                    picked_up: matches!(drop.motion, DropMotion::PickedUp { .. }),
-                    pickup_attempt: drop.pickup_attempt,
-                    pet_pickup_attempt: drop.pet_pickup_attempt,
-                };
-                (!snapshot.picked_up
-                    && !filter.ignores(&snapshot)
-                    && drop_can_fit_inventory(&snapshot, inventory_has_space)
-                    && drop.pet_pickup_attempt.is_none_or(|last| {
-                        now.saturating_duration_since(last) >= Duration::from_secs(2)
-                    })
-                    && pet_loot_target_in_range(
-                        player,
-                        drop.destination_x,
-                        drop.destination_y,
-                        target_range,
-                    ))
-                .then_some((drop.destination_x, drop.destination_y))
-            });
-            if decision.pickup.is_some() && !pickup_valid {
-                pet.loot_target = decision.pickup.and_then(|object_id| {
-                    if pet.failed_loot_drops.contains(&object_id) {
-                        return None;
-                    }
-                    let drop = self.drops.get(&object_id)?;
-                    let snapshot = LootDropSnapshot {
-                        object_id,
-                        item_id: drop.item_id,
-                        required_level: drop.required_level,
-                        meso: drop.meso,
-                        pet_pickup_blocked: drop.pet_pickup_blocked,
-                        x: drop.x,
-                        y: drop.y,
-                        picked_up: matches!(drop.motion, DropMotion::PickedUp { .. }),
-                        pickup_attempt: drop.pickup_attempt,
-                        pet_pickup_attempt: drop.pet_pickup_attempt,
-                    };
-                    (!snapshot.picked_up
-                        && !filter.ignores(&snapshot)
-                        && drop_can_fit_inventory(&snapshot, inventory_has_space)
-                        && pet_loot_target_in_range(
-                            player,
-                            drop.destination_x,
-                            drop.destination_y,
-                            target_range,
-                        ))
-                    .then_some((drop.destination_x, drop.destination_y))
-                });
-                pet.loot_target_id = pet.loot_target.and(decision.pickup);
-                continue;
-            }
-            if target.is_some() {
-                pet.loot_excursion = true;
-            }
-            pet.loot_target = target;
-            pet.loot_target_id = target.and(decision.target.map(|(id, _, _)| id));
-        }
-        packets
     }
 
     pub(super) fn show_character_skill_effect(
@@ -3109,7 +2974,7 @@ impl MapSceneRuntime {
                     && client_cash_skills::is_puppet_skill(summon.skill_id)
             })
             .map(|summon| (summon.x, summon.y));
-        let footholds = self.footholds.as_ref();
+        let footholds = self.footholds.as_deref();
         let mut packets = Vec::new();
         let mut poison_ticks = Vec::new();
         self.magnet_pulls.retain(|_, pull| {

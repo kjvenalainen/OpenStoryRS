@@ -654,14 +654,14 @@ pet-food handling, chair sit/stand, and special cash actions. Activating a Cash 
 the v83 `SPAWN_PET` toggle request. Pet spawn/removal and movement packets update map pets
 using their NX stance art and distinct name labels; a pet label is hidden when it repeats
 its owner's character name, and server pet-name changes refresh the visible label.
-Local pets follow with foothold physics, report movement to the server, and send `PET_LOOT`
-requests for nearby settled drops. Pets jump-teleport across disconnected footholds, search for
-more drops from their landing position, and walk back to their owner when the footholds connect.
-They jump-teleport back when the return route is disconnected. The pet teleport flash plays on
-arrival for both loot jumps and leash returns. Pets choose separate targets and
-briefly defer retries after a pickup request. The server remains authoritative over pickup
-eligibility. Server pet-chat packets display timed speech bubbles above the correct pet, while pet
-command packets play the NX success/failure interaction art, legacy alert/jump fallback, and
+Local pets walk along connected footholds and jump-teleport across gaps or between platforms
+when following their owner, collecting drops, or returning. They stay with the owner on ladders
+and ropes. Pets claim separate settled drops within the owner's loot range, favor nearby pickups
+and walking routes, and keep a target until pickup or until it becomes ineligible. After a pickup
+request they briefly wait for another nearby assignment before returning. The teleport flash
+plays at the arrival point, and pets report their movement before requesting `PET_LOOT`.
+The server remains authoritative over pickup eligibility. Server pet-chat packets display timed
+speech bubbles above the correct pet, while pet command packets play the NX success/failure interaction art, legacy alert/jump fallback, and
 matching pet sound category. `PET_EXCEPTION_LIST` packets consume the pet serial and excluded
 item IDs and report the server's exclusion count in yellow chat.
 Equip the **Item Ignore Pendant**, then click its slot in the Equipment Inventory's **Pet** tab to

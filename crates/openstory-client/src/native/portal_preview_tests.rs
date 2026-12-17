@@ -36,7 +36,7 @@ fn render_snowfield_altar_preview() {
         .map(|(i, sprite)| (i, sprite.rect))
         .collect::<Vec<_>>();
     let reactor =
-        MapReactorRuntime::new(spawn, scene.footholds.as_ref(), art, &reactor_draws).unwrap();
+        MapReactorRuntime::new(spawn, scene.footholds.as_deref(), art, &reactor_draws).unwrap();
     let target = scene
         .camera_bounds
         .unwrap()
@@ -256,9 +256,13 @@ fn render_helios_tower_elevator_preview() {
         .enumerate()
         .map(|(index, sprite)| (index, sprite.rect))
         .collect::<Vec<_>>();
-    let reactor =
-        MapReactorRuntime::new(spawn, scene.footholds.as_ref(), reactor_art, &reactor_draws)
-            .unwrap();
+    let reactor = MapReactorRuntime::new(
+        spawn,
+        scene.footholds.as_deref(),
+        reactor_art,
+        &reactor_draws,
+    )
+    .unwrap();
     let layer_end = scene.layer_insert_indices[usize::from(reactor.foothold_layer)];
     scene.reactors.insert(spawn.object_id, reactor);
 
@@ -549,7 +553,7 @@ fn check_portal(map_id: i32, anchor: (f64, f64), floor_y: f64, destination: i32)
     );
     scene.player = PhysicsBody::new(exit.x, exit.y);
     for _ in 0..60 {
-        PhysicsEngine.move_body(scene.footholds.as_ref().unwrap(), &mut scene.player);
+        PhysicsEngine.move_body(scene.footholds.as_deref().unwrap(), &mut scene.player);
     }
     assert_eq!(scene.player.y, floor_y);
     // Preview the outer glow where the old horizontal hitbox rejected Up.

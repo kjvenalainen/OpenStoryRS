@@ -1248,7 +1248,8 @@ fn doom_slows_controlled_monster_movement() {
                 x2: 1000,
                 y2: 0,
             }])
-            .unwrap(),
+            .unwrap()
+            .into(),
         );
         let mob = scene.mobs.get_mut(&1).unwrap();
         mob.control_mode = 1;
@@ -2123,7 +2124,8 @@ fn monster_magnet_moves_controlled_mobs_on_a_foothold() {
             x2: 300,
             y2: 0,
         }])
-        .unwrap(),
+        .unwrap()
+        .into(),
     );
     let mob = scene.mobs.get_mut(&1).unwrap();
     mob.traits.can_move = true;

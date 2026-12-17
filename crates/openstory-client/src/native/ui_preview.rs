@@ -1928,8 +1928,6 @@ fn leash_return_plays_one_flash_at_the_pet_destination() {
         sprites: Vec::new(),
     }]);
     let mut pet = pet_pathing_tests::test_pet();
-    pet.loot_target = None;
-    pet.loot_excursion = false;
     pet.set_position(200.0, 0.0);
     scene.pets.insert((pet.owner_id, pet.slot), pet);
 
@@ -1938,6 +1936,288 @@ fn leash_return_plays_one_flash_at_the_pet_destination() {
     assert_eq!(scene.character_effects[0].point_position, Some((0.0, 0.0)));
     scene.advance_character_effects(10);
     assert!(scene.character_effects.is_empty());
+}
+
+#[test]
+fn pet_revalidates_loot_and_reports_movement_before_pickup() {
+    let mut scene = combat_preview_tests::scene_with_mob();
+    scene.loot_search.requests = None;
+    scene.footholds = Some(pet_pathing_tests::test_terrain().into());
+    scene.player.on_ground = true;
+    scene.player.foothold_id = 1;
+    scene.spawn_drop(preview_pet_drop(10, 130, -160), Vec::new(), None, false);
+    scene.pets.insert((1, 0), pet_pathing_tests::test_pet());
+    let position = (130.0, -164.0);
+    let target = PetLootTarget {
+        object_id: 10,
+        position,
+        landing: PetLanding::for_drop(position, scene.footholds.as_deref().unwrap()),
+    };
+    let decision = |path_revision| PetLootDecision {
+        slot: 0,
+        unique_id: 1,
+        path_revision,
+        target,
+    };
+    let allow = PetLootFilterSnapshot::default();
+    let ignore_mesos = PetLootFilterSnapshot {
+        ignore_meso: true,
+        ..allow.clone()
+    };
+    scene.loot_search.pet_result = Some(vec![decision(scene.pets[&(1, 0)].path_revision)]);
+    assert!(
+        scene
+            .advance_pets(1, Some(1), None, &ignore_mesos)
+            .is_empty()
+    );
+    assert!(scene.pets[&(1, 0)].loot_target().is_none());
+
+    scene.loot_search.pet_result = Some(vec![decision(scene.pets[&(1, 0)].path_revision)]);
+    let jump = scene.advance_pets(1, Some(1), None, &allow);
+    assert_eq!(jump.len(), 1);
+    assert!(scene.drops[&10].pet_pickup_attempt.is_none());
+
+    // The target must still be eligible on arrival.
+    scene.advance_pets(1, Some(1), None, &ignore_mesos);
+    assert!(scene.pets[&(1, 0)].loot_target().is_none());
+    scene.loot_search.pet_result = Some(vec![decision(scene.pets[&(1, 0)].path_revision)]);
+    let packets = scene.advance_pets(30, Some(1), None, &allow);
+    let opcodes = packets
+        .iter()
+        .map(|packet| u16::from_le_bytes([packet[0], packet[1]]))
+        .collect::<Vec<_>>();
+    assert!(opcodes.windows(2).any(|pair| pair == [167, 170]));
+    assert_eq!(opcodes.iter().filter(|&&opcode| opcode == 170).count(), 1);
+    assert!(scene.drops[&10].pet_pickup_attempt.is_some());
+
+    scene.loot_search.pet_result = Some(vec![decision(scene.pets[&(1, 0)].path_revision)]);
+    let packets = scene.advance_pets(1, Some(1), None, &allow);
+    assert!(
+        packets
+            .iter()
+            .all(|packet| !packet.starts_with(&170_u16.to_le_bytes()))
+    );
+    assert!(scene.pets[&(1, 0)].loot_target().is_none());
+}
+
+#[test]
+#[ignore = "requires OPENSTORY_DATA_DIR; writes target/ui-previews/pet-pathing.png"]
+fn pet_pathing_preview() {
+    let data_dir = std::env::var("OPENSTORY_DATA_DIR").expect("set OPENSTORY_DATA_DIR");
+    let archive = |name| NxArchive::open(Path::new(&data_dir).join(name)).unwrap();
+    let items = archive("Item.nx");
+    let characters = archive("Character.nx");
+    let effects = archive("Effect.nx");
+    let font = load_system_font().unwrap();
+    let mut art = Vec::new();
+    let mut cache = MapArtCache::default();
+    let pet_art = append_pet_animations(&mut art, &items, 5_000_000, &mut cache).unwrap();
+    let flash = append_pet_teleport_effect(&mut art, &effects, &mut cache).unwrap();
+    assert!(!flash.is_empty());
+    let drop_art = append_drop_icons(
+        &mut art,
+        &items,
+        &characters,
+        preview_pet_drop(1, 210, -25),
+        &mut cache,
+    )
+    .unwrap();
+
+    let tree = Arc::new(pet_pathing_tests::test_terrain());
+    let mut scene = combat_preview_tests::scene_with_mob();
+    scene.loot_search.requests = None;
+    scene.footholds = Some(Arc::clone(&tree));
+    scene.player.on_ground = true;
+    scene.player.foothold_id = 1;
+    scene.pet_teleport_effect = Some(vec![ProjectileFrameRuntime {
+        delay: Duration::from_millis(80),
+        sprites: Vec::new(),
+    }]);
+    scene.pets.insert((1, 0), pet_pathing_tests::test_pet());
+
+    let assign = |scene: &mut MapSceneRuntime, object_id, x: i16, y: i16| {
+        scene.spawn_drop(preview_pet_drop(object_id, x, y), Vec::new(), None, false);
+        let position = (f64::from(x), f64::from(y) - 4.0);
+        scene
+            .pets
+            .get_mut(&(1, 0))
+            .unwrap()
+            .start_loot(PetLootTarget {
+                object_id,
+                position,
+                landing: PetLanding::for_drop(position, &tree),
+            });
+    };
+    let advance = |scene: &mut MapSceneRuntime, ticks| {
+        scene.advance_pets(ticks, Some(1), None, &PetLootFilterSnapshot::default())
+    };
+    let mut sprites = Vec::new();
+    let mut draw_stage = |scene: &MapSceneRuntime, title, column: f32, row: f32, show_flash| {
+        let origin = (column * 512.0 + 158.0, row * 384.0 + 291.0);
+        let mut rect = |x, y, width, height, pixels: [u8; 4]| {
+            sprites.push(DecodedSprite {
+                texture_key: "pet-pathing-preview-rect".into(),
+                rect: SpriteRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    blend_mode: BlendMode::Alpha,
+                },
+                depth_order: 0,
+                texture_width: 1,
+                texture_height: 1,
+                pixels: pixels.into(),
+            });
+        };
+        rect(column * 512.0, row * 384.0, 512.0, 384.0, [42, 32, 23, 255]);
+        rect(
+            column * 512.0 + 12.0,
+            row * 384.0 + 60.0,
+            488.0,
+            292.0,
+            [60, 49, 34, 255],
+        );
+        for floor in tree.footholds() {
+            for x in floor.left()..=floor.right() {
+                let x = f64::from(x);
+                rect(
+                    origin.0 + x as f32,
+                    origin.1 + floor.ground_y(x).unwrap() as f32,
+                    1.0,
+                    4.0,
+                    [156, 184, 118, 255],
+                );
+            }
+        }
+        append_text_sprite(
+            &mut sprites,
+            &font,
+            title,
+            column * 512.0 + 24.0,
+            row * 384.0 + 23.0,
+            18.0,
+        );
+        let mut stamp = |indices: Range<usize>, x: f64, y: f64, flipped: bool| {
+            for source in &art[indices] {
+                let mut sprite = DecodedSprite {
+                    texture_key: source.texture_key.clone(),
+                    rect: source.rect,
+                    depth_order: source.depth_order,
+                    texture_width: source.texture_width,
+                    texture_height: source.texture_height,
+                    pixels: Arc::clone(&source.pixels),
+                };
+                let offset = sprite.rect.x - 512.0;
+                sprite.rect.x = origin.0
+                    + x as f32
+                    + if flipped {
+                        -offset - sprite.rect.width
+                    } else {
+                        offset
+                    };
+                sprite.rect.y += origin.1 + y as f32 - GAMEPLAY_CAMERA_CENTER_Y;
+                if flipped {
+                    let pixels = Arc::make_mut(&mut sprite.pixels);
+                    for row in pixels.chunks_exact_mut(sprite.texture_width as usize * 4) {
+                        for left in 0..sprite.texture_width as usize / 2 {
+                            let right = sprite.texture_width as usize - 1 - left;
+                            for channel in 0..4 {
+                                row.swap(left * 4 + channel, right * 4 + channel);
+                            }
+                        }
+                    }
+                }
+                sprites.push(sprite);
+            }
+        };
+        if show_flash {
+            let (x, y) = scene
+                .character_effects
+                .last()
+                .unwrap()
+                .point_position
+                .unwrap();
+            stamp(flash[0].sprites.clone(), x, y, false);
+        }
+        for drop in scene
+            .drops
+            .values()
+            .filter(|drop| drop.pet_pickup_attempt.is_none())
+        {
+            let index = drop_art[0].sprite_index;
+            stamp(index..index + 1, drop.x, drop.y, false);
+        }
+        let (_, pet) = scene.pets.iter().next().unwrap();
+        let frame = &pet_art.get(&pet.state()).unwrap_or(&pet_art[&1])[0];
+        stamp(frame.sprites.clone(), pet.x, pet.y, pet.stance & 1 != 0);
+        append_character_avatar(
+            &mut sprites,
+            &characters,
+            &preview_character().look,
+            "stand1",
+            0,
+            origin.0,
+            origin.1,
+            &mut cache,
+        )
+        .unwrap();
+    };
+
+    assign(&mut scene, 1, 210, -25);
+    advance(&mut scene, 40);
+    assert!(scene.pets[&(1, 0)].x > 80.0);
+    draw_stage(&scene, "Walk along connected slopes", 0.0, 0.0, false);
+
+    scene.drops.remove(&1);
+    assign(&mut scene, 2, 135, -160);
+    advance(&mut scene, 1);
+    assert_eq!(scene.pets[&(1, 0)].body.foothold_id, 4);
+    draw_stage(&scene, "Teleport jump to an upper platform", 1.0, 0.0, true);
+
+    advance(&mut scene, 28);
+    assert!(scene.drops[&2].pet_pickup_attempt.is_some());
+    assign(&mut scene, 3, 218, -160);
+    advance(&mut scene, 16);
+    draw_stage(
+        &scene,
+        "Walk to the next drop after landing",
+        0.0,
+        1.0,
+        false,
+    );
+
+    advance(&mut scene, 75);
+    assert!(scene.drops[&3].pet_pickup_attempt.is_some());
+    assert_eq!(scene.pets[&(1, 0)].body.foothold_id, 1);
+    draw_stage(&scene, "Jump back to the owner", 1.0, 1.0, true);
+
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-previews");
+    fs::create_dir_all(&output).unwrap();
+    write_png(
+        &output.join("pet-pathing.png"),
+        1024,
+        768,
+        &compose_scene(&sprites, 1024, 768),
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+fn preview_pet_drop(object_id: i32, x: i16, y: i16) -> openstory_protocol::MapDropSpawn {
+    openstory_protocol::MapDropSpawn {
+        object_id,
+        item_id: 100,
+        meso: true,
+        owner_id: 1,
+        pickup_type: 0,
+        destination_x: x,
+        destination_y: y,
+        source_x: x,
+        source_y: y,
+        mode: 2,
+        player_drop: false,
+    }
 }
 
 #[cfg(test)]

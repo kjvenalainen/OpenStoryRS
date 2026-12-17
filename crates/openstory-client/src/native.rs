@@ -82,6 +82,7 @@ include!("native/config.rs");
 include!("native/run.rs");
 include!("native/client_state.rs");
 include!("native/model.rs");
+include!("native/pet_pathing.rs");
 mod debug;
 use debug::debug_ui_stage;
 

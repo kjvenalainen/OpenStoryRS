@@ -1282,7 +1282,8 @@ fn flash_jump_landing_preserves_momentum_and_ground_traction_slows_it() {
                     x2: 1000,
                     y2: 100,
                 }])
-                .unwrap(),
+                .unwrap()
+                .into(),
             );
             scene.player.y = 50.0;
             scene.player.vertical_speed = 1.0;
@@ -1297,14 +1298,14 @@ fn flash_jump_landing_preserves_momentum_and_ground_traction_slows_it() {
             ));
             assert_eq!(scene.player.horizontal_speed, direction * 4.5);
             for _ in 0..100 {
-                PhysicsEngine.move_body(scene.footholds.as_ref().unwrap(), &mut scene.player);
+                PhysicsEngine.move_body(scene.footholds.as_deref().unwrap(), &mut scene.player);
                 if scene.player.on_ground {
                     break;
                 }
             }
             assert!(scene.player.on_ground);
             assert!((scene.player.horizontal_speed - direction * 4.5).abs() < 1e-9);
-            PhysicsEngine.move_body(scene.footholds.as_ref().unwrap(), &mut scene.player);
+            PhysicsEngine.move_body(scene.footholds.as_deref().unwrap(), &mut scene.player);
             assert!(scene.player.horizontal_speed * direction > 1.2);
             assert!(scene.player.horizontal_speed * direction < 4.5);
         }
@@ -1329,7 +1330,8 @@ fn airborne_teleport_reaches_side_platform_without_snapping_to_ground() {
             segment(1, -250, 100, 250, 100),
             segment(2, 40, -60, 80, -60),
         ])
-        .unwrap(),
+        .unwrap()
+        .into(),
     );
     scene.player.x = 0.0;
     scene.player.y = -100.0;
@@ -1341,7 +1343,7 @@ fn airborne_teleport_reaches_side_platform_without_snapping_to_ground() {
     assert!(!scene.player.on_ground);
     assert_eq!(scene.player.ground_below, -60.0);
     for _ in 0..30 {
-        PhysicsEngine.move_body(scene.footholds.as_ref().unwrap(), &mut scene.player);
+        PhysicsEngine.move_body(scene.footholds.as_deref().unwrap(), &mut scene.player);
         if scene.player.on_ground {
             break;
         }
@@ -1364,8 +1366,11 @@ fn airborne_teleport_covers_full_range_regardless_of_camera_offset() {
             x2,
             y2: y,
         };
-        scene.footholds =
-            Some(FootholdTree::new(vec![floor(1, -250, 250, 100), floor(2, 40, 80, -60)]).unwrap());
+        scene.footholds = Some(
+            FootholdTree::new(vec![floor(1, -250, 250, 100), floor(2, 40, 80, -60)])
+                .unwrap()
+                .into(),
+        );
         scene.player.x = 0.0;
         scene.player.y = -100.0;
         scene.player.on_ground = false;
@@ -1403,7 +1408,8 @@ fn teleport_from_rope_checks_walls_at_player_height() {
                 y2: -80,
             },
         ])
-        .unwrap(),
+        .unwrap()
+        .into(),
     );
     let rope = MapLadder {
         x: 0,
@@ -1440,7 +1446,8 @@ fn grounded_teleport_covers_full_range_with_fixed_or_following_camera() {
                 x2: 2000,
                 y2: 0,
             }])
-            .unwrap(),
+            .unwrap()
+            .into(),
         );
         scene.camera_bounds = Some(MapCameraBounds {
             left: 0.0,
@@ -1479,7 +1486,8 @@ fn grounded_teleport_stays_on_the_level_floor_under_stairs() {
             segment(1, -250, 0, 250, 0),
             segment(2, 0, -3, 170, -30),
         ])
-        .unwrap(),
+        .unwrap()
+        .into(),
     );
     scene.player.x = 0.0;
     scene.player.y = -1.0;
@@ -1503,7 +1511,7 @@ fn teleport_cast_is_blocked_until_the_movement_cooldown_expires() {
         x2: 250,
         y2: 0,
     };
-    scene.footholds = Some(FootholdTree::new(vec![floor]).unwrap());
+    scene.footholds = Some(FootholdTree::new(vec![floor]).unwrap().into());
     scene.player.x = 0.0;
     scene.player.y = -1.0;
     scene.player.on_ground = true;
@@ -4485,7 +4493,8 @@ fn scene_with_roaming_mob(mode: i8, flying: bool) -> MapSceneRuntime {
             x2: 2000,
             y2: 0,
         }])
-        .unwrap(),
+        .unwrap()
+        .into(),
     );
     let mob = scene.mobs.get_mut(&1).unwrap();
     mob.control_mode = mode;
@@ -4597,7 +4606,8 @@ fn aggressive_ground_mob_patrols_the_ledge_toward_another_platform() {
                 y2: 60,
             },
         ])
-        .unwrap(),
+        .unwrap()
+        .into(),
     );
     scene.player.x = 250.0;
     scene.player.y = 60.0;
@@ -4898,7 +4908,8 @@ fn freeze_holds_hit_pose_and_position_until_status_clears() {
                 x2: 200,
                 y2: 0,
             }])
-            .unwrap(),
+            .unwrap()
+            .into(),
         );
         let mob = scene.mobs.get_mut(&1).unwrap();
         mob.control_mode = control_mode;

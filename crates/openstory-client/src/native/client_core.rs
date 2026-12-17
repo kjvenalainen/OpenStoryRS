@@ -639,7 +639,7 @@ impl ClientApp {
                     }
                 }
             }
-        } else if let Some(footholds) = scene.footholds.as_ref() {
+        } else if let Some(footholds) = scene.footholds.as_deref() {
             for _ in 0..frame.updates {
                 if seduced.is_some_and(|forced| forced.jump) && !is_stunned {
                     self.gameplay_input.jump_buffer = 1;
@@ -759,7 +759,7 @@ impl ClientApp {
                                         .gameplay_input
                                         .down
                                         .then(|| {
-                                            scene.footholds.as_ref().and_then(|tree| {
+                                            scene.footholds.as_deref().and_then(|tree| {
                                                 let ground = tree
                                                     .get(scene.player.foothold_id)
                                                     .and_then(|foothold| {
@@ -873,7 +873,7 @@ impl ClientApp {
                         place_player_on_map_seat(
                             (x, y),
                             &mut scene.player,
-                            scene.footholds.as_ref(),
+                            scene.footholds.as_deref(),
                         );
                         scene.last_movement = None;
                         scene.desired_avatar_motion = AvatarMotion::Sit;
